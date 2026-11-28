@@ -1291,3 +1291,89 @@ def test_g13_decision_row_records_the_specs_dir_resolution() -> None:
     ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
     duplicates = sorted({identifier for identifier in ids if ids.count(identifier) > 1})
     assert duplicates == [], f"reused §17 decision ids: {duplicates}"
+
+
+def test_z24_mcp_allowlist_correction_is_recorded() -> None:
+    """The MCP / ``tools`` correction: one §17 row, §5.1 + §5.2 corrected, §18 superseded.
+
+    Matched by the row's unique phrase and never by its ``Z`` number, because
+    ``aidw/conventions.md`` forbids reusing or renumbering an id, so a future append must not
+    make this pin stale.
+
+    Why the pin exists: §5.2 and §18 claimed ``--tools`` was a strict allowlist over MCP tools.
+    That was true of the Pi 0.85.x the argv was verified against and stopped being true at Pi
+    1.0.4, which keeps MCP tools unless an allowlist entry starts with ``mcp__``. A reader who
+    still believes the old claim will assume ``tools: [read, bash]`` stops a reviewer from
+    touching an MCP server. It does not.
+    """
+    design = _design_md()
+    root = toolkit_root()
+
+    decisions = _section(design, "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "out-of-band docs correction" in line
+        and "MCP" in line
+    ]
+    assert len(rows) == 1, f"expected one MCP allowlist correction row, found {len(rows)}"
+    row = rows[0]
+
+    # The contract the row records, in the terms the code, Pi's docs and §5.2 use.
+    for phrase in (
+        "mcp__",
+        "`--no-tools`",
+        "exposure",
+        "`codemode`",
+        "`--mcp-config`",
+        "Unknown option: --mcp-config",
+        "`--approve`",
+        "READ_ONLY_AGENTS",
+    ):
+        assert phrase in row, phrase
+    # The Pi release that changed the behaviour is named, so the claim stays checkable.
+    assert "1.0.4" in row
+    # Measured vs read is split, like every other argv claim in this repo.
+    assert "measured" in row and "read, not measured" in row
+    # The touched set is named, so the contract tests are findable.
+    for path in (
+        "design.md",
+        "FAQ.md",
+        "docs/faq/mcp-servers-and-tool-allowlists.md",
+        "tests/test_design_doc.py",
+    ):
+        assert path in row, path
+
+    # §5.1's `mcp_config` comment no longer implies `--mcp-config` is Pi's own flag.
+    schema = " ".join(_section(design, "### 5.1 Schema", "### 5.2 ").split())
+    assert "extension-registered flag, not Pi's own" in schema
+
+    # §5.2 states today's contract and no longer makes the stale claim.
+    allowlist = " ".join(_section(design, "### 5.2 ", "### 5.3 ").split())
+    assert "**`tools` does not gate MCP tools**" in allowlist
+    assert "`mcp__`" in allowlist and "**empty** `tools`" in allowlist
+    assert "`exposure`" in allowlist and "auto-activating" in allowlist
+    assert "`--mcp-config` is not Pi's flag" in allowlist
+    assert "mcp_config` alone exposes nothing" not in allowlist
+
+    # §18 keeps the Phase-1 answer as history and says what superseded it.
+    risks = _section(design, "## 18. Risks", "## 19. ")
+    superseded = [
+        line
+        for line in risks.splitlines()
+        if line.startswith("| `--tools` allowlist interaction")
+    ]
+    assert len(superseded) == 1, f"expected one §18 row, found {len(superseded)}"
+    assert "Superseded" in superseded[0]
+    assert "§17 Z24" in superseded[0]
+    assert "mcp__" in superseded[0]
+    # The original claim survives as the record of what was believed, not as guidance.
+    assert "strict allowlist over all tools" in superseded[0]
+
+    # The FAQ document exists and is reachable from the root index.
+    faq = root / "docs" / "faq" / "mcp-servers-and-tool-allowlists.md"
+    assert faq.is_file(), faq
+    assert "docs/faq/mcp-servers-and-tool-allowlists.md" in (root / "FAQ.md").read_text(
+        encoding="utf-8"
+    )

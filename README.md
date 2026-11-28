@@ -799,6 +799,10 @@ guide: an architecture overview, a guided tour of the codebase, complexity hotsp
 contributor gates — generated from the project's knowledge graph and worth a skim before the
 first change.
 
+[`FAQ.md`](./FAQ.md) is the human-only "where do I find that?" index: short answers, the
+document map, and links to the long-form explainers in [`docs/faq/`](./docs/faq/). It is a map,
+not a contract — `design.md` and the documents above win where they disagree.
+
 ## Development
 
 This is the one place the **checkout** forms belong. Everywhere else in this guide the command
