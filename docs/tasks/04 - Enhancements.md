@@ -96,3 +96,89 @@ re-runs anything `I5` recorded.
     `tests/test_plan_stages.py`, `tests/test_implement_workflow.py`, `tests/test_inventory.py`,
     `tests/test_prompt_classification.py`, `tests/test_design_doc.py` and
     `tests/test_workflow_stages_doc.py`.
+
+## Epic X2: Delta-review verdict parsing
+
+A later review round must give a per-finding `resolved` / `not resolved` /
+`newly contradicted` verdict on the previous round's findings (H2's delta brief), and M2
+fails closed when an `Approve` still carries `must-fix`/`should-fix` findings. Z8 joined
+those two rules by teaching `findings.parse_review_findings` to read the verdict from **one
+specific label**. That fix assumed the label; it never ensured the reviewer writes it. X2
+makes the accepted label and the asked-for label one stated contract, and makes a review
+whose verdict lines did not parse say so instead of stopping a run in silence.
+
+- [ ] **X2.1. Make the delta verdict label one stated contract, and name it when a review's verdicts do not parse**
+  Observed on a live `aidw prompt 04 B B2.1` run in another repo
+  (`20261128T110942Z-04-B2.1-prompt`, 2026-11-28): `task-prompt` succeeded,
+  `task-review-1` raised two `should-fix` findings, both per-finding fix stages plus the
+  reconcile stage ran, and `task-review-2` restated both findings as resolved, reported
+  `No new findings` and returned `Verdict: Approve` — then the run stopped `BLOCKED` with
+  `approve-task-prompt denied; run BLOCKED: verdict=Approve; revisions=1;
+  max_revisions=3; rounds=2; findings=2/2; fixes=2/0` and
+  `[ERROR] task review approved but reported 2 blocking finding(s); failing closed.` The
+  state summary is byte-identical to the one Z8 records. Same stop, different hole.
+  Four links, each defensible alone. (1) `stage_registry.DELTA_BRIEF_INSTRUCTION` asks for
+  "a per-finding resolution verdict of exactly `resolved`, `not resolved`, or `newly
+  contradicted`" — it names the three **values** and never the **label**. (2)
+  `findings._LABELS` recognises exactly one spelling, `verdict on this finding`, matched on
+  the whole lowercased label. (3) The reviewer wrote `Resolution verdict: resolved` — the
+  natural reading of the sentence it was given — so the line was not a label at all, it was
+  appended to the preceding field's text, and `ParsedFinding.resolution` stayed `""`. (4)
+  Z8's prompt-fixed decision (b) makes an unrecognised verdict *deliberately* not a
+  `problems` entry, and `partition_findings` keeps an unrecognised verdict blocking, so M2
+  fired — and its message reports priority counts only (`2 findings (2 should-fix)`), so
+  nothing in the operator's output says the verdict lines were never read. The reviewer and
+  the state machine agreed on every fact except the one that decides, and the run cost ~11
+  minutes and ~$0.53 to rediscover that Z8's residue is a label nobody re-reads.
+  - Prompt-fixed decisions. (a) The recognised set becomes a **closed alias list** on
+    `_LABELS`: `verdict on this finding` (canonical, unchanged), `resolution verdict`,
+    `finding verdict`, `verdict`. Bare `resolution` is **not** an alias — it is a plausible
+    prose or section label and would match lines that are not verdicts. (b) Z8's decisions
+    are preserved exactly: only `resolved` clears a finding, `not resolved` /
+    `newly contradicted` / absent / unrecognised-by-this-list all stay blocking, an
+    unrecognised value is still **not** a `problems` entry, round 1 is byte-identical, and a
+    `spec-gap` is still never cleared by a resolution verdict. (c) The brief and the review
+    prompt state the literal line, so the contract has one home on each side:
+    `DELTA_BRIEF_INSTRUCTION` gains the sentence "State it on its own line as `Verdict on
+    this finding: <resolved|not resolved|newly contradicted>` — AIDT reads that line
+    mechanically, and the label must be exactly `Verdict on this finding`", and
+    `prompts/task-review.md`'s "Keep the labels plain" paragraph names `Verdict on this
+    finding:` as the fourth plain label **on any round after the first** (it must not appear
+    as a round-1 requirement, where no previous finding exists). (d) The M2 stop becomes
+    diagnosable without changing what it decides: both messages (the `logger.error` and the
+    stderr line) report how many of the blocking findings carry no parsed resolution —
+    e.g. `2 blocking finding(s) (2 should-fix); 2 carry no recognised Verdict on this
+    finding: line, so their verdicts were never read` — because that distinction is the
+    whole difference between "the reviewer contradicted itself" (settle it by reading the
+    findings) and "the reviewer agreed and the parser did not" (settle it by continuing the
+    loop). The recorded review outcome carries the same count, so `run.log` and
+    `state.json` answer the question after the run. (e) `_finding_text_block` already
+    re-emits the verdict under the canonical label; that re-emission is what a shrunk brief
+    shows the reviewer, so it stays the canonical spelling and gains a test.
+  - Deliverable: `aidw/findings.py` (the alias set on `_LABELS`; a pure helper — e.g.
+    `unparsed_resolution_count(findings)` and its clause in `findings_summary` or beside it —
+    and the docstrings that record the contract, including the Z23 reference);
+    `aidw/stage_registry.py` (`DELTA_BRIEF_INSTRUCTION`'s literal sentence);
+    `prompts/task-review.md` (the "Keep the labels plain" paragraph);
+    `aidw/workflows/prompt.py` (the two M2 messages and the recorded review outcome);
+    `design.md` (§8.1's delta/verdict contract and §17 row `Z23`); and the tests below.
+  - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw prompts check`
+    and `uv run aidw agents validate --strict` are green; a new workflow-level test
+    reproduces the reported review — two previous findings restated under `Resolution
+    verdict: resolved` plus `Verdict: Approve` — and the loop **continues** instead of
+    taking the M2 stop, while the same review with `not resolved`, `newly contradicted`, no
+    verdict line, and an unrecognised **value** all still stop; the rendered delta brief
+    contains the literal `Verdict on this finding:` label; the M2 message asserts the
+    unparsed-resolution count for exactly that case; and no stage id, `when=` token,
+    `paths.*` key, state-schema field, prompt-classification class or new agent id exists —
+    `REQUIRED_PROMPTS`, `STAGE_IDS` and the plan output are byte-identical.
+  - Tests: `tests/test_findings.py` (extend the delta section around `RESOLVED_ROUND`: an
+    alias table driven over all four accepted spellings, each clearing its finding; a pin
+    that an unrecognised label still blocks **and** adds no `problems` entry; the
+    `Where`-field separation for each alias; the new count helper, including its behaviour
+    with an empty list and with `could-fix` findings);
+    `tests/test_prompt_workflow.py` (beside `test_approve_with_blocking_findings_fails_closed`
+    at :1201 and its two siblings, the regression above plus the message assertion);
+    `tests/test_stage_registry.py` (the brief names the label, and the instruction is
+    otherwise unchanged); `tests/test_design_doc.py` (the Z23 row exists and names its
+    files).
