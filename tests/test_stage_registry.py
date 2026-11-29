@@ -37,6 +37,8 @@ from aidw.config import ERROR
 from aidw.findings import (
     MANIFEST_EXTRA,
     ParsedFinding,
+    RESOLUTION_LABELS,
+    RESOLUTION_LABEL,
     _finding_text_block,
     parse_review_findings,
 )
@@ -506,6 +508,70 @@ def test_delta_brief_is_instruction_previous_review_and_diff_in_order() -> None:
     )
     # Purity: the caller's strings are untouched.
     assert previous == "previous review with trailing spaces  \n"
+
+
+#: X2.1: the exact sentence the delta brief gains, and the pre-change instruction it must
+#: otherwise leave untouched. The literal label is spelled in full because AIDT reads the
+#: line mechanically; ``test_x21_the_brief_names_the_canonical_label_and_no_alias`` pins it to
+#: the parser's own spelling via :data:`aidw.findings.RESOLUTION_LABEL`.
+X21_VERDICT_LABEL_SENTENCE = (
+    "State it on its own line as `Verdict on this finding: <resolved|not resolved|newly "
+    "contradicted>` \u2014 AIDT reads that line mechanically, and the label must be exactly "
+    "`Verdict on this finding`."
+)
+
+PRE_X21_DELTA_BRIEF_INSTRUCTION = """\
+## Delta brief \u2014 resolve the previous review before raising new findings
+
+This is a later review round, not the first. For **each** finding in the previous review
+below, state a per-finding resolution verdict of exactly `resolved`, `not resolved`, or
+`newly contradicted` before you raise any new finding. Judge `resolved` only from the
+current prompt and the diff that follows. New findings must be genuinely new: never
+re-litigate a finding you judged `resolved`."""
+
+
+def _flatten(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_x21_delta_brief_names_the_verdict_label_statement() -> None:
+    """X2.1 req 2: the brief states the literal label, and nothing else moved.
+
+    Before X2.1 the instruction named the three *values* only, so the live
+    `20261128T110942Z-04-B2.1-prompt` reviewer wrote `Resolution verdict: resolved` \u2014 the
+    natural reading \u2014 and the parser read no verdict at all. The inserted sentence is
+    pinned verbatim, and removing it restores the pre-change instruction exactly, so the
+    rest of the wording is proven untouched rather than merely plausible.
+    """
+    flat = _flatten(registry.DELTA_BRIEF_INSTRUCTION)
+
+    assert X21_VERDICT_LABEL_SENTENCE in flat
+    # Both halves of the contract are spelled: the line's shape and the label on its own.
+    assert f"`{RESOLUTION_LABEL}: <resolved|not resolved|newly contradicted>`" in flat
+    assert f"must be exactly `{RESOLUTION_LABEL}`" in flat
+    # The pre-existing value tokens survive (the existing assertions keep holding).
+    for token in ("`resolved`", "`not resolved`", "`newly contradicted`"):
+        assert token in flat, token
+    # Otherwise unchanged: strip the inserted sentence and the pre-change text is back.
+    without = _flatten(flat.replace(X21_VERDICT_LABEL_SENTENCE, "", 1))
+    assert without == _flatten(PRE_X21_DELTA_BRIEF_INSTRUCTION)
+
+
+def test_x21_the_brief_names_the_canonical_label_and_no_alias() -> None:
+    """The brief asks for **one** spelling; the aliases are parser tolerance, not instruction.
+
+    Pinned enumeration (no ``hypothesis``; AGENTS.md "Tests"): every alias the parser accepts
+    except the canonical one must be absent from the brief, so a future "fix" cannot quietly
+    ask reviewers for three labels and re-open the drift X2.1 closes.
+    """
+    flat = _flatten(registry.DELTA_BRIEF_INSTRUCTION).lower()
+
+    assert f"`{RESOLUTION_LABEL.lower()}: " in flat
+    aliases = [alias for alias in RESOLUTION_LABELS if alias != RESOLUTION_LABEL.lower()]
+    assert aliases == ["resolution verdict", "finding verdict"]
+    for alias in aliases:
+        # The label form, not the prose: the pre-existing sentence says "resolution verdict".
+        assert f"`{alias}:" not in flat, alias
 
 
 def test_delta_brief_degrades_to_the_unavailable_note() -> None:

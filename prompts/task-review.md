@@ -91,6 +91,10 @@ instead of being reworked as prompt prose.
 Keep the labels plain — exactly as shown above, with no bold or backticks around `Priority:`,
 `Confidence:` or `Kind:` and a bare value after the colon. AIDT parses these blocks to count the
 findings and fix them one at a time; a bolded label (`**Priority: Should fix**`) defeats that.
+On any round after the first, when you state a resolution verdict on a previous finding, that
+label is the fourth plain label and AIDT reads it mechanically too: write it on its own line as
+`Verdict on this finding: <resolved|not resolved|newly contradicted>`, with no bold or backticks
+around the label. Round 1 has no previous finding, so it never carries that line.
 
 Priority means:
 

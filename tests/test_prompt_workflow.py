@@ -411,6 +411,7 @@ def _fake_stages(
     approve_review: int | None = 2,
     blocked_review: int | None = None,
     prompt_body: str = "prompt body\n",
+    round_bodies: dict[int, str] | None = None,
 ):
     """A fake ``run_stage`` returning canned review text, approving at ``approve_review``.
 
@@ -420,6 +421,8 @@ def _fake_stages(
     and ``reconcile_status`` are separate knobs so a failing reconcile stage can be injected
     without special-casing its name in the workflow (L3.4). ``prompt_body`` is the text the
     fake author writes, so the L5.3 budget tests can seed an over-budget fixture.
+    ``round_bodies`` overrides the review text for named rounds, so a later round can restate
+    the previous review with per-finding verdicts (X2.1) while round 1 still raises findings.
     """
     from aidw.state import SUCCEEDED, StageRecord, run_dir
 
@@ -440,6 +443,8 @@ def _fake_stages(
         if index is not None:
             if index == blocked_review:
                 body = TASK_REVIEW_BLOCKED_DEPENDENCY
+            elif round_bodies is not None and index in round_bodies:
+                body = round_bodies[index]
             else:
                 body = "## Verdict\n\n**Approve**\n" if index == approve_review else review_body
             # A round-distinct tail so a later round's "previous review" section is
@@ -1230,9 +1235,199 @@ def test_approve_with_blocking_findings_fails_closed(
     assert "approved but reported 2 blocking finding(s)" in captured.err
     assert "2 should-fix" in captured.err
     assert "The deliverable leaves a stale path reference." in captured.err
+    # X2.1: the same stop names how many blocking findings carry no parsed verdict — here
+    # both, because this review states no per-finding verdict line at all. The diagnosis is
+    # appended, never a replacement: the base message and breakdown above are unchanged.
+    assert (
+        "2 carry no recognised Verdict on this finding: line, so their verdicts were never "
+        "read" in captured.err
+    )
+    assert "unparsed_resolutions=2" in gate.detail
+    assert "unparsed_resolutions=0" not in gate.detail
+    # The same M2-only diagnosis reaches stdout and the persisted run log through the
+    # shared `_loop_summary`, not just the stderr message and gate detail.
+    assert "approve-task-prompt: " in captured.out
+    assert "unparsed_resolutions=2" in captured.out
+    assert "unparsed_resolutions=2" in _run_log(tmp_path, latest.run_id)
     # An unsettled review must not leave the prompt committed.
     worktree = _task_worktree(tmp_path)
     assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+
+
+# ── X2.1: the resolution-verdict label and M2's diagnosis (design §8.1, §17 Z25) ──────
+#
+# The live `20261128T110942Z-04-B2.1-prompt` run restated both previous findings, reported
+# `No new findings` and returned `Verdict: Approve` — and the run still stopped BLOCKED with
+# `approved but reported 2 blocking finding(s)`, because the reviewer wrote the natural
+# `Resolution verdict: resolved` and the parser recognised only `Verdict on this finding`.
+# These are the workflow-level regressions: that review now approves, and every verdict that
+# genuinely keeps a finding blocking still stops.
+
+#: Round 2 restates round 1's two blocking findings under ``{first}``/``{second}`` verdict
+#: lines, carries no new finding, and declares `Approve` (M3's declaration line). `Kind:` stays
+#: present so the classification stop cannot pre-empt the branch under test (G1.1).
+X21_ROUND_TWO_TEMPLATE = """\
+## Previous-review findings — per-finding verdicts
+
+Priority: Should fix
+Confidence: 4
+Kind: prompt-gap
+What I found: The deliverable leaves a stale path reference.
+Why it matters: A reviewer lands on a missing file.
+Trigger and effect: After the rename the pointer is dead.
+Where: docs/task-prompts/03-E4.1-prompt.md, Deliverables.
+Suggested fix: Add the path update to the deliverables.
+{first}
+
+Priority: Should fix
+Confidence: 4
+Kind: prompt-gap
+What I found: The prompt is silent on matrix coverage.
+Why it matters: A convention-mandated check is skipped silently.
+Trigger and effect: The implementer omits the matrix review.
+Where: docs/task-prompts/03-E4.1-prompt.md, requirement 7.
+Suggested fix: Add one line recording the out-of-scope decision.
+{second}
+
+## New findings
+
+No new findings.
+
+Verdict: Approve — both prior findings resolved, no new defects.
+"""
+
+
+def _x21_round_two(verdict_line: str) -> str:
+    """Round 2 with both previous findings restated under the same verdict line."""
+    return X21_ROUND_TWO_TEMPLATE.format(first=verdict_line, second=verdict_line)
+
+
+#: The reported review: `Resolution verdict: resolved` + `Verdict: Approve` must continue.
+X21_REPORTED_ROUND = _x21_round_two(
+    "Resolution verdict: resolved. The deliverables now carry the renamed path."
+)
+
+#: Every verdict that keeps the findings blocking, with the parsed-resolution count M2 must
+#: report. `not resolved` / `newly contradicted` parse, so nothing was unread (0); an absent
+#: line and an unrecognised value both leave `resolution == ""` (2).
+X21_STOPPING_ROUNDS = (
+    (
+        "not-resolved",
+        _x21_round_two("Resolution verdict: not resolved. The path reference is still stale."),
+        0,
+    ),
+    (
+        "newly-contradicted",
+        _x21_round_two(
+            "Resolution verdict: newly contradicted. The fix broke the citation."
+        ),
+        0,
+    ),
+    ("absent", _x21_round_two(""), 2),
+    (
+        "unrecognised-value",
+        _x21_round_two("Resolution verdict: partially addressed, see above."),
+        2,
+    ),
+)
+
+X21_ROUND_ONE_STAGES = [
+    "task-prompt",
+    "task-review-1",
+    "task-review-fixes-1-1",
+    "task-review-fixes-1-2",
+    "task-review-fixes-1-3",
+    "task-review-reconcile-1",
+]
+
+
+def _run_x21_round_two(tmp_path: Path, monkeypatch, body: str):
+    """Run the prompt workflow with ``body`` as round 2's review, returning (seen, code)."""
+    _patch_prompt_repo(tmp_path, monkeypatch)
+    seen, fake = _fake_stages(
+        TASK_REVIEW_CHANGES, approve_review=None, round_bodies={2: body}
+    )
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+
+    code = prompt_workflow.run(
+        phase="03", epic="E4", task="E4.1", **_roots(tmp_path), label=RUN_LABEL, approve_all=True
+    )
+    return seen, code
+
+
+def test_x21_resolution_verdict_alias_continues_the_loop(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The reported review now approves: no M2 stop, no extra fix batch, prompt committed."""
+    seen, code = _run_x21_round_two(tmp_path, monkeypatch, X21_REPORTED_ROUND)
+
+    assert code == 0
+    assert [name for name, _, _ in seen] == [*X21_ROUND_ONE_STAGES, "task-review-2"]
+    latest = state.list_runs(_runs_root(tmp_path))[-1]
+    gate = [g for g in latest.gates if g.name == "approve-task-prompt"][-1]
+    assert gate.decision == "approved"
+    assert "verdict=Approve" in gate.detail
+    # Round 1 raised three findings, round 2 restated two: the counts are recorded, and M2's
+    # diagnosis is absent because this exit is an approval (every other exit is unchanged).
+    assert "findings=3/2" in gate.detail
+    assert "unparsed_resolutions" not in gate.detail
+    assert "approved but reported" not in capsys.readouterr().err
+    # M2's stop is not what ended the run, so the prompt was committed, not stranded.
+    worktree = _task_worktree(tmp_path)
+    assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) == ""
+
+
+def test_x21_rendered_reviewer_prompt_names_the_verdict_label_for_later_rounds() -> None:
+    """X2.1 req 3: the plain-label paragraph names the fourth label, scoped after round 1.
+
+    The label must not read as a round-1 requirement — round 1 has no previous finding to
+    resolve — and the finding-format block keeps exactly its eight pre-existing labels, so the
+    ``_LABELS`` contract and the block ``test_g11_rendered_reviewer_prompt_requires_kind...``
+    pins cannot drift apart.
+    """
+    rendered = render_prompt_file(
+        toolkit_root() / "prompts" / "task-review.md",
+        ["docs/task-prompts/03-E4.1-prompt.md"],
+    )
+    plain = " ".join(rendered.split("Keep the labels plain", 1)[1].split("\n\n", 1)[0].split())
+
+    assert "`Verdict on this finding: <resolved|not resolved|newly contradicted>`" in plain
+    assert "fourth plain label" in plain
+    assert "On any round after the first" in plain
+    assert "Round 1 has no previous finding" in plain
+    # The format block is unchanged: the verdict label is not one of its finding fields.
+    format_block = rendered.split("```text", 1)[1].split("```", 1)[0]
+    labels = [
+        f"{line.split(':', 1)[0]}:" for line in format_block.splitlines() if ":" in line
+    ]
+    assert "Verdict on this finding:" not in labels
+
+
+@pytest.mark.parametrize(
+    ("variant", "body", "unparsed"), X21_STOPPING_ROUNDS, ids=[row[0] for row in X21_STOPPING_ROUNDS]
+)
+def test_x21_fail_closed_variants_still_stop(
+    tmp_path: Path, monkeypatch, capsys, variant: str, body: str, unparsed: int
+) -> None:
+    """Z8 preserved end to end: only `resolved` clears a finding, and M2 says why it stopped."""
+    seen, code = _run_x21_round_two(tmp_path, monkeypatch, body)
+
+    assert code == 3, variant
+    # The loop reached round 2 and stopped there — before any round-2 fix stage.
+    assert [name for name, _, _ in seen] == [*X21_ROUND_ONE_STAGES, "task-review-2"], variant
+    latest = state.list_runs(_runs_root(tmp_path))[-1]
+    assert latest.status == state.BLOCKED, variant
+    gate = [g for g in latest.gates if g.name == "approve-task-prompt"][-1]
+    assert gate.decision == "denied", variant
+    assert gate.mechanism == "review-loop", variant
+    captured = capsys.readouterr()
+    assert "approved but reported 2 blocking finding(s)" in captured.err, variant
+    assert "2 should-fix" in captured.err, variant
+    assert (
+        f"{unparsed} carry no recognised Verdict on this finding: line, so their verdicts "
+        "were never read" in captured.err
+    ), variant
+    assert f"unparsed_resolutions={unparsed}" in gate.detail, variant
 
 
 def test_ambiguous_verdict_still_reworks_and_never_approves(
@@ -1885,6 +2080,36 @@ def test_g11_an_unclassified_finding_wins_over_a_spec_gap(
     err = capsys.readouterr().err
     assert "unclassified" in err
     assert "Finding 2 text." in err
+
+
+def test_g11_resolved_spec_gap_is_never_cleared_by_its_verdict(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A per-finding `resolved` verdict cannot clear a `spec-gap` classification."""
+    _patch_prompt_repo(tmp_path, monkeypatch)
+    finding = _finding_block(
+        priority="Must fix",
+        kind="spec-gap",
+        what="The prompt requires a field the cited spec never defines.",
+    )
+    finding = finding.replace(
+        "```\n", "Verdict on this finding: resolved\n```\n", 1
+    )
+    body = f"## Findings\n\n{finding}\n\n## Verdict\n\nApprove\n"
+    seen, fake = _fake_stages(body, approve_review=None)
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+
+    code = prompt_workflow.run(
+        phase="03", epic="E4", task="E4.1", **_roots(tmp_path), label=RUN_LABEL, approve_all=True
+    )
+
+    assert code == 3
+    assert [name for name, _, _ in seen] == ["task-prompt", "task-review-1"]
+    latest = state.list_runs(_runs_root(tmp_path))[-1]
+    gate = [g for g in latest.gates if g.name == "approve-task-prompt"][-1]
+    assert gate.decision == "denied"
+    assert gate.mechanism == "spec-gap"
+    assert "M2" not in capsys.readouterr().err
 
 
 def test_g11_a_spec_gap_wins_over_an_approve_verdict(

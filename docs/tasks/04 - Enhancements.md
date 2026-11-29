@@ -107,7 +107,7 @@ specific label**. That fix assumed the label; it never ensured the reviewer writ
 makes the accepted label and the asked-for label one stated contract, and makes a review
 whose verdict lines did not parse say so instead of stopping a run in silence.
 
-- [ ] **X2.1. Make the delta verdict label one stated contract, and name it when a review's verdicts do not parse**
+- [x] **X2.1. Make the delta verdict label one stated contract, and name it when a review's verdicts do not parse**
   Observed on a live `aidw prompt 04 B B2.1` run in another repo
   (`20261128T110942Z-04-B2.1-prompt`, 2026-11-28): `task-prompt` succeeded,
   `task-review-1` raised two `should-fix` findings, both per-finding fix stages plus the

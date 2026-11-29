@@ -360,6 +360,213 @@ def test_re_render_keeps_the_verdict_so_a_shrink_cannot_clear_it() -> None:
     assert reparsed[0].resolution == findings.RESOLVED
 
 
+# ── X2.1: the verdict label is one stated contract (design §8.1, §17 Z25) ─────────────
+#
+# The delta brief names three *values* and (before X2.1) never the *label*, so the live
+# `20261128T110942Z-04-B2.1-prompt` reviewer wrote the natural reading — `Resolution
+# verdict: resolved` — and the parser read no verdict at all, leaving M2 to stop an
+# approving review. The label is now a **closed alias list** on `_LABELS`, spelled once in
+# `RESOLUTION_LABELS`; these pins prove each accepted spelling clears its finding and that
+# nothing outside the list is a label.
+
+#: The three accepted spellings (X2.1 decision (a)), with the field value each must yield.
+ACCEPTED_VERDICT_LABELS = (
+    (findings.RESOLUTION_LABEL, "resolved. The current prompt conditions the `201` on A1.4."),
+    ("Resolution verdict", "resolved. The current prompt conditions the `201` on A1.4."),
+    ("Finding verdict", "resolved. The current prompt conditions the `201` on A1.4."),
+)
+
+
+def _restated_under(label: str, value: str) -> str:
+    """`RESOLVED_ROUND` with its canonical verdict label replaced by ``label``."""
+    return RESOLVED_ROUND.replace(
+        "Verdict on this finding: resolved. The current prompt conditions the `201` on A1.4.",
+        f"{label}: {value}",
+    )
+
+
+def test_every_accepted_verdict_label_clears_its_finding() -> None:
+    """Hand-calculated alias table: each of the three spellings resolves its finding.
+
+    `Where`-field separation is asserted per alias too: a recognised label is a field, so
+    its value must not bleed into the preceding `Suggested fix` text.
+    """
+    assert len(ACCEPTED_VERDICT_LABELS) == 3
+
+    for label, value in ACCEPTED_VERDICT_LABELS:
+        # The canonical spelling is the fixture's own baseline; the aliases rewrite it.
+        text = _restated_under(label, value)
+
+        parsed, problems = findings.parse_review_findings(text)
+
+        assert problems == [], label
+        assert parsed[0].resolution == findings.RESOLVED, label
+        assert parsed[0].where == "Previous prompt Done when.", label
+        assert "resolved" not in parsed[0].suggested_fix, label
+        blocking, non_blocking = findings.partition_findings(parsed)
+        assert blocking == [], label
+        assert non_blocking == [], label
+
+
+def test_the_whole_review_declaration_line_is_not_a_per_finding_verdict() -> None:
+    """The (a) regression: `Verdict: Approve` is M3's declaration, never a finding field.
+
+    `RESOLVED_ROUND` ends with `Verdict: Approve — prior findings resolved, no new
+    defects.` Adding bare `verdict` to `_LABELS` writes that declaration into the last
+    finding's `resolution` (whose normalised value is ``""``), clobbering a parsed
+    `resolved` back to blocking and firing M2 — the exact stop X2.1 exists to remove. The
+    closing half of the test reintroduces the alias through ``monkeypatch`` (never by
+    editing the module) to prove the guard is live rather than vacuous.
+    """
+    assert RESOLVED_ROUND.rstrip().endswith(
+        "Verdict: Approve — prior findings resolved, no new defects."
+    )
+    assert "verdict" not in findings._LABELS
+    assert "resolution" not in findings._LABELS
+
+    parsed, problems = findings.parse_review_findings(RESOLVED_ROUND)
+
+    assert problems == []
+    assert [f.resolution for f in parsed] == [findings.RESOLVED, findings.RESOLVED]
+    blocking, _ = findings.partition_findings(parsed)
+    assert blocking == []
+    # The declaration line is prose, so it never lands in a parsed field.
+    assert all("Approve" not in f.what_found for f in parsed)
+
+
+def test_the_bare_verdict_alias_would_re_block_the_resolved_round(monkeypatch) -> None:
+    """Live guard for decision (a): the excluded alias really does break `RESOLVED_ROUND`.
+
+    Non-vacuity for `test_the_whole_review_declaration_line_is_not_a_per_finding_verdict`:
+    with `verdict` mapped to the resolution field, `_collect_blocks` keeps the last finding
+    current across the `## New findings`/`## Verdict` headings, so the declaration's value is
+    appended to that finding's `resolution` and the normaliser reads it as absent.
+    """
+    monkeypatch.setitem(findings._LABELS, "verdict", "resolution")
+
+    parsed, problems = findings.parse_review_findings(RESOLVED_ROUND)
+
+    assert problems == []
+    assert [f.resolution for f in parsed] == [findings.RESOLVED, ""]
+    blocking, _ = findings.partition_findings(parsed)
+    assert [f.what_found for f in blocking] == [
+        "Design 11 §3 was cited as a REST placement rule."
+    ]
+
+
+def test_an_unrecognised_verdict_label_still_blocks_without_a_problem() -> None:
+    """Z8 preserved: a label outside the closed list is prose, not a parse error.
+
+    The line is appended to the preceding field's text and the finding stays blocking —
+    the fail-closed direction — and, like an unrecognised *value*, it adds no ``problems``
+    entry, so a wording quirk never fails an otherwise valid review.
+    """
+    for label in ("Resolution", "Verdict", "Verdict state"):
+        text = _restated_under(label, "resolved")
+        parsed, problems = findings.parse_review_findings(text)
+
+        assert problems == [], label
+        assert parsed[0].resolution == "", label
+        # Only the rewritten first finding stays blocking; the second still parses resolved.
+        blocking, _ = findings.partition_findings(parsed)
+        assert [f.what_found for f in blocking] == [
+            "The Done when required a live 201 without A1.4's endpoints."
+        ], label
+
+
+def test_unparsed_resolution_count_counts_absent_verdicts() -> None:
+    """The M2 helper: how many findings carry no parsed verdict, and nothing else.
+
+    Hand-calculated: an empty list counts ``0``; the round-1 fixture has no verdict lines
+    at all so both findings count; ``RESOLVED_ROUND`` counts ``0``; and a ``could-fix``
+    finding with no verdict is counted too — the helper counts the list it is given, and the
+    M2 caller is the place that passes ``blocking`` only (pinned in
+    ``tests/test_prompt_workflow.py``).
+    """
+    assert findings.unparsed_resolution_count([]) == 0
+
+    round_one, _ = findings.parse_review_findings(REVIEW)
+    assert findings.unparsed_resolution_count(round_one) == 2
+
+    resolved_round, _ = findings.parse_review_findings(RESOLVED_ROUND)
+    assert findings.unparsed_resolution_count(resolved_round) == 0
+
+    # A `could-fix` finding with no verdict is counted when it is the list passed in.
+    could_fix = round_one[1:]
+    assert [f.priority for f in could_fix] == ["could-fix"]
+    assert findings.unparsed_resolution_count(could_fix) == 1
+    # Purity: the caller's list is untouched, and the count is stable across calls.
+    assert could_fix == round_one[1:]
+    assert findings.unparsed_resolution_count(could_fix) == 1
+
+
+#: Pinned seed and run count (AGENTS.md "Tests": pytest only, no ``hypothesis``, so a
+#: reproducible sample is the generator and there is no shrinking). The sample enumerates
+#: the label space: every accepted spelling and every near-miss the closed list rejects.
+VERDICT_LABEL_SEED = 2521
+VERDICT_LABEL_CANDIDATES = (
+    (findings.RESOLUTION_LABEL, True),
+    ("Resolution verdict", True),
+    ("Finding verdict", True),
+    ("verdict on this finding", True),  # case-insensitive, as `_LABELS` is keyed
+    ("RESOLUTION VERDICT", True),
+    ("Verdict", False),
+    ("verdict", False),
+    ("Resolution", False),
+    ("resolution", False),
+    ("Verdict state", False),
+    ("Verdicts on this finding", False),
+)
+VERDICT_LABEL_NUM_RUNS = len(VERDICT_LABEL_CANDIDATES)
+
+
+def test_property_every_label_outside_the_closed_alias_list_is_prose() -> None:
+    """Seeded property run (seed/runs pinned above): membership in the list is the rule.
+
+    For every candidate spelling, restating a previous finding under that label either
+    parses as ``resolved`` (and clears it) or stays blocking with no ``problems`` — never a
+    third outcome. Re-rendering a cleared finding always uses the canonical label, so the
+    shrink round trip is closed whatever alias the reviewer wrote.
+    """
+    rng = random.Random(VERDICT_LABEL_SEED)
+    order = list(VERDICT_LABEL_CANDIDATES)
+
+    for _ in range(VERDICT_LABEL_NUM_RUNS):
+        label, accepted = rng.choice(order)
+        text = _restated_under(label, "resolved")
+
+        parsed, problems = findings.parse_review_findings(text)
+
+        assert problems == [], label
+        if accepted:
+            assert parsed[0].resolution == findings.RESOLVED, label
+            blocking, _ = findings.partition_findings(parsed)
+            assert blocking == [], label
+            # Decision (e): the re-emitter is canonical, never the alias the reviewer wrote.
+            rendered = findings._finding_text_block(parsed[0])
+            assert f"{findings.RESOLUTION_LABEL}: resolved" in rendered, label
+            reparsed, re_problems = findings.parse_review_findings(rendered)
+            assert re_problems == [], label
+            assert reparsed[0].resolution == findings.RESOLVED, label
+        else:
+            assert parsed[0].resolution == "", label
+            blocking, _ = findings.partition_findings(parsed)
+            assert [f.what_found for f in blocking] == [
+                "The Done when required a live 201 without A1.4's endpoints."
+            ], label
+
+
+def test_property_a_rejected_label_is_reported_once_per_candidate() -> None:
+    """The seed is the whole sample, so the sweep cannot silently shrink."""
+    assert VERDICT_LABEL_NUM_RUNS == len(VERDICT_LABEL_CANDIDATES) == 11
+    assert {value for _, value in VERDICT_LABEL_CANDIDATES} == {True, False}
+    assert sum(1 for _, accepted in VERDICT_LABEL_CANDIDATES if accepted) == 5
+    assert VERDICT_LABEL_SEED == 2521
+    # Every accepted spelling is exactly what `RESOLUTION_LABELS` holds, lowercased.
+    accepted = {label.lower() for label, ok in VERDICT_LABEL_CANDIDATES if ok}
+    assert {spelling.lower() for spelling in findings.RESOLUTION_LABELS} <= accepted
+
+
 # ── G1.1: the prompt review's `Kind:` classification (design §8.1) ──────────────────
 #
 # `Kind:` is prompt-review only. It is parsed here, optionally — §8.3's code-review
