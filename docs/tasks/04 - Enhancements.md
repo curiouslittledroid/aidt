@@ -132,8 +132,26 @@ whose verdict lines did not parse say so instead of stopping a run in silence.
   minutes and ~$0.53 to rediscover that Z8's residue is a label nobody re-reads.
   - Prompt-fixed decisions. (a) The recognised set becomes a **closed alias list** on
     `_LABELS`: `verdict on this finding` (canonical, unchanged), `resolution verdict`,
-    `finding verdict`, `verdict`. Bare `resolution` is **not** an alias — it is a plausible
-    prose or section label and would match lines that are not verdicts. (b) Z8's decisions
+    `finding verdict`. Bare `verdict` is **not** an alias, and neither is bare
+    `resolution`: `resolution` is a plausible prose or section label and would match lines
+    that are not verdicts, and `verdict` is not a per-finding label at all — it is the
+    whole-review **declaration** line (`Verdict: Approve` / `Verdict: Request changes` /
+    `Verdict: Blocked`, M3, design §18) that `aidw.verdict.parse_verdict` reads from the
+    **same** `review_text` `parse_review_findings` is given (`aidw/workflows/prompt.py`
+    parses the verdict and the findings from one string). `_collect_blocks` opens a new
+    block only on `Priority:` and keeps `current` on the last finding across the blank
+    lines and the `## New findings` / `## Verdict` headings, so an alias for bare `verdict`
+    writes the declaration's value into that block's `resolution`;
+    `normalise_resolution("Approve …")` returns `""`, clobbering an already-parsed
+    `resolved` back to blocking and firing M2 — precisely the stop this task exists to
+    remove. Reproduced against this tree: with `verdict` added to `_LABELS`,
+    `RESOLVED_ROUND` (`tests/test_findings.py`), whose last line is `Verdict: Approve —
+    prior findings resolved, no new defects.`, parses its second finding as `""` and
+    `partition_findings` returns one blocking finding. Recorded because a bare-`verdict`
+    alias reads as harmless leniency and would otherwise be re-added, and because the
+    alternative repair — teaching `_collect_blocks` to stop absorbing the declaration
+    line — changes round-1 and round-2 parsing far beyond this task and is deliberately
+    not taken. (b) Z8's decisions
     are preserved exactly: only `resolved` clears a finding, `not resolved` /
     `newly contradicted` / absent / unrecognised-by-this-list all stay blocking, an
     unrecognised value is still **not** a `problems` entry, round 1 is byte-identical, and a
@@ -173,8 +191,11 @@ whose verdict lines did not parse say so instead of stopping a run in silence.
     `paths.*` key, state-schema field, prompt-classification class or new agent id exists —
     `REQUIRED_PROMPTS`, `STAGE_IDS` and the plan output are byte-identical.
   - Tests: `tests/test_findings.py` (extend the delta section around `RESOLVED_ROUND`: an
-    alias table driven over all four accepted spellings, each clearing its finding; a pin
-    that an unrecognised label still blocks **and** adds no `problems` entry; the
+    alias table driven over all three accepted spellings, each clearing its finding; a pin
+    that the whole-review declaration line is not a per-finding verdict — `RESOLVED_ROUND`
+    ends `Verdict: Approve — …` and both of its findings must still parse `resolved`, which
+    is the regression for (a); a pin that an unrecognised label still blocks **and** adds no
+    `problems` entry; the
     `Where`-field separation for each alias; the new count helper, including its behaviour
     with an empty list and with `could-fix` findings);
     `tests/test_prompt_workflow.py` (beside `test_approve_with_blocking_findings_fails_closed`
