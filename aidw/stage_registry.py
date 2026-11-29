@@ -407,9 +407,11 @@ DELTA_BRIEF_INSTRUCTION = """\
 
 This is a later review round, not the first. For **each** finding in the previous review
 below, state a per-finding resolution verdict of exactly `resolved`, `not resolved`, or
-`newly contradicted` before you raise any new finding. Judge `resolved` only from the
-current prompt and the diff that follows. New findings must be genuinely new: never
-re-litigate a finding you judged `resolved`."""
+`newly contradicted` before you raise any new finding. State it on its own line as
+`Verdict on this finding: <resolved|not resolved|newly contradicted>` — AIDT reads that
+line mechanically, and the label must be exactly `Verdict on this finding`. Judge
+`resolved` only from the current prompt and the diff that follows. New findings must be
+genuinely new: never re-litigate a finding you judged `resolved`."""
 
 #: Note used when the prompt diff cannot be produced. E4.3 deleted ``prompt.py``'s copy.
 DIFF_UNAVAILABLE = (

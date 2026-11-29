@@ -25,6 +25,17 @@ everything would contradict itself under M2 and block the run (observed on PR #2
 `04-A1.3`, 2026-11-16). An absent or unrecognised verdict keeps the block blocking, which
 is the fail-closed direction: no finding is silently cleared.
 
+The verdict label is **one stated contract** (X2.1, design §§8.1 and 17 Z25): the delta
+brief asks for :data:`RESOLUTION_LABEL`, the review prompt requires it, and this parser's
+closed alias list (:data:`RESOLUTION_LABELS`) recognises exactly those spellings. The alias
+list is deliberately closed and deliberately excludes bare ``verdict`` — that is the
+whole-review declaration line (``Verdict: Approve``, M3, design §18), read by
+:func:`aidw.verdict.parse_verdict` from the *same* review text, and adding it as a label
+would write the declaration's value into the last finding's ``resolution``
+(``normalise_resolution("Approve …")`` returns ``""``), clobbering a parsed ``resolved``
+back to blocking and firing M2. Bare ``resolution`` is excluded for the same reason in the
+other direction: it is plausible prose, not a verdict label.
+
 The **prompt** review additionally classifies each finding with an optional ``Kind:`` line
 (``spec-gap`` / ``prompt-gap``, G1.1, design §8.1). It is parsed here but **not** made a
 required field and **not** published: §8.3's code-review findings carry no ``Kind:`` and
@@ -77,6 +88,24 @@ STRING_FIELDS = (
     "suggestedFix",
 )
 
+#: The canonical per-finding verdict label, spelled once (X2.1, design §8.1, §17 Z25). The
+#: delta brief asks the reviewer for this exact label, ``prompts/task-review.md`` requires it
+#: on any round after the first, ``_finding_text_block`` re-emits it, and :data:`_LABELS`
+#: recognises it as the canonical alias. One home each side of the contract, so a label the
+#: reviewer writes is a label the parser reads.
+RESOLUTION_LABEL = "Verdict on this finding"
+
+#: The **closed** alias list for the per-finding verdict label (X2.1 decision (a)). Lowercased
+#: because :data:`_LABELS` is keyed on the whole lowercased label. The canonical spelling comes
+#: first; the two aliases exist because the delta-brief sentence asks for "a per-finding
+#: resolution verdict", which a reviewer naturally writes as ``Resolution verdict:`` (the live
+#: `20261128T110942Z-04-B2.1-prompt` run) or ``Finding verdict:``.
+#:
+#: Bare ``verdict`` and bare ``resolution`` are deliberately **not** aliases: ``verdict`` is
+#: the whole-review declaration line (M3) read from the same review text, and ``resolution`` is
+#: plausible prose. See the module docstring and design §17 Z25.
+RESOLUTION_LABELS = (RESOLUTION_LABEL.lower(), "resolution verdict", "finding verdict")
+
 _LABELS = {
     "priority": "priority",
     "confidence": "confidence",
@@ -89,9 +118,12 @@ _LABELS = {
     "trigger and effect": "triggerAndEffect",
     "where": "where",
     "suggested fix": "suggestedFix",
-    # Optional, later rounds only (the delta brief's per-finding verdict). Recognised as a
-    # label so it does not append itself to the preceding field's text.
-    "verdict on this finding": "resolution",
+    # Optional, later rounds only: the delta brief's per-finding verdict, under the closed
+    # alias list (X2.1, design §17 Z25). Recognised as a label so it does not append itself
+    # to the preceding field's text. Never bare `verdict` (M3's whole-review declaration,
+    # read from the same text) and never bare `resolution` (plausible prose) — see
+    # RESOLUTION_LABELS.
+    **{label: "resolution" for label in RESOLUTION_LABELS},
 }
 
 _LABEL_RE = re.compile(
@@ -131,6 +163,23 @@ def normalise_resolution(value: str) -> str:
         if cleaned.startswith(prefix):
             return canonical
     return ""
+
+
+def unparsed_resolution_count(findings: list[ParsedFinding]) -> int:
+    """How many findings carry **no** parsed per-finding verdict (X2.1, design §8.1).
+
+    Pure and total: ``resolution == ""`` covers an absent line, an unrecognised *label* and an
+    unrecognised *value* alike, which is exactly the set Z8 keeps blocking. The M2 stop passes
+    its ``blocking`` list, so its message distinguishes "the reviewer contradicted itself"
+    (verdicts parsed, findings still blocking) from "the reviewer agreed and the parser did not
+    read the verdicts" (verdicts never parsed) — the distinction the live
+    `20261128T110942Z-04-B2.1-prompt` run cost ~11 minutes and ~$0.53 to rediscover.
+
+    Counting is deliberately not restricted to blocking priorities here: the caller decides
+    the scope, and a ``could-fix`` finding counted by mistake is a caller bug this helper must
+    not hide (the M2 caller always passes ``blocking``).
+    """
+    return sum(1 for finding in findings if finding.resolution == "")
 
 
 def normalise_kind(value: str) -> str:
@@ -341,6 +390,10 @@ def _finding_text_block(finding: ParsedFinding) -> str:
     would hand a spec-gap finding's classification to a fixer or lose it in a shrunk brief —
     the same trap Z8 closed for ``Verdict on this finding:``. A code-review finding has no
     kind and renders byte-identically to before.
+
+    The verdict is re-emitted under the **canonical** :data:`RESOLUTION_LABEL`, never under an
+    alias (X2.1 decision (e)): what a shrunk brief shows the reviewer must be the spelling the
+    delta brief asks for, so the round trip parse → render → parse keeps clearing the finding.
     """
     kind = f"Kind: {finding.kind}\n" if finding.kind else ""
     return (
@@ -354,7 +407,7 @@ def _finding_text_block(finding: ParsedFinding) -> str:
         f"Where: {finding.where}\n"
         f"Suggested fix: {finding.suggested_fix}\n"
         + (
-            f"Verdict on this finding: {finding.resolution}\n"
+            f"{RESOLUTION_LABEL}: {finding.resolution}\n"
             if finding.resolution
             else ""
         )

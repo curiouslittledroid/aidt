@@ -1293,6 +1293,96 @@ def test_g13_decision_row_records_the_specs_dir_resolution() -> None:
     assert duplicates == [], f"reused §17 decision ids: {duplicates}"
 
 
+def test_x21_section_81_names_the_verdict_label_contract() -> None:
+    """X2.1: §8.1 states the one label, the closed alias list and M2's diagnosis.
+
+    The live `20261128T110942Z-04-B2.1-prompt` run cost ~11 minutes and ~$0.53 to rediscover a
+    label nobody re-read: the brief named three values, the parser one label, and M2 reported
+    priority counts only. Without this paragraph the next reader could re-add a bare-`verdict`
+    alias or re-word the label freely, which is the same defect again.
+    """
+    block = " ".join(_section_81_block(_design_md()).split())
+
+    # One literal label, named on both sides of the contract.
+    assert "`Verdict on this finding: <resolved|not resolved|newly contradicted>`" in block
+    assert "one stated contract with one label" in block
+    assert "closed alias list" in block
+    assert "`Resolution verdict`" in block and "`Finding verdict`" in block
+    # Bare `verdict` is M3's declaration line, read from the same review text.
+    assert "Bare `verdict` is" in block
+    assert "`Verdict: Approve`" in block
+    assert "`aidw/verdict.py:parse_verdict`" in block
+    assert "`_collect_blocks`" in block
+    assert "clobbered back to blocking" in block
+    # The canonical re-emitter is the shrunk brief's spelling, never an alias.
+    assert "keeps re-emitting the **canonical** spelling" in block
+    # M2's diagnosability, and the fact that it changes no decision.
+    assert "diagnosable without changing what it decides" in block
+    assert "`aidw.findings.unparsed_resolution_count`" in block
+    assert "`unparsed_resolutions=N`" in block
+    assert "**only** on that M2 exit" in block
+    assert "`findings_summary` breakdown" in block
+
+
+def test_x21_decision_row_records_the_verdict_label_contract() -> None:
+    """X2.1: exactly one §17 row records the task, its files and its prompt-fixed choices.
+
+    Matched by task id + wording, never by a ``Z`` number: ``aidw/conventions.md`` forbids
+    reusing or renumbering an id, so this pin must not pin the number (the row appends the next
+    free id, ``Z25``, because the roadmap's "Z23" is 06-M1's row and ``Z24`` is the MCP row).
+    """
+    decisions = _section(_design_md(), "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "04-X2.1" in line
+        and "Verdict on this finding" in line
+        and "closed alias list" in line
+    ]
+    assert len(rows) == 1, f"expected exactly one 04-X2.1 decision row, found {len(rows)}"
+    row = rows[0]
+    # The parser contract, its one spelling and the aliases it accepts.
+    assert "`RESOLUTION_LABEL`" in row
+    assert "`findings.RESOLUTION_LABELS`" in row
+    assert "`verdict on this finding`" in row
+    assert "`resolution verdict`" in row and "`finding verdict`" in row
+    assert "no bare `verdict` or bare `resolution`" in row
+    assert "`normalise_resolution`" in row
+    assert "`_collect_blocks`" in row
+    assert "`_finding_text_block`" in row
+    # The two message sides and the recorded count.
+    assert "`unparsed_resolution_count(findings)`" in row
+    assert "`unparsed_resolutions=N`" in row
+    assert "byte-identical" in row
+    # The stale-id correction and the conventions rule travel with the row.
+    assert "`Z25`" in row
+    assert "Z23" in row and "Z24" in row
+    assert "`aidw/conventions.md`" in row
+    # The prompt-fixed decisions travel with the row (Z2/Z9/Z11's precedent).
+    assert "Prompt-fixed decisions" in row
+    for decision in ("(a)", "(b)", "(c)", "(d)", "(e)"):
+        assert decision in row, decision
+    # The spec sections and the touched set are named, so the contract tests are findable.
+    assert "§§8.1, 17, 18" in row
+    for path in (
+        "aidw/findings.py",
+        "aidw/stage_registry.py",
+        "prompts/task-review.md",
+        "aidw/workflows/prompt.py",
+        "tests/test_findings.py",
+        "tests/test_prompt_workflow.py",
+        "tests/test_stage_registry.py",
+        "tests/test_design_doc.py",
+    ):
+        assert path in row, path
+    # No §17 id is reused: every Z id appears exactly once (``aidw/conventions.md``).
+    ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
+    duplicates = sorted({identifier for identifier in ids if ids.count(identifier) > 1})
+    assert duplicates == [], f"reused §17 decision ids: {duplicates}"
+    assert not row.startswith("| Z23 |") and not row.startswith("| Z24 |")
+
+
 def test_z24_mcp_allowlist_correction_is_recorded() -> None:
     """The MCP / ``tools`` correction: one §17 row, §5.1 + §5.2 corrected, §18 superseded.
 

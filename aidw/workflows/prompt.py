@@ -150,10 +150,14 @@ from aidw.findings import (
     # for the delta brief's shrink for the same reason: one re-emitter, no second format).
     _finding_text_block,
     SPEC_GAP,
+    # X2.1: the M2 stop speaks the same label the delta brief asks for and the parser reads,
+    # and reports how many blocking findings carry no parsed verdict (design §8.1, §17 Z25).
+    RESOLUTION_LABEL,
     findings_summary,
     finding_title,
     parse_review_findings,
     partition_findings,
+    unparsed_resolution_count,
 )
 from aidw.gates import GateOutcome, decide
 from aidw.log import NullLogger, RunLogger
@@ -1762,6 +1766,7 @@ def _loop_summary(
     revisions: int,
     max_revisions: int,
     rounds: list[ReviewRound],
+    unparsed_resolutions: int | None = None,
 ) -> str:
     """One named ``key=value`` summary of the review loop (L4.2, design §9.2, §9.3).
 
@@ -1772,16 +1777,27 @@ def _loop_summary(
     ``fixes_after_last_review`` is derived from the last round's fix-stage count, never a
     constant — after L4.1 the terminal review runs no fix stage, so a ``yes`` would prove
     an unreviewed fix shipped.
+
+    ``unparsed_resolutions`` is the M2 stop's only addition (X2.1, design §8.1, §17 Z25): it
+    appends how many blocking findings carried no parsed ``Verdict on this finding:`` line, so
+    ``run.log`` and ``state.json`` answer "did the reviewer contradict itself, or did the parser
+    not read its verdicts?" after the run. ``None`` means the exit has no such diagnosis and
+    the summary stays byte-identical — every exit other than M2 is unchanged.
     """
     findings = "/".join(str(count) for _, count, _ in rounds)
     fixes = "/".join(str(count) for _, _, count in rounds)
     approved = "yes" if verdict == APPROVE else "no"
     fixes_after = "yes" if rounds and rounds[-1][2] > 0 else "no"
+    diagnosis = (
+        ""
+        if unparsed_resolutions is None
+        else f"; unparsed_resolutions={unparsed_resolutions}"
+    )
     return (
         f"verdict={verdict or 'ambiguous'}; revisions={revisions}; "
         f"max_revisions={max_revisions}; rounds={len(rounds)}; "
         f"findings={findings}; fixes={fixes}; "
-        f"approved={approved}; fixes_after_last_review={fixes_after}"
+        f"approved={approved}; fixes_after_last_review={fixes_after}{diagnosis}"
     )
 
 
@@ -1795,6 +1811,7 @@ def _record_review_outcome(
     rounds: list[ReviewRound],
     decision: str,
     mechanism: str,
+    unparsed_resolutions: int | None = None,
 ) -> str:
     """Record and log one verdict-bearing review-loop exit (L4.2).
 
@@ -1809,6 +1826,7 @@ def _record_review_outcome(
         revisions=revisions,
         max_revisions=max_revisions,
         rounds=rounds,
+        unparsed_resolutions=unparsed_resolutions,
     )
     state.record_gate(
         GateRecord(
@@ -3325,9 +3343,20 @@ def run(
                 # this, E4.5b approved a prompt whose first finding made its central
                 # construction requirement a `TypeError` (2026-11-04).
                 _record_round(rounds, review_index, findings_count, 0)
+                # X2.1 (design §8.1, §17 Z25): the stop keeps what it decides and gains a
+                # diagnosis. `unparsed` is how many of the *blocking* findings carry no parsed
+                # verdict, which is the whole difference between "the reviewer contradicted
+                # itself" and "the reviewer agreed and the parser did not read its verdicts".
+                # The existing substrings (`approved but reported N blocking finding(s)`, the
+                # `findings_summary` breakdown) are kept and the count is appended.
+                unparsed = unparsed_resolution_count(blocking)
+                unread = (
+                    f"; {unparsed} carry no recognised {RESOLUTION_LABEL}: line, so their "
+                    "verdicts were never read"
+                )
                 logger.error(
                     f"task review approved but reported {len(blocking)} blocking "
-                    "finding(s); failing closed."
+                    f"finding(s){unread}; failing closed."
                 )
                 _record_review_outcome(
                     state,
@@ -3338,11 +3367,13 @@ def run(
                     rounds=rounds,
                     decision="denied",
                     mechanism="review-loop",
+                    unparsed_resolutions=unparsed,
                 )
                 _mark_blocked(state, directory)
                 print(
                     f"task review approved but reported {len(blocking)} blocking "
-                    f"finding(s) ({findings_summary(blocking)}); a human must settle it.",
+                    f"finding(s) ({findings_summary(blocking)}){unread}; a human must "
+                    "settle it.",
                     file=sys.stderr,
                 )
                 print(review_text, file=sys.stderr)

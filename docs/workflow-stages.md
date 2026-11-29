@@ -167,7 +167,13 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
   `Request changes` or `Blocked`; an unparseable verdict fails closed. Every finding carries a
   required bare `Kind: spec-gap | prompt-gap` (design §8.1, G1.1): a `spec-gap` is a defect
   only the cited spec or roadmap can close, a `prompt-gap` is fixable by editing the prompt,
-  and a missing, empty or unrecognised kind fails closed before any fix stage.
+  and a missing, empty or unrecognised kind fails closed before any fix stage. Rounds after
+  the first also resolve each previous finding under one literal label — `Verdict on this
+  finding: resolved | not resolved | newly contradicted` (design §8.1, X2.1): the delta brief
+  asks for that line, the review prompt requires it on any round after the first, and only
+  `resolved` clears a finding. The parser accepts a **closed** alias list (`Resolution
+  verdict`, `Finding verdict`) and no bare `Verdict:`, which stays the whole-review
+  declaration line; an absent, unrecognised or unread verdict keeps the finding blocking.
 - **`P2-fix-blocking`** — one stage per blocking finding, given that finding in the reviewer's
   own block format, so progress is reported per change. The fixer verifies the finding against
   the repository before editing — the reviewer's `Suggested fix` is a hypothesis, not an order.
@@ -179,7 +185,10 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
 - **`P2-reconcile`** — one stage per fix batch, never per finding: it compares the fixed prompt
   against the full review and the batch's combined diff, repairs cross-section contradictions and
   any finding the batch left unaddressed. A round that approves runs none — unless the `Approve`
-  carries blocking findings, which is a contradiction and fails closed.
+  carries blocking findings, which is a contradiction and fails closed. That stop is
+  diagnosable without changing what it decides: its message and recorded outcome name how many
+  of the blocking findings carry no parsed `Verdict on this finding:` line, which separates a
+  reviewer the parser did not read from one that contradicted itself.
 
 Ends: `Approve` → commit and exit 0. Residual `Request changes` after the **terminal** review →
 run `blocked` (exit 3), the gate recorded `denied` with mechanism `review-loop`, findings printed
@@ -485,7 +494,9 @@ Gates are human decisions recorded in `state.json` (`GateRecord`) and printed wi
 mechanism: `--yes`, `--skip-gates <name>`, `--deny-gates <name>`, `human`, `human-default`,
 `human-denied`, `noninteractive`, `review-loop` for the `prompt` loop's terminal non-approval,
 and `spec-gap` / `unclassified` for that loop's two finding-classification stops. A gate's
-`detail` carries the per-round summary the operator reads.
+`detail` carries the per-round summary the operator reads; M2's `denied` summary adds
+`unparsed_resolutions=N` (how many blocking findings carried no parsed per-finding verdict),
+and every other exit's summary is unchanged.
 
 | Workflow | Gates | Asked |
 |---|---|---|
