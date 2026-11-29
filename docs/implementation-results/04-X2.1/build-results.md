@@ -3,7 +3,7 @@
 **Branch:** `04-X2.1`
 **Date:** 2026-11-29
 **Spec:** `design.md` §8.1 (the `P2` review loop, the delta brief, M2's fail-closed rule), §17 (row **Z25**), §18 (M3's whole-review declaration line); roadmap `docs/tasks/04 - Enhancements.md` entry X2.1
-**Pull request:** [#184](https://github.com/curiouslittledroid/aidt/pull/184)
+**Pull request:** [#185](https://github.com/curiouslittledroid/aidt/pull/185)
 
 ## Summary
 
