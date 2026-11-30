@@ -245,7 +245,7 @@ consecutive runs blocked on the same verdict.
     as `succeeded`; `tests/test_doctor.py` (the new WARN, plus the two silent cases);
     `tests/test_design_doc.py` (§8.2 names the override).
 
-- [ ] **X3.2. `--help` must not admit the argument shapes that are rejected**
+- [x] **X3.2. `--help` must not admit the argument shapes that are rejected**
   Five invocations in one session were wrong for reasons the help text could have prevented, and
   one silently adopted a run the operator did not mean:
   1. `aidw exec --repo <dir> …` → rejected. `--repo` is a **global** option; no subcommand's

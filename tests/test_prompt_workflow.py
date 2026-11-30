@@ -6910,7 +6910,10 @@ def test_a_declined_resume_leaves_no_side_effect(
     assert "resume declined." in out.err
     # The completed-stages print happens before the question, then nothing else does.
     assert "completed stages:" in out.out
-    assert failed.run_id in out.out
+    # X3.2 req 5: the adoption line names the run **and** the rule that selected it, so an
+    # operator can tell a `prompt` adoption from an `implement`/`exec` run for the branch.
+    assert state.resume_line(failed.run_id, "prompt", "03-E4.1") in out.out
+    assert "the most recent `prompt` run for branch `03-E4.1`" in out.out
     assert _state_text(tmp_path, failed.run_id) == before
     assert len(state.list_runs(_runs_root(tmp_path))) == 1
 
@@ -7364,11 +7367,28 @@ def _blocked_prompt_path(tmp_path: Path) -> Path:
     return _task_worktree(tmp_path) / PROMPT_REL
 
 
+#: Repo-relative path of the operator-supplied prompt inside the task worktree.
+SUPPLIED_PROMPT_REL = "supplied-prompt.md"
+
+
+def _supplied_prompt_path(tmp_path: Path) -> Path:
+    """The resolved path the workflow records for `_supplied_prompt` (X3.2 req 3)."""
+    return (_task_worktree(tmp_path) / SUPPLIED_PROMPT_REL).resolve()
+
+
 def _supplied_prompt(tmp_path: Path, text: str = "supplied prompt body\n") -> Path:
-    """An operator-supplied prompt file outside the repo, as `--from-prompt` takes it."""
-    path = tmp_path.parent / f"{tmp_path.name}-supplied-prompt.md"
-    path.write_text(text, encoding="utf-8")
-    return path
+    """An operator-supplied prompt inside the task worktree, passed **repo-relative**.
+
+    X3.2 req 3: `--from-prompt` resolves worktree-first, so a relative path is
+    repo-relative inside the task worktree (`workspace_root / branch`) — never the cwd and
+    never the control root. That is the shape an operator uses, and the one the copy and
+    its recorded provenance go through; the old fixture wrote the file outside the
+    repository, which the rule now refuses as a usage error (exit 2).
+    """
+    worktree = _task_worktree(tmp_path)
+    worktree.mkdir(parents=True, exist_ok=True)
+    (worktree / SUPPLIED_PROMPT_REL).write_text(text, encoding="utf-8")
+    return Path(SUPPLIED_PROMPT_REL)
 
 
 def _clear_prompt_path(tmp_path: Path) -> Path:
@@ -7731,7 +7751,7 @@ def test_from_prompt_alone_continues_a_blocked_run_from_review_1(
     blocked = _blocked_run(tmp_path, monkeypatch, fake1)
     prompt = _clear_prompt_path(tmp_path)
     supplied = _supplied_prompt(tmp_path, "supplied prompt body\n")
-    supplied_bytes = supplied.read_bytes()
+    supplied_bytes = _supplied_prompt_path(tmp_path).read_bytes()
 
     seen2, fake2 = _fake_stages(TASK_REVIEW_CHANGES, approve_review=1)
     monkeypatch.setattr(prompt_workflow, "run_stage", fake2)
@@ -7747,8 +7767,11 @@ def test_from_prompt_alone_continues_a_blocked_run_from_review_1(
     assert continued.run_id == blocked.run_id
     assert continued.status == state.SUCCEEDED
     # Provenance: the supplied path and a sha256 over the bytes actually written.
+    # X3.2 req 3: the record names the *resolved* path (the worktree-first resolution),
+    # not the repo-relative argument.
+    assert supplied == Path(SUPPLIED_PROMPT_REL)
     assert continued.task["from_prompt"] == {
-        "path": str(supplied),
+        "path": str(_supplied_prompt_path(tmp_path)),
         "hash": f"sha256:{hashlib.sha256(supplied_bytes).hexdigest()}",
     }
     # A `--from-prompt` continuation never claims the fix cycle's extension.
@@ -7798,8 +7821,10 @@ def test_from_prompt_is_an_author_blocked_runs_forward_path(
     continued = _only_run(tmp_path)
     assert continued.run_id == blocked.run_id
     assert continued.status == state.SUCCEEDED
-    assert continued.task["from_prompt"]["path"] == str(supplied)
-    assert _blocked_prompt_path(tmp_path).read_bytes() == supplied.read_bytes()
+    assert continued.task["from_prompt"]["path"] == str(_supplied_prompt_path(tmp_path))
+    assert _blocked_prompt_path(tmp_path).read_bytes() == (
+        _supplied_prompt_path(tmp_path).read_bytes()
+    )
 
 
 def test_from_prompt_takes_precedence_over_the_resume_fix_cycle(
@@ -7915,9 +7940,9 @@ def test_a_blocked_continuation_without_its_worktree_refuses_and_never_re_author
     blocked = _blocked_run(tmp_path, monkeypatch, fake1)
     before = _state_text(tmp_path, blocked.run_id)
     worktree = _task_worktree(tmp_path)
+    supplied = _supplied_prompt(tmp_path)
     assert git.remove_worktree(tmp_path, worktree, force=True)
     assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
-    supplied = _supplied_prompt(tmp_path)
 
     saves: list[Path] = []
     real_save = prompt_workflow.save
@@ -7930,15 +7955,26 @@ def test_a_blocked_continuation_without_its_worktree_refuses_and_never_re_author
     monkeypatch.setattr(prompt_workflow, "create_run", _explode_create)
     monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
 
-    for kwargs in ({"resume": True}, {"from_prompt": supplied}):
-        code = _run_prompt(tmp_path, approve_all=True, **kwargs)
-        assert code == 4
-        err = capsys.readouterr().err
-        assert "continuation refused" in err
-        assert blocked.run_id in err
-        assert str(worktree) in err
-        assert "aidw prompt 03 E4 E4.1" in err
-        assert "worktree add" not in err  # never offered for a blocked continuation
+    code = _run_prompt(tmp_path, approve_all=True, resume=True)
+    assert code == 4
+    err = capsys.readouterr().err
+    assert "continuation refused" in err
+    assert blocked.run_id in err
+    assert str(worktree) in err
+    assert "aidw prompt 03 E4 E4.1" in err
+    assert "worktree add" not in err  # never offered for a blocked continuation
+
+    # X3.2 req 3 puts the supplied-file check before branch setup, against the resolved
+    # worktree-first path — and a removed worktree holds no such file, so `--from-prompt`
+    # refuses at the file check instead. That is the same contract (fail closed, before
+    # any side effect), but the exit code is the usage error, not the missing-worktree
+    # refusal: no path can pass `is_file()` inside a worktree that no longer exists.
+    code = _run_prompt(tmp_path, approve_all=True, from_prompt=supplied)
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "no such file" in err
+    assert str(_supplied_prompt_path(tmp_path)) in err
+    assert "re-authors it" not in err
 
     assert saves == []  # routing read records only, before the locate
     assert _state_text(tmp_path, blocked.run_id) == before
@@ -7961,7 +7997,10 @@ def test_from_prompt_requires_a_blocked_run_and_rejects_from(
     assert "no such file" in capsys.readouterr().err
     assert state.list_runs(_runs_root(tmp_path)) == []
 
-    supplied = _supplied_prompt(tmp_path)
+    # The contradiction is checked before the file, so the path need not exist yet — and
+    # must not: X3.2 req 3 materialises the supplied file inside the task worktree, which
+    # this fixture has not created before the failed-run leg below.
+    supplied = Path(SUPPLIED_PROMPT_REL)
     code = _run_prompt(
         tmp_path, from_prompt=supplied, from_stage="task-review-1"
     )
@@ -7982,6 +8021,7 @@ def test_from_prompt_requires_a_blocked_run_and_rejects_from(
     failed = _only_run(tmp_path)
     before = _state_text(tmp_path, failed.run_id)
 
+    supplied = _supplied_prompt(tmp_path)
     _refuse_every_side_effect(monkeypatch)
     code = _run_prompt(tmp_path, from_prompt=supplied, approve_all=True)
 
@@ -7990,6 +8030,166 @@ def test_from_prompt_requires_a_blocked_run_and_rejects_from(
     assert failed.run_id in err
     assert "not `blocked`" in err
     assert _state_text(tmp_path, failed.run_id) == before
+
+
+# --------------------------------------------------------------------------- #
+# `--from-prompt` path resolution (X3.2 req 3)
+# --------------------------------------------------------------------------- #
+
+
+def _outer_path(tmp_path: Path, text: str = "outside prompt body\n") -> Path:
+    """An absolute prompt file under **neither** the control root nor the worktree."""
+    path = tmp_path.parent / f"{tmp_path.name}-outer-prompt.md"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_from_prompt_resolves_a_relative_path_from_the_task_worktree(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """X3.2 req 3: worktree-first, never cwd and never the control root.
+
+    The supplied file exists **only** at the planned task worktree root
+    (`workspace_root / branch`), so the pre-X3.2 cwd-relative check printed
+    `no such file` here. The resolved content reaches the canonical path, which is the
+    observable proof that the resolver, not the old `is_file()` on the raw argument,
+    decided.
+    """
+    _patch_prompt_repo(tmp_path, monkeypatch)
+    _seen, fake = _fake_stages(TASK_REVIEW_CHANGES, approve_review=None)
+    blocked = _blocked_run(tmp_path, monkeypatch, fake)
+    prompt = _clear_prompt_path(tmp_path)
+    supplied = _supplied_prompt(tmp_path, "resolved from the worktree\n")
+
+    assert supplied == Path(SUPPLIED_PROMPT_REL)
+    assert _supplied_prompt_path(tmp_path).is_file()
+    assert not (tmp_path / SUPPLIED_PROMPT_REL).exists()  # nothing under the control root
+
+    _seen2, fake2 = _fake_stages(TASK_REVIEW_CHANGES, approve_review=1)
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake2)
+
+    code = _run_prompt(tmp_path, from_prompt=supplied, approve_all=True)
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "no such file" not in err
+    assert _only_run(tmp_path).run_id == blocked.run_id
+    assert prompt.read_text(encoding="utf-8") == "resolved from the worktree\n"
+
+
+def test_from_prompt_refuses_a_path_outside_both_roots(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """X3.2 req 3: a path under neither root is a usage error, before every side effect.
+
+    `_refuse_every_side_effect` explodes `git.worktree_for_branch`, so reaching the
+    refusal also proves the resolution spent no locate — the rule is a pure derivation
+    over `workspace_root / branch`.
+    """
+    _patch_prompt_repo(tmp_path, monkeypatch)
+    _refuse_every_side_effect(monkeypatch)
+    worktrees_before = git.worktrees(tmp_path)
+    outside = _outer_path(tmp_path)
+
+    code = _run_prompt(tmp_path, from_prompt=outside)
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "must live inside the repository" in err
+    assert str(outside) in err
+    assert state.list_runs(_runs_root(tmp_path)) == []
+    assert not _task_worktree(tmp_path).exists()
+    assert git.worktrees(tmp_path) == worktrees_before  # no worktree and no branch
+
+
+#: Seeded property sweep over the worktree-first resolution rule (X3.2 req 2/req 3):
+#: `seed = RESOLVE_PROPERTY_SEED`, `numRuns = RESOLVE_PROPERTY_NUM_RUNS` (pinned, not
+#: random per run; no hypothesis dependency). The claim: the rule is total over the four
+#: argument shapes, it never returns a path outside the worktree, it performs no I/O, and
+#: it mutates neither its arguments nor the roots it is given.
+RESOLVE_PROPERTY_SEED = 20261130
+RESOLVE_PROPERTY_NUM_RUNS = 60
+
+
+def test_property_the_worktree_first_resolution_is_total_pure_and_contained(
+    tmp_path: Path,
+) -> None:
+    """Property (pinned seed + numRuns): totality, containment, purity, no mutation."""
+    rng = random.Random(RESOLVE_PROPERTY_SEED)
+    # Roots that deliberately do **not** exist: any I/O would create them or fail on them.
+    control = (tmp_path / "control").resolve()
+    worktree = (tmp_path / "worktree").resolve()
+    segments = ["a", "b", "docs", "task-prompts", "x.md"]
+
+    def _relative() -> Path:
+        return Path(*[rng.choice(segments) for _ in range(rng.randint(1, 3))])
+
+    for _ in range(RESOLVE_PROPERTY_NUM_RUNS):
+        shape = rng.choice(("relative", "control", "worktree", "elsewhere"))
+        inner = _relative()
+        if shape == "relative":
+            argument = inner
+            expected = ((worktree / inner).resolve(), inner.as_posix())
+        elif shape == "control":
+            argument = control / inner
+            expected = ((worktree / inner).resolve(), inner.as_posix())
+        elif shape == "worktree":
+            argument = worktree / inner
+            expected = ((worktree / inner).resolve(), inner.as_posix())
+        else:
+            argument = tmp_path / "elsewhere" / inner
+            expected = None
+        snapshot = (str(argument), str(control), str(worktree))
+
+        resolved = prompt_workflow.resolve_prompt_argument(argument, control, worktree)
+
+        # Purity: no argument was mutated and nothing was written.
+        assert (str(argument), str(control), str(worktree)) == snapshot
+        assert not control.exists() and not worktree.exists()
+        assert resolved == expected, (shape, argument)
+        if resolved is None:
+            continue
+        path, rel = resolved
+        # Containment: a resolved argument is a worktree path and nothing else.
+        assert path.is_absolute() and not Path(rel).is_absolute()
+        assert path == (worktree / rel).resolve()
+        assert path.resolve().is_relative_to(worktree)
+
+
+def test_the_worktree_first_resolution_has_one_rule_for_its_three_shapes(
+    tmp_path: Path,
+) -> None:
+    """Hand-calculated spec example: the three accepted shapes and the refused ones."""
+    control = (tmp_path / "control").resolve()
+    worktree = (tmp_path / "worktree").resolve()
+
+    # relative → repo-relative inside the worktree, never the control root or the cwd.
+    assert prompt_workflow.resolve_prompt_argument(
+        Path("p.md"), control, worktree
+    ) == ((worktree / "p.md").resolve(), "p.md")
+    # absolute under the control root → re-based by its repo-relative subpath.
+    assert prompt_workflow.resolve_prompt_argument(
+        control / "docs" / "p.md", control, worktree
+    ) == ((worktree / "docs" / "p.md").resolve(), "docs/p.md")
+    # absolute under the worktree root → resolved as-is.
+    assert prompt_workflow.resolve_prompt_argument(
+        worktree / "docs" / "p.md", control, worktree
+    ) == ((worktree / "docs" / "p.md").resolve(), "docs/p.md")
+    # a relative argument that escapes the worktree is refused, not re-based.
+    assert (
+        prompt_workflow.resolve_prompt_argument(Path("../p.md"), control, worktree)
+        is None
+    )
+    # an absolute argument that resolves out of its root is refused for the same reason.
+    assert prompt_workflow.resolve_prompt_argument(worktree / "..", control, worktree) is None
+    assert prompt_workflow.resolve_prompt_argument(control / "..", control, worktree) is None
+    # absolute under neither root is a usage error.
+    assert (
+        prompt_workflow.resolve_prompt_argument(
+            (tmp_path / "elsewhere" / "p.md").resolve(), control, worktree
+        )
+        is None
+    )
 
 
 # --------------------------------------------------------------------------- #

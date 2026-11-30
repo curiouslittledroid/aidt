@@ -1542,3 +1542,111 @@ def test_x31_decision_row_records_the_from_override_and_the_doctor_warning() -> 
     # This task's row is the new one, never a reused old id.
     assert "`Z26`" in row
     assert not row.startswith("| Z25 |")
+
+
+def test_x32_section_94_states_the_worktree_first_from_prompt_rule() -> None:
+    """04-X3.2: §9.4 states the resolution rule and its validate-before-create order.
+
+    Without it the next reader finds a path that "must exist" but no statement of which
+    root resolves it, and is free either to put the check back after branch setup (which
+    leaves a stray worktree and branch on a typo) or to resolve against the cwd again.
+    """
+    block = " ".join(_section(_design_md(), "### 9.4 ", "## 10. ").split())
+
+    assert "`--from-prompt <path>` resolves `<path>` **worktree-first**" in block
+    assert "resolve_prompt_argument" in block
+    # The three shapes and the refusal.
+    assert "repo-relative subpath inside the run's task worktree" in block
+    assert "re-bases by its repo-relative subpath" in block
+    assert "resolves as-is" in block
+    assert "usage error (exit 2" in block
+    # Ordering and purity: the planned path, before branch setup, with no locate.
+    assert "**planned** worktree path" in block
+    assert "no `add_worktree`, no lock and no `create_run`" in block
+    assert "a `--dry-run` validates" in block
+    # The recorded provenance is the resolved path, and §13's refusal still comes first.
+    assert "*resolved*" in block
+    assert "dirty-canonical-path refusal is unchanged" in block
+
+
+def test_x32_section_14_documents_the_help_block_the_id_form_and_the_run_id_grammar() -> None:
+    """04-X3.2: §14 states all four CLI contracts the task fixed."""
+    block = " ".join(_section(_design_md(), "## 14. CLI reference", "## 15. ").split())
+
+    # Requirement 1: the footnote and the misplaced-option diagnosis.
+    assert "**Global options** block" in block
+    assert "`aidw --repo <dir> exec …`" in block
+    assert "`aidw --repo <dir> exec …`" in block and "No such option" in block
+    assert "`aidw/cli.py:_main`" in block
+    # Requirement 2: the id form, its shared derivation and the parity-only epic.
+    assert "aidw implement <phase> <epic> <task>" in block
+    assert "`aidw.workflows.prompt.canonical_prompt_rel`" in block
+    assert "`epic` is accepted for parity" in block
+    assert "single-path form is unchanged" in block
+    # Requirement 4: the exec-scoped `[planned]` label.
+    assert "`aidw exec --dry-run`" in block and "`[planned]`" in block
+    assert "`[succeeded] (planned)`" in block
+    # Requirement 5: the run-id grammar and the adoption line.
+    assert "`<utc-stamp>-<label>-<workflow>`" in block
+    assert "the most recent `<workflow>` run for branch `<branch>`" in block
+    assert "`aidw runs resume <run-id>` remains a hint" in block
+    # The usage block carries the id form next to the path form.
+    assert "aidw implement <task-prompt-path> | <phase> <epic> <task>" in block
+
+
+def test_x32_decision_row_records_the_cli_and_resume_transparency_decisions() -> None:
+    """04-X3.2: exactly one §17 row records the task, its files and its fixed choices.
+
+    Matched by task id + wording, never by a ``Z`` number: ``aidw/conventions.md`` forbids
+    reusing or renumbering an id, so this pin must not pin the number (the row appends the
+    next free id, ``Z27``, after 04-X3.1's ``Z26``).
+    """
+    decisions = _section(_design_md(), "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "04-X3.2" in line
+        and "misplaced_global_option" in line
+        and "resume_line" in line
+    ]
+    assert len(rows) == 1, f"expected exactly one 04-X3.2 decision row, found {len(rows)}"
+    row = rows[0]
+    # Requirement 1: one table, one renderer, a pre-dispatch argv rule.
+    assert "`aidw/cli.py:GLOBAL_OPTIONS`" in row
+    assert "`render_global_options()`" in row
+    assert "`GlobalOptionsGroup`" in row
+    assert "`gate run … -- <command>`" in row
+    assert "`exec --retry-transient`" in row
+    # Requirement 2: the CLI-layer derivation, shared with `prompt`'s `default_rel`.
+    assert "`task_prompt_argument(args)`" in row
+    assert "`aidw.workflows.prompt.canonical_prompt_rel`" in row
+    # Requirement 3: the shared pure resolver against the planned worktree path.
+    assert "`implement.resolve_prompt_argument`" in row
+    assert "**planned** worktree path" in row
+    # Requirement 4: exec-scoped, Z14 preserved.
+    assert "`dataclasses.replace(status=state.PLANNED)`" in row
+    assert "Z14" in row
+    # Requirement 5: transparency, never a selection change.
+    assert "`state.resume_line" in row
+    assert "_latest_implement_run" in row and "latest_for_branch" in row
+    # The prompt-fixed decisions travel with the row.
+    assert "Prompt-fixed decisions" in row
+    for decision in ("(a)", "(b)", "(c)", "(d)", "(e)", "(f)"):
+        assert decision in row, decision
+    # The spec sections and the touched set are named, so the contract tests are findable.
+    assert "§§2, 9.4, 14, 17" in row
+    for path in (
+        "aidw/cli.py",
+        "aidw/workflows/prompt.py",
+        "aidw/workflows/implement.py",
+        "aidw/state.py",
+        "tests/test_cli.py",
+        "tests/test_runs.py",
+        "tests/test_prompt_workflow.py",
+        "tests/test_design_doc.py",
+    ):
+        assert path in row, path
+    # This task's row is the new one, never a reused old id.
+    assert "`Z27`" in row
+    assert not row.startswith("| Z26 |")
