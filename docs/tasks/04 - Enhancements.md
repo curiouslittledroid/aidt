@@ -47,7 +47,7 @@ re-runs anything `I5` recorded.
     plans `I8 summarize-implementation-results` between `I5` and `I7` on the `recorder` agent;
     the summary prompt names `<implementation_results_dir>/<branch>/summary.md` as its only
     owned artifact and never instructs re-running a gate.
-- [ ] **X1.2. Write a human-run integration test guide beside the build results**
+- [x] **X1.2. Write a human-run integration test guide beside the build results**
   Add a `write-integration-test-guide` stage (new retained id `I9`) to the `implement` chain,
   immediately after `summarize-implementation-results` (`I8`) and before the roadmap tick
   (`I7`) / `pr` (`I6`). It is owned by the `recorder` agent (no new agent id), reads the
