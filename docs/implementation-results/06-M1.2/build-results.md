@@ -3,7 +3,7 @@
 **Branch:** `06-M1.2`
 **Date:** 2026-11-30
 **Spec:** design.md §15 (Testing strategy for AIDT), design.md §17 (Z23 — this task implements part (c) of the recorded decision), `docs/tasks/06 - Orchestrator decomposition.md` (entry M1.2)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#189](https://github.com/curiouslittledroid/aidt/pull/189)
 
 ## Summary
 
