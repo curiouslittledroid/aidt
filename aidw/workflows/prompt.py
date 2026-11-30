@@ -102,7 +102,8 @@ cannot *understand* refuses at the same site and with the same contract (E3.3, D
 to stderr with exit 2 before ``load_tasks``/``derive_branch_name``, so the run leaves no
 state, branch or worktree (EXTRACTION.md §3.11 "refuses to run"). Both of those refusals
 live once, in :func:`aidw.target_config.resolve_workflow_config`, which all five workflows
-share so they cannot drift (E4.3).
+share so they cannot drift (E4.3), and reach them through the shared preflight ladder
+(:func:`aidw.workflows.preflight.run_preflight`, 06-M1.4/Z23(b)).
 
 Every stage of every round — the author, each review, each fix stage and each reconcile —
 comes from :func:`aidw.runner.plan_stages` over the ``aidw.stage_registry`` defaults, with
@@ -142,7 +143,7 @@ from tempfile import mkdtemp
 
 from aidw import __version__, git, lock
 from aidw import stage_registry
-from aidw.config import ERROR, WARNING, format_issues, load_all
+from aidw.config import format_issues, load_all
 from aidw.findings import (
     ParsedFinding,
     # G1.1: the classification stop surfaces the offending finding(s) in the reviewer's own
@@ -173,12 +174,7 @@ from aidw.prompts import (
 )
 from aidw.report import empty_final_message_error, print_stage
 from aidw.roadmap import DONE_RE, TASK_RE, RoadmapTask, find_task, load_tasks
-from aidw.runner import (
-    StageSpec,
-    declared_stage_issues,
-    plan_stages,
-    run_stage,
-)
+from aidw.runner import StageSpec, plan_stages, run_stage
 # G1.3's filename rule lives in the non-workflow ``aidw.specs`` (design §4, §17 Z23): the
 # resolver and ``aidw doctor`` must share one copy, and no CLI inspection may reach into a
 # workflow. Re-exported by this import, so ``prompt_workflow.spec_document_number`` (and
@@ -189,12 +185,10 @@ from aidw.specs import spec_document_number
 # module, and importing this workflow module from it would be an import cycle.
 from aidw.target_config import (
     DEFAULT_MAX_REVISIONS,
-    SOURCE_CONFIG,
     ConfigOverrides,
     ResolvedConfig,
     agent_configs_override,
     config_identity,
-    resolve_workflow_config,
     validate_paths,
 )
 from aidw.state import (
@@ -219,6 +213,7 @@ from aidw.verdict import APPROVE, BLOCKED as VERDICT_BLOCKED, parse_verdict
 # derive, and the one worktree-first path rule ``--from-prompt`` applies to the file an
 # operator supplies (X3.2 req 3).
 from aidw.workflows.implement import derive_branch_name, resolve_prompt_argument
+from aidw.workflows.preflight import RUNG_STAGE_LIST, run_preflight
 
 GATE = "approve-task-prompt"
 
@@ -2410,30 +2405,27 @@ def run(
     # so both config refusals share one exit code. The toolkit version is this package's
     # (`aidw.__version__`); the import direction stays one-way (`target_config` never
     # imports a workflow module). Both refusals — and only these two — live in
-    # :func:`aidw.target_config.resolve_workflow_config`, which the other four workflows
-    # share since E4.3 so they cannot drift from this contract.
-    resolved_config, config_issues = resolve_workflow_config(
-        repo.root,
+    # :func:`aidw.target_config.resolve_workflow_config`, whose shared preflight ladder
+    # (06-M1.4, Z23(b)) this call runs together with E4.5a's declared stage-list rung.
+    # `--max-revisions` reaches the resolution through `ConfigOverrides` (design §12/H8),
+    # so a uniform helper call without this override would silently drop the CLI flag.
+    # The ladder stops after the stage-list rung: `validate_paths`, the predecessor /
+    # spec-gap / fetch block below and — crucially — the stale-base refusal must keep
+    # firing *before* `load_all`, so a stale base leaves no run directory (exit 4 before
+    # any bad-agent-config exit 2). The remainder resumes after that block.
+    preflight = run_preflight(
+        "prompt",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
         toolkit_version=__version__,
+        strict=strict,
         overrides=ConfigOverrides(max_revisions=max_revisions),
+        stop_after=RUNG_STAGE_LIST,
     )
-    if config_issues:
-        print(format_issues(config_issues), file=sys.stderr)
-        return 2
-    # Core vs repo-optional stages (E4.5a, D12/D13, EXTRACTION.md §3.5): only a *declared*
-    # `workflows.prompt.stages` list is validated. It replaces the toolkit's list wholesale
-    # (§3.4), so a missing core id is a removal, while an undeclared list is absent from the
-    # resolved config and the registry defaults plan unchanged. Runs at the same site and
-    # with the same stderr + exit 2 contract as the config refusal above: before
-    # `validate_paths`, `load_tasks`, any run record or worktree, and in `--dry-run`.
-    stages_entry = resolved_config.get("workflows.prompt.stages")
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        stage_issues = stage_registry.validate_stage_list(
-            "prompt", stages_entry.value or []
-        )
-        if stage_issues:
-            print(format_issues(stage_issues), file=sys.stderr)
-            return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    resolved_config = preflight.resolved_config
     # Path preflight (E3.7, EXTRACTION.md §3.4/§3.11) at the *same* site and with the same
     # contract as the two refusals above: stderr + exit 2, before `load_tasks`,
     # `derive_branch_name`, any run record, branch or worktree, and regardless of
@@ -2730,41 +2722,32 @@ def run(
             if refusal is not None:
                 return refusal
 
-    # E4.6: a declared `paths.agent_configs_dir` shadows the toolkit's agent configs by
-    # id; unset passes `None` (toolkit defaults). It is a §3.4 read-path, so the
-    # `validate_paths` refusal above already refused a named-but-missing directory; the
-    # worktree reload below re-resolves it against the tree P1 runs in.
-    agents, issues = load_all(
-        aidt.root,
-        repo.root,
-        override_dir=agent_configs_override(resolved_config, repo.root),
+    # The ladder's remainder — `load_all` (E4.6) and the declared-stage settings (E4.5b) —
+    # resumed from the stage-list rung the first call stopped at, so the config is not
+    # resolved twice and the stage list is not re-validated. It runs *here*, after the
+    # stale-base/predecessor/spec-gap/fetch block and before branch setup: a stale base is
+    # exit 4 before a bad agent config's exit 2, and the refused run leaves no run
+    # directory, branch, worktree or prompt file behind. E4.6: a declared
+    # `paths.agent_configs_dir` shadows the toolkit's agent configs by id; unset passes
+    # `None` (toolkit defaults). It is a §3.4 read-path, so the `validate_paths` refusal
+    # above already refused a named-but-missing directory; the worktree reload below
+    # re-resolves it against the tree P1 runs in. The declared-stage rung runs after
+    # `load_all` because the agents dict is what a repo-added stage's `agent` is checked
+    # against. This workflow runs no repo-added stage (its consumer is name-keyed, E4.5b's
+    # non-goal), but the declaration is still checked here and warned about by
+    # `plan_stages` — accepted, never a silent drop.
+    preflight = run_preflight(
+        "prompt",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
+        toolkit_version=__version__,
+        strict=strict,
+        resume=preflight,
     )
-    errors = [i for i in issues if i.level == ERROR]
-    warnings = [i for i in issues if i.level == WARNING]
-    if errors or (strict and warnings):
-        print(format_issues(errors + (warnings if strict else [])), file=sys.stderr)
-        return 2
-
-    # --- declared stage settings (E4.5b, EXTRACTION.md §3.5/§3.6) --------------- #
-    # After `load_all`, because the agents dict is what a repo-added stage's `agent` is
-    # checked against — the validator above runs before it. `validate_stage_list` stays
-    # the first stage-list refusal; this one covers the two settings the plan needs and
-    # turns them into config ERRORs (stderr + exit 2) before branch setup, any run record
-    # or worktree, so a missing declared prompt or an unknown repo-added agent never
-    # escapes `run()` as a traceback. This workflow runs no repo-added stage (its consumer
-    # is name-keyed, E4.5b's non-goal), but the declaration is still checked here and
-    # warned about by `plan_stages` — accepted, never a silent drop.
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        declaration_issues = declared_stage_issues(
-            "prompt",
-            stages_entry.value or [],
-            toolkit_root=aidt.root,
-            target_root=repo.root,
-            agents=agents,
-        )
-        if declaration_issues:
-            print(format_issues(declaration_issues), file=sys.stderr)
-            return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    agents = preflight.agents
 
     default_rel = canonical_prompt_rel(phase, task)
 

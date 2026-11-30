@@ -29,21 +29,17 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
 from aidw import __version__, findings as findings_mod
-from aidw import git, github, lock, stage_registry
-from aidw.config import ERROR, WARNING, format_issues, load_all
+from aidw import git, github, lock
+from aidw.config import ERROR, WARNING, AgentConfig, Issue, format_issues, load_all
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.report import empty_final_message_error, print_stage
-from aidw.runner import (
-    StageSpec,
-    declared_stage_issues,
-    plan_stages,
-    run_stage,
-)
+from aidw.runner import StageSpec, plan_stages, run_stage
 from aidw.state import (
     BLOCKED,
     FAILED,
@@ -54,14 +50,10 @@ from aidw.state import (
     run_dir,
     save,
 )
-from aidw.target_config import (
-    SOURCE_CONFIG,
-    agent_configs_override,
-    config_identity,
-    resolve_workflow_config,
-)
+from aidw.target_config import agent_configs_override, config_identity
 from aidw.verdict import APPROVE, BLOCKED as VERDICT_BLOCKED, parse_verdict
 from aidw.workflows.implement import worktree_add_command
+from aidw.workflows.preflight import run_preflight
 
 R1 = "code-review"
 R2 = "review-findings-to-github"
@@ -133,70 +125,34 @@ def run(
 ) -> int:
     runs_root = workspace.state_root / "runs"
 
-    # Target config (E4.3, EXTRACTION.md §3.4/§3.11): the same two fail-closed refusals
-    # `aidw prompt` performs (validation ERRORs and `check_compatibility`), stderr + exit
-    # 2 before any run record or worktree and regardless of `--dry-run`. `validate_paths`
-    # stays prompt-only: a review tree has no roadmap or build-results template to read.
-    resolved_config, config_issues = resolve_workflow_config(
-        repo.root, toolkit_version=__version__
+    # Target config, declared stage list and agents (E4.3/E4.5/E4.6, EXTRACTION.md
+    # §3.4/§3.5/§3.11): the shared preflight ladder (06-M1.4, Z23(b)) runs `aidw prompt`'s
+    # fail-closed refusals in their fixed order — config ERRORs and `check_compatibility`,
+    # a declared `workflows.review.stages` list, `load_all` (with E4.6's global
+    # agent-config override), then the declared-stage settings — stderr + exit 2 before
+    # any run record or worktree and regardless of `--dry-run`. `validate_paths` stays
+    # prompt-only: a review tree has no roadmap or build-results template to read.
+    # Control-root only: the worktree re-resolve below keeps its own `load_all` refusal
+    # and, like the stage-list rung, is not re-run.
+    def _warnings(warnings: list[Issue], agents: Mapping[str, AgentConfig]) -> list[Issue]:
+        """``--force-model`` explicitly accepts the author==judge independence warning."""
+        if not force_model:
+            return warnings
+        return [w for w in warnings if "reviewer != author" not in w.message]
+
+    preflight = run_preflight(
+        "review",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
+        toolkit_version=__version__,
+        strict=strict,
+        warnings_hook=_warnings,
     )
-    if config_issues:
-        print(format_issues(config_issues), file=sys.stderr)
-        return 2
-
-    # --- core vs repo-optional stages (E4.5a, D12/D13, EXTRACTION.md §3.5) ------ #
-    # Only a *declared* `workflows.review.stages` list is validated: it replaces the
-    # toolkit's list wholesale (§3.4), so a missing core id is a removal. Declared-ness
-    # (`source == "config"`) is the test — an undeclared list is absent from the resolved
-    # config and the registry defaults plan unchanged, while an explicit `stages: []`
-    # must report every core stage removed. Runs immediately after the config refusal,
-    # before `load_all`, any run record/worktree, and in `--dry-run`: stderr + exit 2, the
-    # same contract as every other config refusal.
-    stages_entry = resolved_config.get("workflows.review.stages")
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        stage_issues = stage_registry.validate_stage_list(
-            "review", stages_entry.value or []
-        )
-        if stage_issues:
-            print(format_issues(stage_issues), file=sys.stderr)
-            return 2
-
-    # E4.6: a declared `paths.agent_configs_dir` shadows the toolkit's agent configs by
-    # id; unset passes `None` (toolkit defaults). Re-resolved against the PR-head
-    # worktree below, the tree the review stages actually run in.
-    agents, issues = load_all(
-        aidt.root,
-        repo.root,
-        override_dir=agent_configs_override(resolved_config, repo.root),
-    )
-    errors = [i for i in issues if i.level == ERROR]
-    warnings = [i for i in issues if i.level == WARNING]
-    if force_model:
-        # --force-model explicitly accepts the author==judge independence warning.
-        warnings = [w for w in warnings if "reviewer != author" not in w.message]
-    if errors or (strict and warnings):
-        print(format_issues(errors + (warnings if strict else [])), file=sys.stderr)
-        return 2
-
-    # --- declared stage settings (E4.5b, EXTRACTION.md §3.5/§3.6) --------------- #
-    # After `load_all`, because the agents dict is what a repo-added stage's `agent` is
-    # checked against — the validator above runs before it. `validate_stage_list` stays
-    # the first stage-list refusal; this one covers the two settings the plan needs and
-    # turns them into config ERRORs (stderr + exit 2) before any run record or worktree, so
-    # a missing declared prompt or an unknown repo-added agent never escapes `run()` as a
-    # traceback. Control-root only: the worktree re-resolve below keeps its own `load_all`
-    # refusal and, like `validate_stage_list`, is not re-run.
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        declaration_issues = declared_stage_issues(
-            "review",
-            stages_entry.value or [],
-            toolkit_root=aidt.root,
-            target_root=repo.root,
-            agents=agents,
-        )
-        if declaration_issues:
-            print(format_issues(declaration_issues), file=sys.stderr)
-            return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    resolved_config = preflight.resolved_config
+    agents = preflight.agents
 
     # --- preflight: gh, PR exists, targets main (design §8.3) ---------------- #
     # The PR head is authoritative, not this process's current branch (K1). Since E2.6

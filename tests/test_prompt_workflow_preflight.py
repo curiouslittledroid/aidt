@@ -14,6 +14,8 @@ import pytest
 
 from aidw import __version__, git, state
 from aidw.cli import app
+from aidw.config import ERROR, Issue
+from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
@@ -292,6 +294,38 @@ def test_preflight_stale_cache_still_refuses_when_fetch_fails(
     assert "could not fetch" in err
     assert local_sha in err and remote_sha in err
     assert "git pull --ff-only" in err
+    assert state.list_runs(_runs_root(clone)) == []
+
+
+def test_a_stale_base_refuses_before_a_bad_agent_config(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """06-M1.4: prompt's ladder is two sites, so its refusal order is unchanged.
+
+    The ``load_all``/declared-stage remainder runs *after* the base-branch/predecessor/
+    spec-gap/fetch block. A stale base is exit 4 and must still win over a bad agent
+    config's exit 2, leaving no run directory (the old single-site order).
+    """
+    origin, clone = _origin_and_clone(tmp_path)
+    _advance_origin(tmp_path, origin, "upstream")
+    monkeypatch.setattr(
+        preflight_workflow,
+        "load_all",
+        lambda *_args, **_kwargs: (
+            {},
+            [Issue(ERROR, "task-author.yaml", "bad agent config")],
+        ),
+    )
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+
+    code = prompt_workflow.run(
+        phase="03", epic="E4", task="E4.1", **_roots(clone), label=RUN_LABEL
+    )
+
+    assert code == 4
+    err = capsys.readouterr().err
+    assert "is behind" in err
+    assert "bad agent config" not in err
     assert state.list_runs(_runs_root(clone)) == []
 
 

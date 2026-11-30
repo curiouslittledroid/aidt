@@ -2279,17 +2279,20 @@ def test_compatibility_check_is_imported_by_the_workflow_not_reverse() -> None:
 
     Since E4.3 the compatibility check runs inside
     :func:`aidw.target_config.resolve_workflow_config` — the one seam all five workflows use
-    so their two config refusals cannot drift — so that shared helper is what ``prompt.py``
-    imports from this module. The direction is unchanged: a workflow imports
-    ``target_config``, never the other way round.
+    so their two config refusals cannot drift — and since 06-M1.4 that seam is reached once,
+    through :func:`aidw.workflows.preflight.run_preflight`, which is what ``prompt.py``
+    wires in. The direction is unchanged: a workflow imports ``target_config``, never the
+    other way round.
     """
     from aidw import target_config
+    from aidw.workflows import preflight as preflight_workflow
     from aidw.workflows import prompt as prompt_workflow
 
     assert (
-        prompt_workflow.resolve_workflow_config
+        preflight_workflow.resolve_workflow_config
         is target_config.resolve_workflow_config
     )
+    assert prompt_workflow.run_preflight is preflight_workflow.run_preflight
     assert not any(
         module.startswith("aidw.workflows")
         for module in _imported_modules(inspect.getsource(target_config))

@@ -35,8 +35,10 @@ from implement_workflow_harness import (
     _make_bare_with_control,
     _make_task_worktree,
     _patch,
+    _patch_load_all,
     _roots,
     _runs_root,
+    _write_config,
 )
 
 
@@ -437,7 +439,7 @@ def test_agents_are_reloaded_against_the_located_worktree(
         load_roots.append(repo_root)
         return dict(_AGENTS), []
 
-    monkeypatch.setattr(implement_workflow, "load_all", record_load)
+    _patch_load_all(monkeypatch, record_load)
     recorder = _Recorder()
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
@@ -485,7 +487,7 @@ def test_config_error_wins_over_missing_worktree(tmp_path: Path, monkeypatch) ->
     """Config validation stays pre-locate, so bad config is exit 2, not exit 4."""
     control, _prompt = _layout(tmp_path)  # no task worktree
     issue = Issue(ERROR, "config", "bad config")
-    monkeypatch.setattr(implement_workflow, "load_all", lambda aidt, repo, **_kwargs: ({}, [issue]))
+    _patch_load_all(monkeypatch, lambda aidt, repo, **_kwargs: ({}, [issue]))
     recorder = _Recorder()
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
@@ -510,7 +512,7 @@ def test_reloaded_worktree_config_error_is_usage_error(
             return {}, [Issue(ERROR, "config", "bad config in task worktree")]
         return {}, []
 
-    monkeypatch.setattr(implement_workflow, "load_all", load_for_root)
+    _patch_load_all(monkeypatch, load_for_root)
     recorder = _Recorder()
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
@@ -651,6 +653,74 @@ def test_unknown_from_stage_is_usage_error_before_worktree(
     err = capsys.readouterr().err
     assert "unknown stage `bogus`" in err
     assert "impliment-task" in err  # the message lists the expected stage names
+
+
+# --------------------------------------------------------------------------- #
+# 06-M1.4: the shared ladder's rungs keep implement's interleave order
+# --------------------------------------------------------------------------- #
+
+
+def test_a_config_error_refuses_before_a_bad_parallel_group(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Config rung -> E4.4 groups -> stage list: the config ERROR still wins.
+
+    ``run_preflight`` stops after the config refusal, so implement's own
+    ``validate_parallel_groups`` call is never reached with a config that did not resolve.
+    """
+    control, prompt = _layout(tmp_path)
+    _write_config(
+        control,
+        "schema_version: 1\n"
+        "unexpected_key: true\n"
+        "workflows:\n"
+        "  implement:\n"
+        "    parallel_groups:\n"
+        "      - [test, nonesuch]\n",
+    )
+    _patch(monkeypatch)
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), dry_run=True
+    )
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "unknown key" in err
+    assert "parallel_groups" not in err
+    assert recorder.names == []
+
+
+def test_a_bad_parallel_group_refuses_before_a_bad_stage_list(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """E4.4's groups check sits between the config and stage-list rungs, unchanged."""
+    control, prompt = _layout(tmp_path)
+    _write_config(
+        control,
+        "schema_version: 1\n"
+        "workflows:\n"
+        "  implement:\n"
+        "    parallel_groups:\n"
+        "      - [test, nonesuch]\n"
+        "    stages: []\n",
+    )
+    _patch(monkeypatch)
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), dry_run=True
+    )
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "workflows.implement.parallel_groups" in err
+    assert "nonesuch" in err
+    assert "core stage" not in err
+    assert recorder.names == []
 
 
 # --------------------------------------------------------------------------- #

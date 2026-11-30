@@ -14,6 +14,7 @@ from aidw.gates import GateOutcome
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.state import SUCCEEDED, StageRecord, run_dir
 from aidw.workflows import approve as approve_workflow
+from aidw.workflows import preflight as preflight_workflow
 
 
 def _init_repo(path: Path) -> None:
@@ -107,8 +108,12 @@ class _FakeStages:
 def _patch(
     monkeypatch, *, view: dict | None = None, agents: dict | None = None
 ) -> None:
+    # 06-M1.4: approve's only ``load_all`` call is the preflight's control-root rung, so
+    # the fake belongs on the shared helper's module (`approve` resolves no worktree).
     monkeypatch.setattr(
-        approve_workflow, "load_all", lambda aidt, repo, **_kwargs: (agents or {}, [])
+        preflight_workflow,
+        "load_all",
+        lambda aidt, repo, **_kwargs: (agents or {}, []),
     )
     monkeypatch.setattr(git, "current_branch", lambda repo: "03-E4.1")
     monkeypatch.setattr(github, "gh_available", lambda: True)
