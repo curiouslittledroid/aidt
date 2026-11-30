@@ -3,7 +3,7 @@
 **Branch:** `06-M1.1`
 **Date:** 2026-12-01
 **Spec:** design.md §8.1, design.md §4, design.md §17 (Z23)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #188 — https://github.com/curiouslittledroid/aidt/pull/188
 
 ## Summary
 
