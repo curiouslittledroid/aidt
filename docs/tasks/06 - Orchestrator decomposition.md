@@ -53,7 +53,7 @@ uv run aidw prompts check
 
 ## Epic M1: Orchestrator decomposition
 
-- [ ] **M1.1. Decouple `doctor` from `workflows.prompt`** (Design 4, Design 8.1)
+- [x] **M1.1. Decouple `doctor` from `workflows.prompt`** (Design 4, Design 8.1)
   - Done when: `aidw/doctor.py` no longer imports from `aidw.workflows.prompt`; the one shared symbol it needs (`spec_document_number`) lives in a non-workflow module that both `doctor` and the prompt workflow import, so a CLI inspection no longer reaches into a workflow's internals; behaviour is unchanged — `aidw doctor` reports byte-identically for the same target and the prompt workflow's cited-spec resolution is untouched; and the five gates above are green.
   - Deliverable: `aidw/doctor.py` (drop the workflow import), the shared module the helper moves to (a new `aidw/specs.py`, or an existing shared module such as `aidw/target_config.py`), `aidw/workflows/prompt.py` (re-import only), and the tests below.
   - Tests: `tests/test_doctor.py`, `tests/test_prompt_workflow.py` (the spec-document-number and specs-dir cases).
