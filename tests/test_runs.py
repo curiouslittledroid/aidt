@@ -15,6 +15,7 @@ filter by putting a newer `stage` run for the same branch in front of the `imple
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -25,6 +26,14 @@ from aidw.workflows import implement as implement_workflow
 from typer.testing import CliRunner
 
 runner = CliRunner()
+
+#: Typer's highlighter renders the run-id grammar as separate styled spans (`<utc-stamp>` /
+#: `-` / `<label>` / `-` / `<workflow>`), so on a colour terminal the raw help text never
+#: contains the contiguous token — an ANSI escape sits at every `-`. That is a property of
+#: the renderer, not of the CLI, so the assertion below compares plain text at a pinned
+#: width, exactly as `tests/test_cli.py:_plain_help` does for the same reason (PR #152:
+#: that assertion only ever failed in CI, where the identical output is coloured).
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 ROADMAP = """# Phase 3: Test Phase
 
@@ -128,7 +137,7 @@ def test_runs_help_documents_the_run_id_grammar() -> None:
     result = runner.invoke(app, ["runs", "--help"], env={"COLUMNS": "120"})
 
     assert result.exit_code == 0, result.output
-    help_text = result.stdout
+    help_text = _ANSI.sub("", result.stdout)
     assert "<utc-stamp>-<label>-<workflow>" in help_text
     # The two reading rules the grammar exists for.
     assert "chronologic" in help_text
