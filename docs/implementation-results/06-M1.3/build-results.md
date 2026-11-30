@@ -3,7 +3,7 @@
 **Branch:** `06-M1.3`
 **Date:** 2026-12-01
 **Spec:** design.md §15 (testing strategy), design.md §17 Z23(c) (authorisation for this split)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #190 — https://github.com/curiouslittledroid/aidt/pull/190
 
 ## Summary
 
