@@ -35,6 +35,7 @@ from aidw.state import (
     save,
 )
 from aidw.workflows import implement as implement_workflow
+from aidw.workflows import preflight as preflight_workflow
 
 
 def _git_run(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -265,10 +266,19 @@ _AGENTS: dict[str, _FakeAgent] = {
 }
 
 
+def _patch_load_all(monkeypatch, fake) -> None:
+    """Install a fake ``load_all`` for both trees ``implement`` loads agents from.
+
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    located worktree's reload stays in the workflow: a fake that must answer both (so its
+    ``calls`` list records ``[control, worktree]`` in order) is installed on both modules.
+    """
+    for module in (preflight_workflow, implement_workflow):
+        monkeypatch.setattr(module, "load_all", fake)
+
+
 def _patch(monkeypatch) -> None:
-    monkeypatch.setattr(
-        implement_workflow, "load_all", lambda aidt, repo, **_kwargs: (dict(_AGENTS), [])
-    )
+    _patch_load_all(monkeypatch, lambda aidt, repo, **_kwargs: (dict(_AGENTS), []))
 
 
 def _write_config(control: Path, body: str) -> None:
@@ -665,9 +675,7 @@ def _write_repo_added_prompt(*roots: Path) -> None:
 def _patch_with_agents(monkeypatch) -> None:
     """``_patch`` plus the agent configs a repo-added stage's declared ``agent`` needs."""
     _patch(monkeypatch)
-    monkeypatch.setattr(
-        implement_workflow, "load_all", lambda aidt, repo, **_kwargs: (_AGENTS, [])
-    )
+    _patch_load_all(monkeypatch, lambda aidt, repo, **_kwargs: (_AGENTS, []))
 
 
 # --------------------------------------------------------------------------- #

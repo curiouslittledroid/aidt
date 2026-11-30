@@ -24,6 +24,7 @@ from aidw.state import (
     StageRecord,
     run_dir,
 )
+from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import review as review_workflow
 
 #: ``worktree_repo`` checks the task branch out in ``<workspace>/task`` (§3.2).
@@ -123,6 +124,17 @@ class _FakeStages:
         return record
 
 
+def _patch_load_all(monkeypatch, fake) -> None:
+    """Install a fake ``load_all`` for both trees ``review`` loads agents from.
+
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    PR-head worktree reload stays in the workflow: a fake that must answer both is
+    installed on both modules.
+    """
+    for module in (preflight_workflow, review_workflow):
+        monkeypatch.setattr(module, "load_all", fake)
+
+
 def _patch(
     monkeypatch,
     *,
@@ -131,8 +143,8 @@ def _patch(
     gh: bool = True,
     agents: dict | None = None,
 ):
-    monkeypatch.setattr(
-        review_workflow, "load_all", lambda aidt, repo, **_kwargs: (agents or {}, [])
+    _patch_load_all(
+        monkeypatch, lambda aidt, repo, **_kwargs: (agents or {}, [])
     )
     monkeypatch.setattr(github, "gh_available", lambda: gh)
     monkeypatch.setattr(
@@ -294,7 +306,7 @@ def test_a_config_error_in_the_worktree_is_a_usage_error(
             return {}, [Issue(ERROR, "config", "bad config in the PR worktree")]
         return {}, []
 
-    monkeypatch.setattr(review_workflow, "load_all", _load_all)
+    _patch_load_all(monkeypatch, _load_all)
     stages = _FakeStages(APPROVED_REVIEW)
     monkeypatch.setattr(review_workflow, "run_stage", stages)
 

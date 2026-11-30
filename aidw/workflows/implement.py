@@ -101,10 +101,10 @@ tester's per-criterion report and never make the verdict `Fail`.
 The nine stages are not hardcoded here since E4.3: ``run()`` builds them with
 :func:`aidw.runner.plan_stages` over the ``aidw.stage_registry`` defaults, so the target
 repo's per-stage ``prompt:`` overlay applies and the prompts resolve against the located
-worktree (EXTRACTION.md §3.5, D2/D14). The target config's two fail-closed preflight
-refusals run first, sharing :func:`aidw.target_config.resolve_workflow_config` with the
-other four workflows. The same preflight validates a **declared**
-``workflows.implement.stages`` list (E4.5a, D12/D13): disabling, removing or reordering a
+worktree (EXTRACTION.md §3.5, D2/D14). The shared preflight ladder
+(:func:`aidw.workflows.preflight.run_preflight`, 06-M1.4/Z23(b)) runs first: the two
+config refusals, the E4.4 parallel-group check, and a **declared**
+``workflows.implement.stages`` list (E4.5a, D12/D13). Disabling, removing or reordering a
 core stage is one ``ERROR`` per violation (stderr + exit 2, before any run record or
 worktree), while a repo-optional ``enabled: false`` and a repo-added stage are accepted.
 
@@ -144,13 +144,7 @@ from aidw.gates import decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.report import print_stage
-from aidw.runner import (
-    StageSpec,
-    declared_stage_issues,
-    plan_stages,
-    record_skipped,
-    run_stage,
-)
+from aidw.runner import StageSpec, plan_stages, record_skipped, run_stage
 from aidw.state import (
     BLOCKED,
     FAILED,
@@ -174,16 +168,13 @@ from aidw.target_config import (
     ResolvedConfig,
     agent_configs_override,
     config_identity,
-    resolve_workflow_config,
 )
+from aidw.workflows.preflight import RUNG_CONFIG, run_preflight
 
 GATE = "approve-implementation-pr"
 
 #: The resolved §3.4 path of the config-driven parallel groups (R11/E4.4).
 PARALLEL_GROUPS_PATH = "workflows.implement.parallel_groups"
-
-#: The resolved §3.4 path of the declared stage list (D12/D13, E4.5a).
-STAGES_PATH = "workflows.implement.stages"
 
 #: The roadmap-tick stage's registry **name** (H3.1). Located by name, not id: a declared
 #: stage list may carry repo-added stages, and the tick's postcondition attaches to this
@@ -946,19 +937,29 @@ def run(
         return 2
 
     # --- target config (E4.3, EXTRACTION.md §3.4/§3.11, D10) --------------------- #
-    # The first two of `aidw prompt`'s config refusals, at the same site and with the same
-    # contract: stderr + exit 2, before the locate and before any run record or worktree,
-    # `--dry-run` included. The resolved config is what `plan_stages` needs for the
-    # per-stage `prompt:` overlay (D14); a repo with no `aidw/config.yaml` resolves the
-    # toolkit defaults and plans exactly as before. `validate_paths` stays prompt-only:
+    # The first rung of the shared preflight ladder (06-M1.4, Z23(b)): `aidw prompt`'s two
+    # config refusals, at the same site and with the same contract — stderr + exit 2,
+    # before the locate and before any run record or worktree, `--dry-run` included. The
+    # resolved config is what `plan_stages` needs for the per-stage `prompt:` overlay (D14)
+    # and what E4.4's groups check below needs; a repo with no `aidw/config.yaml` resolves
+    # the toolkit defaults and plans exactly as before. `validate_paths` stays prompt-only:
     # its read-paths (`roadmap_dir`, the build-results template) need not exist in an
     # implement tree, and a missing one surfaces fail-closed at the stage that reads it.
-    resolved_config, config_issues = resolve_workflow_config(
-        repo.root, toolkit_version=__version__
+    # The ladder stops here and resumes after the E4.4 check: `validate_parallel_groups`
+    # needs the resolved config and sits between the config refusal and the stage-list
+    # rung, so a single call would reorder one of the two.
+    preflight = run_preflight(
+        "implement",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
+        toolkit_version=__version__,
+        strict=strict,
+        stop_after=RUNG_CONFIG,
     )
-    if config_issues:
-        print(format_issues(config_issues), file=sys.stderr)
-        return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    resolved_config = preflight.resolved_config
 
     # --- parallel groups (E4.4, EXTRACTION.md §3.5, R11) ------------------------ #
     # Validate the *effective* groups (the repo's declared list or the registry default)
@@ -972,63 +973,31 @@ def run(
         print(format_issues(group_issues), file=sys.stderr)
         return 2
 
-    # --- core vs repo-optional stages (E4.5a, D12/D13, EXTRACTION.md §3.5) ------ #
-    # A declared list **replaces** the registry's list wholesale (§3.4), so a repo that
-    # omits a core stage has removed it; validate that list right after the config
-    # resolution and the E4.4 groups, before `load_all`, any run record or worktree, and
-    # in `--dry-run`: a D12/D13 violation is a config error either way, with the same
-    # stderr + exit 2 contract as the refusals above. Declared-ness, never value
-    # equality, decides (matching `effective_parallel_groups`): an undeclared list is
-    # absent from the resolved config and the registry defaults plan unchanged, while an
-    # explicit `stages: []` carries `source == "config"` and reports every core stage
-    # removed.
-    stages_entry = resolved_config.get(STAGES_PATH)
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        stage_issues = stage_registry.validate_stage_list(
-            "implement", stages_entry.value or []
-        )
-        if stage_issues:
-            print(format_issues(stage_issues), file=sys.stderr)
-            return 2
-
-    # --- agents/config ---------------------------------------------------------- #
+    # --- core vs repo-optional stages, agents, declared stage settings ---------- #
+    # The rest of the shared ladder (06-M1.4, Z23(b)), resumed from the config rung that
+    # already resolved the config: a declared list **replaces** the registry's list
+    # wholesale (§3.4), so a repo that omits a core stage has removed it (E4.5a); then
+    # `load_all` with E4.6's global agent-config override, resolved against the control
+    # root here and re-resolved against the worktree below — the tree the stages run in;
+    # then the declared stage settings (E4.5b), which run after `load_all` because the
+    # agents dict is what a repo-added stage's `agent` is checked against. Every rung is
+    # stderr + exit 2, before the locate, any run record or worktree, and in `--dry-run`.
     # Config validation stays in the preflight, before the locate: a combined
     # bad-config-plus-missing-worktree run is a usage/config error (exit 2, design §14),
-    # not a preflight refusal (exit 4).
-    # E4.6: a declared `paths.agent_configs_dir` is target-repo configuration, resolved
-    # against the control root here and re-resolved against the worktree below — the same
-    # tree the stages run in. Unset (the toolkit default) passes `None`, so the toolkit's
-    # own `agent-configs/` is used and nothing about a repo without overrides changes.
-    agents, issues = load_all(
-        aidt.root,
-        repo.root,
-        override_dir=agent_configs_override(resolved_config, repo.root),
+    # not a preflight refusal (exit 4). Control-root only: the worktree reload below keeps
+    # its own `load_all` refusal and, like the stage-list rung, is not re-run.
+    preflight = run_preflight(
+        "implement",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
+        toolkit_version=__version__,
+        strict=strict,
+        resume=preflight,
     )
-    errors = [i for i in issues if i.level == ERROR]
-    warnings = [i for i in issues if i.level == WARNING]
-    if errors or (strict and warnings):
-        print(format_issues(errors + (warnings if strict else [])), file=sys.stderr)
-        return 2
-
-    # --- declared stage settings (E4.5b, EXTRACTION.md §3.5/§3.6) --------------- #
-    # After `load_all`, because the agents dict is what a repo-added stage's `agent` is
-    # checked against — the validator above runs before it. `validate_stage_list` stays
-    # the first stage-list refusal; this one covers the two settings the plan needs and
-    # turns them into config ERRORs (stderr + exit 2) before the locate, any run record or
-    # worktree, and in `--dry-run`, so a missing declared prompt or an unknown repo-added
-    # agent never escapes `run()` as a traceback. Control-root only: the worktree reload
-    # below keeps its own `load_all` refusal and, like `validate_stage_list`, is not re-run.
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        declaration_issues = declared_stage_issues(
-            "implement",
-            stages_entry.value or [],
-            toolkit_root=aidt.root,
-            target_root=repo.root,
-            agents=agents,
-        )
-        if declaration_issues:
-            print(format_issues(declaration_issues), file=sys.stderr)
-            return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    agents = preflight.agents
 
     # --- retained preflight: one live run per branch ------------------------ #
     # The old main/branch-mismatch guards are gone: the task worktree is located, so

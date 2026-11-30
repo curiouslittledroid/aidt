@@ -22,6 +22,7 @@ from pathlib import Path
 from aidw import git, github
 from aidw.config import WARNING, AgentConfig, Issue, SystemPrompt
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
+from aidw.workflows import preflight as preflight_workflow
 from aidw.state import (
     FAILED,
     SUCCEEDED,
@@ -393,12 +394,22 @@ class _FakeStages:
         return record
 
 
+def _patch_load_all(monkeypatch, fake) -> None:
+    """Install a fake ``load_all`` for both trees ``fix`` loads agents from.
+
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    PR-head worktree reload stays in the workflow: a fake that must answer both (the
+    usual case, so ``calls`` records ``[control, worktree]`` in order) is installed on
+    both modules. A test that only exercises the worktree reload can patch one.
+    """
+    for module in (preflight_workflow, fix_workflow):
+        monkeypatch.setattr(module, "load_all", fake)
+
+
 def _patch(monkeypatch, *, branch="03-E4.1", select_impl=None, view=None, gh=True):
     # The real agent dict's shape matters since H3.3: a skipped post-loop stage is recorded
     # through `record_skipped`, which resolves the `recorder` agent's qualified model.
-    monkeypatch.setattr(
-        fix_workflow, "load_all", lambda aidt, repo, **_kwargs: (_AGENTS, [])
-    )
+    _patch_load_all(monkeypatch, lambda aidt, repo, **_kwargs: (_AGENTS, []))
     monkeypatch.setattr(github, "gh_available", lambda: gh)
     monkeypatch.setattr(
         github,

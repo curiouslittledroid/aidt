@@ -14,6 +14,7 @@ from aidw import __version__, git, lock, state
 from aidw.config import ERROR, Issue
 from aidw.paths import repo_root, toolkit_root
 from aidw.target_config import config_identity, resolve_workflow_config
+from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
@@ -240,14 +241,14 @@ def test_invalid_agent_config_refuses_before_worktree_or_run_state(
 ) -> None:
     """Initial agent validation must fail before Python creates the task worktree."""
     _patch_prompt_repo(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        prompt_workflow,
-        "load_all",
-        lambda _aidt_root, _repo_root, **_kwargs: (
-            {},
-            [Issue(ERROR, "task-author.yaml", "invalid test configuration")],
-        ),
-    )
+
+    def _invalid(_aidt_root, _repo_root, **_kwargs):
+        return {}, [Issue(ERROR, "task-author.yaml", "invalid test configuration")]
+
+    # 06-M1.4: the control-root rung lives in the shared preflight helper; the worktree
+    # reload stays in the workflow, so both carry the same fake.
+    for module in (preflight_workflow, prompt_workflow):
+        monkeypatch.setattr(module, "load_all", _invalid)
     monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
 
     code = prompt_workflow.run(

@@ -24,18 +24,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from aidw import __version__, git, github, lock, stage_registry
-from aidw.config import ERROR, WARNING, format_issues, load_all
+from aidw import __version__, git, github, lock
 from aidw.gates import decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.report import print_stage
-from aidw.runner import (
-    StageSpec,
-    declared_stage_issues,
-    plan_stages,
-    run_stage,
-)
+from aidw.runner import StageSpec, plan_stages, run_stage
 from aidw.state import (
     BLOCKED,
     FAILED,
@@ -48,12 +42,8 @@ from aidw.state import (
     save,
     utcnow_iso,
 )
-from aidw.target_config import (
-    SOURCE_CONFIG,
-    agent_configs_override,
-    config_identity,
-    resolve_workflow_config,
-)
+from aidw.target_config import config_identity
+from aidw.workflows.preflight import run_preflight
 
 GATE = "approve-followups"
 STAGE = "approve-review-followups"
@@ -141,64 +131,27 @@ def run(
     deny = set(deny_gates or [])
     runs_root = workspace.state_root / "runs"
 
-    # Target config (E4.3, EXTRACTION.md §3.4/§3.11): `aidw prompt`'s two fail-closed
-    # refusals — validation ERRORs and `check_compatibility` — stderr + exit 2 before any
-    # run record and regardless of `--dry-run`. `validate_paths` stays prompt-only.
-    resolved_config, config_issues = resolve_workflow_config(
-        repo.root, toolkit_version=__version__
+    # Target config, declared stage list and agents (E4.3/E4.5/E4.6, EXTRACTION.md
+    # §3.4/§3.5/§3.11): the shared preflight ladder (06-M1.4, Z23(b)) runs `aidw prompt`'s
+    # fail-closed refusals in their fixed order — config ERRORs and `check_compatibility`,
+    # a declared `workflows.approve.stages` list, `load_all` (with E4.6's global
+    # agent-config override), then the declared-stage settings — stderr + exit 2 before
+    # any run record and regardless of `--dry-run`. `validate_paths` stays prompt-only: an
+    # approve tree has no roadmap or build-results template to read. `approve` runs in the
+    # invoking worktree, so `repo.root` is the tree the override and the agents resolve
+    # against.
+    preflight = run_preflight(
+        "approve",
+        toolkit_root=aidt.root,
+        repo_root=repo.root,
+        toolkit_version=__version__,
+        strict=strict,
     )
-    if config_issues:
-        print(format_issues(config_issues), file=sys.stderr)
-        return 2
-
-    # --- core vs repo-optional stages (E4.5a, D12/D13, EXTRACTION.md §3.5) ------ #
-    # Only a *declared* `workflows.approve.stages` list is validated: it replaces the
-    # toolkit's list wholesale (§3.4), so a missing core id is a removal. Declared-ness
-    # (`source == "config"`) is the test — an undeclared list is absent from the resolved
-    # config and the registry defaults plan unchanged, while an explicit `stages: []`
-    # must report every core stage removed. Runs immediately after the config refusal,
-    # before `load_all`, any run record/worktree, and in `--dry-run`: stderr + exit 2, the
-    # same contract as every other config refusal.
-    stages_entry = resolved_config.get("workflows.approve.stages")
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        stage_issues = stage_registry.validate_stage_list(
-            "approve", stages_entry.value or []
-        )
-        if stage_issues:
-            print(format_issues(stage_issues), file=sys.stderr)
-            return 2
-
-    # E4.6: a declared `paths.agent_configs_dir` shadows the toolkit's agent configs by
-    # id; unset passes `None` (toolkit defaults). `approve` runs in the invoking
-    # worktree, so the resolved path is target-root relative to it.
-    agents, issues = load_all(
-        aidt.root,
-        repo.root,
-        override_dir=agent_configs_override(resolved_config, repo.root),
-    )
-    errors = [i for i in issues if i.level == ERROR]
-    warnings = [i for i in issues if i.level == WARNING]
-    if errors or (strict and warnings):
-        print(format_issues(errors + (warnings if strict else [])), file=sys.stderr)
-        return 2
-
-    # --- declared stage settings (E4.5b, EXTRACTION.md §3.5/§3.6) --------------- #
-    # After `load_all`, because the agents dict is what a repo-added stage's `agent` is
-    # checked against — the validator above runs before it. `validate_stage_list` stays
-    # the first stage-list refusal; this one covers the two settings the plan needs and
-    # turns them into config ERRORs (stderr + exit 2) before any run record, so a missing
-    # declared prompt or an unknown repo-added agent never escapes `run()` as a traceback.
-    if stages_entry is not None and stages_entry.source == SOURCE_CONFIG:
-        declaration_issues = declared_stage_issues(
-            "approve",
-            stages_entry.value or [],
-            toolkit_root=aidt.root,
-            target_root=repo.root,
-            agents=agents,
-        )
-        if declaration_issues:
-            print(format_issues(declaration_issues), file=sys.stderr)
-            return 2
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return preflight.refusal[0]
+    resolved_config = preflight.resolved_config
+    agents = preflight.agents
 
     branch = git.current_branch(repo.root)
     pr_info: dict = {}

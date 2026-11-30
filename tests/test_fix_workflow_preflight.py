@@ -26,6 +26,7 @@ from fix_workflow_harness import (
     _independence_warning,
     _init_repo,
     _patch,
+    _patch_load_all,
     _roots,
     _runs_root,
     _select_none,
@@ -61,7 +62,7 @@ def test_reloaded_worktree_config_error_is_usage_error(
             return {}, [Issue(ERROR, "config", "bad config in PR worktree")]
         return {}, []
 
-    monkeypatch.setattr(fix_workflow, "load_all", load_for_root)
+    _patch_load_all(monkeypatch, load_for_root)
     stages = _FakeStages()
     monkeypatch.setattr(fix_workflow, "run_stage", stages)
 
@@ -79,8 +80,8 @@ def test_strict_independence_warning_refuses_without_force_model(
 ) -> None:
     control, _worktree = _fix_layout(tmp_path)
     _patch(monkeypatch, select_impl=_select_seq([_select_none()]))
-    monkeypatch.setattr(
-        fix_workflow, "load_all", lambda _aidt, _repo, **_kwargs: ({}, [_independence_warning()])
+    _patch_load_all(
+        monkeypatch, lambda _aidt, _repo, **_kwargs: ({}, [_independence_warning()])
     )
     stages = _FakeStages()
     monkeypatch.setattr(fix_workflow, "run_stage", stages)
@@ -104,7 +105,7 @@ def test_force_model_overrides_reloaded_worktree_independence_warning(
         calls.append(repo_root)
         return _AGENTS, [_independence_warning()]
 
-    monkeypatch.setattr(fix_workflow, "load_all", load_for_root)
+    _patch_load_all(monkeypatch, load_for_root)
     stages = _FakeStages()
     monkeypatch.setattr(fix_workflow, "run_stage", stages)
 

@@ -71,7 +71,7 @@ uv run aidw prompts check
   - Tests: the full suite — test-only task, so the whole `pytest` run is the acceptance check.
   - Notes: Suggested grouping for implement: preflight / group planning and parallel execution / PR creation and roadmap tick / post-PR stages / resume. For fix: preflight / issue selection and batch / the revision loop / post-loop commit-push-close. Same relocation-only rule as M1.2. Depends on M1.2 only for the shared conftest conventions; the two files are otherwise independent of each other.
 
-- [ ] **M1.4. Extract the shared workflow preflight into one helper** (Design 8, Design 12.1)
+- [x] **M1.4. Extract the shared workflow preflight into one helper** (Design 8, Design 12.1)
   - Done when: the five workflows stop each re-implementing the preflight ladder, and a single shared helper (a new `aidw/workflows/preflight.py` exposing one function and a small dataclass, or a function in `aidw/runner.py`) owns `resolve_workflow_config → config_issues → validate_stage_list → declared_stage_issues → format_issues → errors-or-strict`, with each workflow calling it; every refusal path keeps its exact exit code and stderr message, so the existing refusal tests stay green without re-baselining; the helper is pure (no I/O beyond what its arguments name) and its module docstring cites design §8; and the five gates above are green.
   - Deliverable: the new `aidw/workflows/preflight.py` (or the function in `aidw/runner.py`), and the five `aidw/workflows/*.py` files re-routed to it.
   - Tests: `tests/test_prompt_workflow.py` (preflight cases), `tests/test_implement_workflow.py`, `tests/test_review_workflow.py`, `tests/test_fix_workflow.py`, `tests/test_approve_workflow.py`, `tests/test_config.py`, `tests/test_stage_registry.py`.
