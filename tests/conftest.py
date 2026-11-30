@@ -39,7 +39,8 @@ GIT_IDENTITY = {
     "GIT_COMMITTER_EMAIL": "t@example.com",
 }
 
-#: Must match ``RUN_LABEL`` in ``tests/test_prompt_workflow.py``. ``run_id`` is
+#: Must match ``RUN_LABEL`` in ``tests/prompt_workflow_harness.py`` (06-M1.2 moved it
+#: there out of the split ``tests/test_prompt_workflow_*.py`` modules). ``run_id`` is
 #: ``<stamp>-<label>-<workflow>``, so the label is its own ``-``-separated segment.
 TEST_RUN_LABEL = "pytest"
 
