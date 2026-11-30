@@ -59,7 +59,7 @@ uv run aidw prompts check
   - Tests: `tests/test_doctor.py`, `tests/test_prompt_workflow.py` (the spec-document-number and specs-dir cases).
   - Notes: `spec_document_number` is the only symbol `doctor` reaches into a workflow for (grep `from aidw.workflows.prompt`). This is the smallest task and a warm-up for the phase: it establishes the layering rule — workflows may import shared modules, but nothing outside `aidw.workflows` imports a workflow — that the later decomposition relies on. No design.md change: a layering fix, behaviour-preserving.
 
-- [ ] **M1.2. Split `tests/test_prompt_workflow.py` by area** (Design 15)
+- [x] **M1.2. Split `tests/test_prompt_workflow.py` by area** (Design 15)
   - Done when: the 9,194-line `tests/test_prompt_workflow.py` is split into several modules grouped by the areas named in Notes, with no test body changed (relocation and import/conftest adjustments only); `pytest --collect-only -q` collects the same total number of tests before and after and the full suite is green; no fixture is duplicated (shared fixtures are hoisted to `tests/conftest.py`); and the five gates above are green.
   - Deliverable: the new `tests/test_prompt_*` modules, `tests/conftest.py` (if shared fixtures are hoisted), and removal of the monolithic file.
   - Tests: the full suite — this task is itself test-only, so the whole `pytest` run is the acceptance check.
