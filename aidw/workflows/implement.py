@@ -164,6 +164,7 @@ from aidw.state import (
     create_run,
     list_runs,
     planned_run,
+    resume_line,
     run_dir,
     save,
     utcnow_iso,
@@ -240,10 +241,10 @@ def worktree_add_command(
     )
 
 
-def _resolve_prompt_argument(
+def resolve_prompt_argument(
     task_prompt_path: Path, control_root: Path, worktree_root: Path
 ) -> tuple[Path, str] | None:
-    """Resolve the task-prompt argument inside the task worktree (E2.6 req 2).
+    """Resolve a prompt-path argument inside the task worktree (E2.6 req 2; X3.2 req 3).
 
     Returns ``(prompt_path, prompt_rel)`` where ``prompt_rel`` is the repo-relative
     subpath used by I1 and I5, or ``None`` when an absolute argument lives inside
@@ -256,6 +257,11 @@ def _resolve_prompt_argument(
 
     Pure apart from ``Path.resolve`` on the arguments; no file existence check here
     (the caller owns the real-run-only ``is_file`` refusal).
+
+    X3.2 req 3 shares this one rule rather than copying it: ``aidw implement``'s
+    ``{phase} {epic} {task}`` id form derives a repo-relative path and lets this resolver
+    place it, and ``aidw prompt --from-prompt`` resolves its supplied file through it
+    against the **pure** planned worktree path — no locate, no ``add_worktree``, no lock.
     """
     raw = Path(task_prompt_path)
     if not raw.is_absolute():
@@ -1076,7 +1082,7 @@ def run(
     # leaves behind no run state — the same fail-closed contract as the
     # still-running refusal above.
     if resume and not dry_run:
-        print(f"resume: {existing.run_id}")
+        print(resume_line(existing.run_id, "implement", branch_name))
         print("completed stages:")
         _print_completed(existing)
         if not _confirm_resume(approve_all):
@@ -1132,7 +1138,7 @@ def run(
             print(f"worktree (planned): {worktree}")
 
     # --- resolve the prompt inside the worktree (E2.6 req 2) ---------------- #
-    resolved_prompt = _resolve_prompt_argument(raw_path, repo.root, worktree_root)
+    resolved_prompt = resolve_prompt_argument(raw_path, repo.root, worktree_root)
     if resolved_prompt is None:
         print(
             f"task prompt must live inside the repository: {raw_path}",

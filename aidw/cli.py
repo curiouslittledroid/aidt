@@ -12,10 +12,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import sys
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Optional
 
 import typer
+from typer.core import TyperGroup
 
 from aidw import (
     __version__,
@@ -68,12 +71,6 @@ from aidw.workflows import prompt as prompt_workflow
 from aidw.workflows import review as review_workflow
 from aidw.workflows import run as run_workflow
 
-app = typer.Typer(
-    add_completion=False,
-    no_args_is_help=True,
-    help="AIDT = AI Developer Tools. Pi-driven development workflows for Mythical Forge.",
-)
-
 # Exit codes (design §14).
 EXIT_OK = 0
 EXIT_STAGE_FAILURE = 1
@@ -86,6 +83,243 @@ AIDW_REPO_ENV_VAR = "AIDW_REPO"
 
 # Populated by the top-level callback; read by commands.
 _state: dict[str, object] = {"repo": None, "verbose": False}
+
+
+@dataclasses.dataclass(frozen=True)
+class GlobalOption:
+    """One app-level option of design §14's ``# global`` block (X3.2 req 1).
+
+    The same table drives both surfaces: the ``Global options`` footnote every
+    subcommand's ``--help`` carries, and the misuse hint printed when a global option
+    is passed *after* the subcommand. One table means the two cannot disagree with
+    each other or with what :func:`_main` actually declares.
+    """
+
+    flags: tuple[str, ...]
+    takes_value: bool
+    summary: str
+    metavar: Optional[str] = None
+
+    def form(self) -> str:
+        """The §14 spelling: ``--repo <path>``, ``--a/--b``."""
+        head = "/".join(self.flags)
+        return f"{head} {self.metavar}" if self.metavar else head
+
+
+#: Design §14's ``# global`` block, verbatim in order and meaning (X3.2 req 1).
+GLOBAL_OPTIONS: tuple[GlobalOption, ...] = (
+    GlobalOption(
+        ("--repo",),
+        True,
+        "select the TARGET repo (never the toolkit); default cwd, then $AIDW_REPO",
+        "<path>",
+    ),
+    GlobalOption(("--verbose",), False, "stream the Pi transcript to the TTY"),
+    GlobalOption(
+        ("--retry-transient", "--no-retry-transient"),
+        False,
+        "retry once on a transient Pi invocation error, or once in a fresh session "
+        "when an attempt produced no final message (default on; off disables both "
+        "retries)",
+    ),
+    GlobalOption(
+        ("--progress", "--no-progress"),
+        False,
+        "show '.' progress while Pi works (default: on when stderr is an interactive "
+        "terminal)",
+    ),
+)
+
+#: Heading every subcommand's help appends the block under (X3.2 req 1).
+GLOBAL_OPTIONS_HEADER = "Global options"
+
+
+def render_global_options() -> str:
+    """The ``Global options`` block appended to every subcommand's ``--help``.
+
+    Pure; rendered from :data:`GLOBAL_OPTIONS` so the footnote cannot drift from the
+    options :func:`_main` declares. Each entry is its own paragraph: the help renderer
+    re-flows a single paragraph, which would destroy the column alignment the table
+    exists for.
+    """
+    width = max(len(option.form()) for option in GLOBAL_OPTIONS)
+    entries = [
+        f"  {option.form().ljust(width)}  {option.summary}"
+        for option in GLOBAL_OPTIONS
+    ]
+    intro = (
+        f"{GLOBAL_OPTIONS_HEADER} — app-level flags, so they go before the subcommand "
+        "(for example `aidw --repo <path> exec ...`), never after it:"
+    )
+    return "\n\n".join([intro, *entries])
+
+
+def global_option_form(
+    token: str,
+) -> tuple[Optional[GlobalOption], Optional[str], Optional[str]]:
+    """``(option, spelling, inline value)`` for a ``--flag``/``--flag=value`` token.
+
+    Pure: the token in, the matched table entry out — ``(None, None, None)`` when it is not
+    a global option. Both a primary and a secondary spelling resolve to the same entry, and
+    the spelling is returned so a diagnostic echoes the form the operator actually typed
+    (``--no-progress`` must not be "corrected" into ``--progress``).
+    """
+    name, separator, value = token.partition("=")
+    for option in GLOBAL_OPTIONS:
+        if name in option.flags:
+            return option, name, (value if separator else None)
+    return None, None, None
+
+
+def subcommand_position(
+    argv: Sequence[str], subcommands: Collection[str]
+) -> tuple[int, str] | None:
+    """``(index, name)`` of the subcommand token, or ``None`` (X3.2 req 1).
+
+    Pure. Only the app-level options can precede the subcommand, so their shapes are
+    what the walk has to know: a flag (``--verbose``) is skipped alone and ``--repo``
+    with its value, and an unknown first positional is left to Click's own
+    ``No such command``. ``--`` ends option parsing here exactly as it does for Click.
+    """
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            return None
+        if token.startswith("-"):
+            option, _spelling, inline = global_option_form(token)
+            takes_value = option is not None and option.takes_value and inline is None
+            index += 2 if takes_value else 1
+            continue
+        if token in subcommands:
+            return index, token
+        return None
+    return None
+
+
+def misplaced_global_option(
+    argv: Sequence[str], accepted: Mapping[str, Mapping[str, bool]]
+) -> Optional[str]:
+    """Usage-error text for a global option placed *after* the subcommand, else ``None``.
+
+    Pure: ``argv`` in, message (or ``None``) out; no I/O and no mutation of the input.
+    ``accepted`` maps each subcommand name to its own option spellings and whether each
+    takes a value. Two things follow. A command may legitimately redeclare a global
+    spelling (``aidw exec`` carries ``--retry-transient``), and such a token is that
+    command's option, not a misplaced global one. And a value that happens to spell a
+    global flag (``--label --verbose``) belongs to the option before it, so the walk
+    skips a declared option's value. The message names the corrected invocation — the
+    offending flag and its value moved in front of the subcommand, everything else in
+    order — so the operator never has to re-derive the placement rule from Click's bare
+    ``No such option`` (X3.2 req 1).
+    """
+    position = subcommand_position(argv, accepted)
+    if position is None:
+        return None
+    subcommand_index, subcommand = position
+    declared = accepted.get(subcommand, {})
+    index = subcommand_index + 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            return None
+        option, spelling, inline = global_option_form(token)
+        if option is not None and spelling is not None and spelling not in declared:
+            flag: list[str] = [spelling]
+            end = index + 1
+            if option.takes_value:
+                # `--repo <path>` and `--repo=<path>` become the one corrected form; a
+                # missing value keeps the documented metavar so the hint stays copyable.
+                if inline is not None:
+                    flag.append(inline)
+                elif end < len(argv) and not argv[end].startswith("-"):
+                    flag.append(argv[end])
+                    end += 1
+                else:
+                    flag.append(option.metavar or "<value>")
+            # The corrected invocation: the global flag (with its value) before the
+            # subcommand, the subcommand and its own arguments in their original order.
+            corrected = ["aidw", *flag, *argv[subcommand_index:index], *argv[end:]]
+            return (
+                f"No such option: {token}. `{spelling}` is a global option of design "
+                "§14's `# global` block, so it goes before the subcommand:\n"
+                f"  {' '.join(corrected)}"
+            )
+        # A declared option consumes its value, which must not be read as a flag.
+        index += 2 if declared.get(token) and "=" not in token else 1
+    return None
+
+
+def _declared_options(command: object) -> dict[str, bool]:
+    """Each option spelling a Click command declares, mapped to "it takes a value".
+
+    Pure over the command object; used only to keep the misplacement rule from reading a
+    command's own option (or an option's value) as a misplaced global flag (X3.2 req 1).
+    """
+    declared: dict[str, bool] = {}
+    for parameter in getattr(command, "params", ()):
+        takes_value = not getattr(parameter, "is_flag", False)
+        spellings = (
+            *getattr(parameter, "opts", ()),
+            *getattr(parameter, "secondary_opts", ()),
+        )
+        for spelling in spellings:
+            if spelling.startswith("-"):  # option spellings only; not a positional's name
+                declared[spelling] = takes_value
+    return declared
+
+
+class GlobalOptionsGroup(TyperGroup):
+    """The CLI group: a misplaced global option fails closed naming the correct form.
+
+    Click raises its bare ``No such option`` deep inside the invoked subcommand, where
+    the group cannot add context, so the mistake is decided here — before dispatch, on
+    the same argv Click would parse (X3.2 req 1). A hit is design §14's usage error
+    (exit 2) and nothing runs.
+    """
+
+    def main(  # type: ignore[override]
+        self,
+        args: Optional[Sequence[str]] = None,
+        prog_name: Optional[str] = None,
+        complete_var: Optional[str] = None,
+        standalone_mode: bool = True,
+        **extra: object,
+    ) -> object:
+        argv = list(sys.argv[1:] if args is None else args)
+        accepted = {
+            name: _declared_options(command) for name, command in self.commands.items()
+        }
+        hint = misplaced_global_option(argv, accepted)
+        if hint is not None:
+            typer.echo(hint, err=True)
+            raise SystemExit(EXIT_USAGE)
+        return super().main(
+            args=args,
+            prog_name=prog_name,
+            complete_var=complete_var,
+            standalone_mode=standalone_mode,
+            **extra,
+        )
+
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    cls=GlobalOptionsGroup,
+    help="AIDT = AI Developer Tools. Pi-driven development workflows for Mythical Forge.",
+)
+
+
+def _command(*args: object, **kwargs: object):
+    """``app.command`` with the ``Global options`` footnote appended (X3.2 req 1).
+
+    Every subcommand's ``--help`` carries the same block, rendered from the one table
+    :func:`_main` is built from; the top-level ``--help`` already lists those options as
+    options, so it takes no footnote.
+    """
+    kwargs.setdefault("epilog", render_global_options())
+    return app.command(*args, **kwargs)
 
 
 def _resolve_target_selection() -> tuple[Optional[Path], str]:
@@ -270,13 +504,13 @@ def _main(
     ctx.obj = _state
 
 
-@app.command()
+@_command()
 def version() -> None:
     """Print the AIDT version."""
     typer.echo(_version_line())
 
 
-@app.command()
+@_command()
 def doctor() -> None:
     """Validate the local environment and prerequisites."""
     # The app-level ``--repo``/``$AIDW_REPO`` selection (E2.8, EXTRACTION.md §3.1/§3.3):
@@ -293,7 +527,7 @@ def doctor() -> None:
 # --------------------------------------------------------------------------- #
 
 
-@app.command()
+@_command()
 def prompt(
     phase: str = typer.Argument(..., help="Zero-padded phase, e.g. 03."),
     epic: str = typer.Argument(..., help="Epic id, e.g. E2."),
@@ -376,10 +610,38 @@ def prompt(
     raise typer.Exit(code)
 
 
-@app.command()
+def task_prompt_argument(args: Sequence[str]) -> Optional[Path]:
+    """``implement``'s task-prompt path from its one-or-three positional shape (X3.2 req 2).
+
+    Pure: the argument strings in, the path (or ``None``) out — no I/O, no mutation — so the
+    caller can refuse a malformed shape before :func:`_roots` resolves anything. Two shapes
+    are accepted: the single path an existing invocation passes, and the ``{phase} {epic}
+    {task}`` id form, derived through :func:`aidw.workflows.prompt.canonical_prompt_rel` —
+    the same helper ``aidw prompt`` uses for its ``default_rel`` — so the two commands
+    cannot disagree about the canonical filename. ``epic`` is parity-only: the canonical
+    path carries no epic. The returned id-form path is repo-relative, so
+    :func:`aidw.workflows.implement.resolve_prompt_argument` resolves it worktree-first
+    exactly as it resolves the path form.
+    """
+    parts = list(args)
+    if len(parts) == 1:
+        return Path(parts[0])
+    if len(parts) == 3:
+        phase, _epic, task = parts
+        return Path(prompt_workflow.canonical_prompt_rel(phase, task))
+    return None
+
+
+@_command()
 def implement(
-    task_prompt_path: Path = typer.Argument(
-        ..., help="Path to the generated task prompt."
+    args: list[str] = typer.Argument(
+        ...,
+        metavar="[TASK_PROMPT_PATH | PHASE EPIC TASK]",
+        help=(
+            "The generated task prompt's path, or the `{phase} {epic} {task}` id form "
+            "(e.g. `04 X3 X3.2`), which resolves to the canonical "
+            "`docs/task-prompts/<phase>-<task>-prompt.md`."
+        ),
     ),
     pr: Optional[int] = typer.Option(None, "--pr", help="Existing PR number, if any."),
     resume: bool = typer.Option(False, "--resume", help="Resume the latest run."),
@@ -397,6 +659,15 @@ def implement(
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Implement a task prompt and open the PR (workflow group 2)."""
+    task_prompt_path = task_prompt_argument(args)
+    if task_prompt_path is None:
+        typer.echo(
+            "implement takes either a task-prompt path or the `{phase} {epic} {task}` id "
+            "form (e.g. `aidw implement 04 X3 X3.2`); got "
+            f"{len(args)} argument(s): {' '.join(args)}",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
     repo, aidt, workspace = _roots()
     code = implement_workflow.run(
         task_prompt_path=task_prompt_path,
@@ -418,7 +689,7 @@ def implement(
     raise typer.Exit(code)
 
 
-@app.command()
+@_command()
 def review(
     pr: int = typer.Option(..., "--pr", help="Pull request number."),
     yes: bool = typer.Option(False, "--yes"),
@@ -444,7 +715,7 @@ def review(
     raise typer.Exit(code)
 
 
-@app.command()
+@_command()
 def fix(
     pr: int = typer.Option(..., "--pr", help="Pull request number."),
     max_iterations: int = typer.Option(
@@ -489,7 +760,7 @@ def fix(
     raise typer.Exit(code)
 
 
-@app.command(name="approve-followups")
+@_command(name="approve-followups")
 def approve_followups(
     pr: int = typer.Option(..., "--pr", help="Pull request number."),
     yes: bool = typer.Option(False, "--yes", help="Approve the gate without prompting."),
@@ -517,7 +788,7 @@ def approve_followups(
     raise typer.Exit(code)
 
 
-@app.command(name="run")
+@_command(name="run")
 def run_chain(
     workflow: str = typer.Argument(
         ..., help="task-to-pr | prompt-to-fix | review-and-fix"
@@ -641,7 +912,7 @@ def run_chain(
 # --------------------------------------------------------------------------- #
 
 
-@app.command()
+@_command()
 def tasks(
     todo: bool = typer.Option(False, "--todo", help="Only unchecked tasks."),
     phase: Optional[str] = typer.Option(None, "--phase", help="Filter by phase."),
@@ -733,7 +1004,7 @@ def tasks(
         )
 
 
-@app.command()
+@_command()
 def worktree(
     action: str = typer.Argument("list", help="add | list | remove"),
     branch: Optional[str] = typer.Argument(
@@ -884,7 +1155,7 @@ def worktree(
     typer.echo(str(path))
 
 
-@app.command()
+@_command()
 def agents(
     action: str = typer.Argument("list", help="list | show | validate"),
     agent_id: Optional[str] = typer.Argument(None, help="Agent id for `show`."),
@@ -943,7 +1214,7 @@ def agents(
     raise typer.Exit(EXIT_USAGE)
 
 
-@app.command(name="exec")
+@_command(name="exec")
 def exec_stage(
     agent: str = typer.Option(..., "--agent", help="Agent id from agent-configs."),
     prompt: str = typer.Option(..., "--prompt", help="Prompt name (e.g. code-review) or path."),
@@ -1042,6 +1313,12 @@ def exec_stage(
 
     if not dry_run:
         typer.echo(f"run:      {run.run_id}")
+    else:
+        # X3.2 req 4: `run_stage(dry_run=True)` mints the shared plan record as `succeeded`
+        # (Z14 keeps that for every workflow's `[succeeded] (planned)` line), so `exec` —
+        # the one command whose plan block *is* `stage_lines` — renders it as the plan it
+        # is. `state.PLANNED` already renders `[planned]`; nothing in the runner moves.
+        record = dataclasses.replace(record, status=state_mod.PLANNED)
     for line in stage_lines(record, repo_root=repo.root):
         typer.echo(line)
     # A dry run writes no `prompts/<stage>.rendered.md`, so it echoes no path: a *planned*
@@ -1074,12 +1351,19 @@ def exec_stage(
         raise typer.Exit(EXIT_STAGE_FAILURE)
 
 
-@app.command()
+@_command()
 def runs(
     action: str = typer.Argument("list", help="list | show | resume"),
     run_id: Optional[str] = typer.Argument(None, help="Run id for `show`/`resume`."),
 ) -> None:
-    """List, inspect, or resume workflow runs."""
+    """List, inspect, or resume workflow runs.
+
+    A run id is ``<utc-stamp>-<label>-<workflow>`` (design §2, §14): the UTC stamp comes
+    first so a directory listing sorts chronologically, the label is the task id (for
+    example ``03-E4.1``) or ``pr-<n>``, and the workflow trails it so sibling runs of one
+    task — ``...-03-E4.1-prompt`` and ``...-03-E4.1-implement`` — are distinguishable
+    without opening each ``state.json``.
+    """
     repo, _aidt, workspace = _roots()
     runs_root = workspace.state_root / "runs"
 
@@ -1165,7 +1449,7 @@ def runs(
     raise typer.Exit(EXIT_USAGE)
 
 
-@app.command(
+@_command(
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True}
 )
 def gate(
@@ -1361,7 +1645,7 @@ def _prompt_group_summary(label: str, issues: list[Issue]) -> str:
     return f"{label}: {len(errors)} error(s), {len(warnings)} warning(s)"
 
 
-@app.command()
+@_command()
 def prompts(
     action: str = typer.Argument("list", help="list | check"),
 ) -> None:
@@ -1475,7 +1759,7 @@ def _render_resolved(entry: ResolvedValue) -> str:
     return str(value)
 
 
-@app.command()
+@_command()
 def config(
     action: str = typer.Argument("show", help="show"),
     json_output: bool = typer.Option(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -15,7 +16,14 @@ from typer.testing import CliRunner
 from aidw import __version__, github, inventory
 from aidw.config import ERROR, Issue
 from aidw import state as state_mod
-from aidw.cli import EXIT_REFUSED, EXIT_STAGE_FAILURE, EXIT_USAGE, app
+from aidw.cli import (
+    EXIT_REFUSED,
+    EXIT_STAGE_FAILURE,
+    EXIT_USAGE,
+    app,
+    misplaced_global_option,
+    task_prompt_argument,
+)
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths, toolkit_root
 from aidw.workflows import (
     approve as approve_workflow,
@@ -1950,3 +1958,307 @@ def test_prompts_rejects_an_unknown_action_before_resolving_a_target() -> None:
     assert result.exit_code == EXIT_USAGE
     assert result.stdout == ""
     assert "unknown action: nonsense" in result.stderr
+
+
+# --------------------------------------------------------------------------- #
+# X3.2: `--help` must not admit the argument shapes that are rejected
+# --------------------------------------------------------------------------- #
+#
+# Five reproducers, each a literal argv list, asserting the *text* the operator reads
+# rather than a bare exit code (X3.2 req 1/2/4). The fifth is the id form's plan.
+
+#: Every subcommand the CLI registers. Pinned so a new command cannot ship without the
+#: `Global options` footnote (X3.2 req 1).
+SUBCOMMANDS = (
+    "version",
+    "doctor",
+    "prompt",
+    "implement",
+    "review",
+    "fix",
+    "approve-followups",
+    "run",
+    "tasks",
+    "worktree",
+    "agents",
+    "exec",
+    "runs",
+    "gate",
+    "prompts",
+    "config",
+)
+
+#: The four entries of design §14's `# global` block, in its order and spelling.
+GLOBAL_OPTION_FORMS = (
+    "--repo <path>",
+    "--verbose",
+    "--retry-transient/--no-retry-transient",
+    "--progress/--no-progress",
+)
+
+
+@pytest.mark.parametrize("command", SUBCOMMANDS)
+def test_every_subcommand_help_appends_the_global_options_block(command: str) -> None:
+    """X3.2 req 1: the footnote mirrors design §14's `# global` block exactly."""
+    help_text = _plain_help([command])
+
+    assert "Global options" in help_text
+    for form in GLOBAL_OPTION_FORMS:
+        assert form in help_text, (command, form)
+
+
+def test_reproducer_a_global_option_before_the_subcommand_is_accepted(
+    tmp_path: Path,
+) -> None:
+    """Reproducer 1: `aidw --repo <dir> <cmd> …` is the supported placement."""
+    target = _init_repo_with_task(tmp_path / "target")
+
+    result = runner.invoke(app, ["--repo", str(target), "tasks", "--todo"])
+
+    assert result.exit_code == 0, result.output
+    assert "E4.1" in result.stdout
+
+
+def test_reproducer_a_global_option_after_the_subcommand_names_the_correct_form(
+    tmp_path: Path,
+) -> None:
+    """Reproducer 2: the error names `aidw --repo <dir> exec …`, not a bare No-such-option."""
+    target = _init_repo_with_task(tmp_path / "target")
+
+    result = runner.invoke(
+        app,
+        [
+            "exec",
+            "--repo",
+            str(target),
+            "--agent",
+            "code-reviewer",
+            "--prompt",
+            "code-review",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == EXIT_USAGE
+    # The offending token is named, and the corrected invocation is spelled out.
+    assert "No such option: --repo" in result.output
+    assert "global option" in result.output
+    assert (
+        f"aidw --repo {target} exec --agent code-reviewer --prompt code-review "
+        "--dry-run"
+    ) in result.output
+    # Nothing ran: no run state was created under the target.
+    _assert_no_run_state(target)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--verbose",
+        "--retry-transient",
+        "--no-retry-transient",
+        "--progress",
+        "--no-progress",
+    ],
+)
+def test_reproducer_every_global_spelling_after_the_subcommand_is_diagnosed(
+    option: str,
+) -> None:
+    """X3.2 req 1: the four spellings, including the `--no-` forms, are all recognised."""
+    result = runner.invoke(app, ["tasks", option])
+
+    assert result.exit_code == EXIT_USAGE
+    assert f"No such option: {option}" in result.output
+    assert f"aidw {option} tasks" in result.output
+
+
+def test_a_global_option_may_still_be_declared_by_a_subcommand_itself() -> None:
+    """`exec` redeclares `--retry-transient`, so it is not a misplaced global option.
+
+    A command's own option must never be diagnosed as a misplaced global one — the hint
+    would be a false positive on a working invocation (X3.2 req 1).
+    """
+    result = runner.invoke(app, ["exec", "--retry-transient", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "global option of design" not in result.output
+
+
+def test_a_global_looking_token_after_a_passthrough_is_left_to_the_command() -> None:
+    """`gate run … -- <command>` forwards its tail verbatim; `--` ends the CLI's parsing."""
+    assert (
+        misplaced_global_option(
+            ["gate", "run", "suite", "--", "pytest", "--repo", "x"], {"gate": {}}
+        )
+        is None
+    )
+
+
+def test_a_declared_options_value_is_never_read_as_a_misplaced_flag() -> None:
+    """`--label --verbose` gives `--label` the value `--verbose`; nothing is misplaced."""
+    accepted = {"exec": {"--label": True, "--agent": True}}
+
+    assert (
+        misplaced_global_option(
+            ["exec", "--label", "--verbose", "--agent", "a"], accepted
+        )
+        is None
+    )
+    # The same token in an option position is still diagnosed.
+    message = misplaced_global_option(["exec", "--verbose", "--label", "x"], accepted)
+    assert message is not None
+    assert message.splitlines()[-1].strip() == "aidw --verbose exec --label x"
+
+
+def test_reproducer_implement_accepts_the_id_form_and_plans_the_same_stages(
+    tmp_path: Path,
+) -> None:
+    """Reproducer 3: `{phase} {epic} {task}` plans exactly what the path form plans.
+
+    Both invocations derive the same canonical path and resolve it worktree-first, so the
+    plan is byte-identical — including the `[succeeded] (planned)` line every workflow
+    keeps (only `exec` renders `[planned]`, X3.2 req 4).
+    """
+    target = _init_repo_with_task(tmp_path / "target")
+    prompt = target / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    prompt.write_text("# Implement E4.1\n", encoding="utf-8")
+
+    by_id = runner.invoke(
+        app, ["--repo", str(target), "implement", "03", "E4", "E4.1", "--dry-run"]
+    )
+    by_path = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "implement",
+            "docs/task-prompts/03-E4.1-prompt.md",
+            "--dry-run",
+        ],
+    )
+
+    assert by_id.exit_code == 0, by_id.output
+    assert by_id.exit_code == by_path.exit_code
+    assert by_id.stdout == by_path.stdout
+    assert "docs/task-prompts/03-E4.1-prompt.md" in by_id.stdout
+    assert "[succeeded] (planned)" in by_id.stdout
+    _assert_no_run_state(target)
+
+
+def test_implement_refuses_a_positional_shape_it_cannot_read() -> None:
+    """Two positionals are neither form: a usage error before any target resolution."""
+    result = runner.invoke(app, ["implement", "03", "E4"])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "`{phase} {epic} {task}` id form" in result.output
+
+
+def test_reproducer_exec_dry_run_renders_the_plan_label(tmp_path: Path) -> None:
+    """Reproducer 4: `exec --dry-run` plans — it never claims `[succeeded]`."""
+    _init_repo(tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(tmp_path),
+            "exec",
+            "--agent",
+            "code-reviewer",
+            "--prompt",
+            "code-review",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "[planned]" in result.stdout
+    assert "[succeeded]" not in result.stdout
+
+
+#: Seeded sweep over the two pure argument rules X3.2 adds (req 1/req 2):
+#: `seed = ARGUMENT_RULE_PROPERTY_SEED`, `numRuns = ARGUMENT_RULE_PROPERTY_NUM_RUNS`
+#: (pinned, not random per run; no hypothesis dependency).
+ARGUMENT_RULE_PROPERTY_SEED = 20261130
+ARGUMENT_RULE_PROPERTY_NUM_RUNS = 40
+
+
+def test_property_the_implement_argument_rule_is_total_and_pure() -> None:
+    """Property (pinned seed + numRuns): one path, three ids, nothing else — and no I/O.
+
+    The claim is two-sided: the one-positional form is returned **unchanged** (so every
+    existing single-path invocation keeps its argument) and the three-positional form
+    always maps to the canonical `docs/task-prompts/<phase>-<task>-prompt.md`, while any
+    other count is refused. ``epic`` never reaches the path.
+    """
+    rng = random.Random(ARGUMENT_RULE_PROPERTY_SEED)
+    tokens = ["03", "04", "E4", "X3", "E4.1", "X3.2", "docs/p.md", "a/b-c-prompt.md"]
+
+    for _ in range(ARGUMENT_RULE_PROPERTY_NUM_RUNS):
+        count = rng.choice((1, 3, 0, 2, 4))
+        parts = [rng.choice(tokens) for _ in range(count)]
+        snapshot = list(parts)
+
+        resolved = task_prompt_argument(parts)
+
+        assert parts == snapshot  # no input mutation
+        if count == 1:
+            assert resolved == Path(parts[0])
+        elif count == 3:
+            phase, _epic, task = parts
+            assert resolved == Path(f"docs/task-prompts/{phase}-{task}-prompt.md")
+        else:
+            assert resolved is None
+
+    # The id form ignores `epic`, which is parity-only (X3.2 req 2).
+    assert task_prompt_argument(["04", "X3", "X3.2"]) == task_prompt_argument(
+        ["04", "zzz", "X3.2"]
+    )
+    # The three hand-calculated spec examples.
+    assert task_prompt_argument(["04", "X3", "X3.2"]) == Path(
+        "docs/task-prompts/04-X3.2-prompt.md"
+    )
+    assert task_prompt_argument(["docs/p.md"]) == Path("docs/p.md")
+    assert task_prompt_argument([]) is None
+
+
+def test_property_the_misplacement_rule_is_pure_and_leaves_good_argv_alone() -> None:
+    """Property (pinned seed + numRuns): a diagnosable argv is never mutated in place.
+
+    The claim: the rule is a pure function of argv, it fires only for a global option
+    *after* the subcommand, and its correction moves that one flag (with its value) in
+    front of the subcommand while preserving every other token's order.
+    """
+    rng = random.Random(ARGUMENT_RULE_PROPERTY_SEED)
+    accepted = {"exec": {"--retry-transient": False, "--label": True}}
+    global_flags = [
+        "--repo",
+        "--verbose",
+        "--retry-transient",
+        "--no-retry-transient",
+        "--progress",
+        "--no-progress",
+    ]
+
+    for _ in range(ARGUMENT_RULE_PROPERTY_NUM_RUNS):
+        flag = rng.choice(global_flags)
+        tail = [
+            rng.choice(("--label", "x", "--dry-run", "value"))
+            for _ in range(rng.randint(0, 3))
+        ]
+        argv = ["exec", flag, *tail]
+        snapshot = list(argv)
+
+        message = misplaced_global_option(argv, accepted)
+
+        assert argv == snapshot  # no input mutation
+        if flag == "--retry-transient":  # `exec` accepts this one itself
+            assert message is None
+            continue
+        assert message is not None
+        corrected = message.splitlines()[-1].split()
+        assert corrected[0] == "aidw" and corrected[1] == flag
+        assert "exec" in corrected
+        # Every other token keeps its order behind the subcommand (a consumed `--repo`
+        # value is re-emitted next to its flag, which is still that order).
+        assert [token for token in corrected if token in tail] == tail

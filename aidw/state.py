@@ -703,6 +703,20 @@ def latest_for_branch(runs_root: Path, branch: str) -> RunState | None:
     return matches[-1] if matches else None
 
 
+def resume_line(run_id: str, workflow: str, branch: str) -> str:
+    """The line a workflow prints when it adopts an existing run (X3.2 req 5).
+
+    Names both halves of the adoption: the run that was taken over, and the rule that
+    selected it — the most recent run of **that workflow** for **that branch**. The
+    selection itself stays each workflow's own workflow-filtered lookup
+    (``implement._latest_implement_run``, ``prompt._latest_prompt_run``); the unfiltered
+    :func:`latest_for_branch` would adopt a sibling ``exec``/``review`` run for the same
+    branch, which is why the rule is printed rather than implied. Pure: strings in, one
+    line out; neither workflow owns the wording.
+    """
+    return f"resume: {run_id} (the most recent `{workflow}` run for branch `{branch}`)"
+
+
 def session_id(run_id: str, agent_id: str, stage_name: str, *, shared: bool) -> str:
     base = f"aidw-{run_id}-{agent_id}"
     return base if shared else f"{base}-{stage_name}"

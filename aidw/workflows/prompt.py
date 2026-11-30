@@ -203,12 +203,17 @@ from aidw.state import (
     create_run,
     list_runs,
     planned_run,
+    resume_line,
     run_dir,
     save,
     utcnow_iso,
 )
 from aidw.verdict import APPROVE, BLOCKED as VERDICT_BLOCKED, parse_verdict
-from aidw.workflows.implement import derive_branch_name
+# ``derive_branch_name`` and ``resolve_prompt_argument`` are ``implement``'s pure
+# derivations, shared rather than copied (E2.6/X3.2): the branch name both workflows
+# derive, and the one worktree-first path rule ``--from-prompt`` applies to the file an
+# operator supplies (X3.2 req 3).
+from aidw.workflows.implement import derive_branch_name, resolve_prompt_argument
 
 GATE = "approve-task-prompt"
 
@@ -1515,6 +1520,18 @@ def _check_conciseness(prompt_path: Path, rel: str) -> str | None:
 #: commits or removes them (design §13, L1.3).
 _PROMPTS_DIR = "docs/task-prompts"
 
+
+def canonical_prompt_rel(phase: str, task: str) -> str:
+    """``docs/task-prompts/<phase>-<task>-prompt.md`` — the run's canonical prompt path.
+
+    Pure: strings in, the repo-relative path out. One definition for the three readers
+    that must agree on the filename: the author's ``default_rel``, the ``--from-prompt``
+    copy destination, and ``aidw implement``'s ``{phase} {epic} {task}`` id form (X3.2
+    req 2). ``epic`` is deliberately absent — it is not part of the path.
+    """
+    return f"{_PROMPTS_DIR}/{phase}-{task}-prompt.md"
+
+
 #: First-line marker the author uses to report it cannot author the task (L1.3).
 _BLOCKED_MARKER = "blocked:"
 
@@ -2566,6 +2583,29 @@ def run(
                 file=sys.stderr,
             )
             return 2
+        # X3.2 req 3: the supplied path resolves **worktree-first** through the same pure
+        # rule `aidw implement` applies to its own prompt argument — a relative path is
+        # repo-relative inside the task worktree (never the cwd or the control root), an
+        # absolute path under the control root re-bases by its repo-relative subpath, and
+        # an absolute path under the worktree resolves as-is. Everything else is a usage
+        # error. The worktree root is the *planned* path (`workspace_root / branch`, the
+        # line the dry-run plan prints), never `git.worktree_for_branch`: resolution must
+        # stay a pure derivation so this refusal lands before branch setup's own side
+        # effects (`add_worktree`, the lock, `create_run`) on a typo'd path.
+        from_prompt_root = (workspace.workspace_root / branch_name).resolve()
+        resolved_from_prompt = resolve_prompt_argument(
+            from_prompt, repo.root, from_prompt_root
+        )
+        if resolved_from_prompt is None:
+            print(
+                f"--from-prompt: the path must live inside the repository: {from_prompt} "
+                f"(resolved against the task worktree {from_prompt_root} or the control "
+                f"root {repo.root}, never the cwd). Pass a repo-relative path, or an "
+                "absolute one under either root.",
+                file=sys.stderr,
+            )
+            return 2
+        from_prompt, _from_prompt_rel = resolved_from_prompt
         if not from_prompt.is_file():
             print(f"--from-prompt: no such file: {from_prompt}", file=sys.stderr)
             return 2
@@ -2746,7 +2786,7 @@ def run(
             print(format_issues(declaration_issues), file=sys.stderr)
             return 2
 
-    default_rel = f"docs/task-prompts/{phase}-{task}-prompt.md"
+    default_rel = canonical_prompt_rel(phase, task)
 
     # --- resume confirmation (before the locate, the lock and any write) -------- #
     # implement's F2 position (PR #49 review follow-up): print the completed stages and
@@ -2754,7 +2794,7 @@ def run(
     # exits 4 with no side effect at all — no locate, no lock, no run state, `state.json`
     # unchanged. `--yes` skips the question; a non-interactive session confirms.
     if takeover and existing is not None:
-        print(f"resume: {existing.run_id}")
+        print(resume_line(existing.run_id, "prompt", branch_name))
         print("completed stages:")
         _print_completed(existing)
         if not _confirm_resume(approve_all):
