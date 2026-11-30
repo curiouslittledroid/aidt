@@ -56,13 +56,15 @@ from aidw.doctor import (
     run_doctor,
 )
 from aidw.paths import TargetRepo, WorkspacePaths
+# M1.1 (design §4, §17 Z23): the shared filename rule, imported from the non-workflow module
+# the doctor now shares with the prompt workflow — never from ``aidw.workflows.prompt``.
+from aidw.specs import spec_document_number
 from aidw.target_config import (
     check_compatibility,
     format_issues,
     load_target_config,
     resolve_config,
 )
-from aidw.workflows.prompt import spec_document_number
 
 runner = CliRunner()
 
@@ -1574,6 +1576,19 @@ def test_g13_a_declared_specs_dir_that_is_a_file_is_a_warn(tmp_path: Path) -> No
 
     assert check.status == WARN
     assert "is not a directory" in check.detail
+
+
+def test_m11_the_specs_dir_check_reads_the_shared_predicate_not_a_workflow() -> None:
+    """M1.1 (design §4, §17 Z23): a CLI inspection no longer reaches into a workflow.
+
+    The identity assertion is the proof: ``doctor``'s name and the imported one are one
+    object, sourced from the non-workflow ``aidw.specs``. The docstring pin keeps the stale
+    pointer at ``aidw.workflows.prompt`` from coming back and misdescribing the owner.
+    """
+    assert doctor.spec_document_number is spec_document_number
+    doc = _check_specs_dir.__doc__ or ""
+    assert "aidw.specs.spec_document_number" in doc
+    assert "aidw.workflows.prompt" not in doc
 
 
 def test_g13_a_specs_dir_with_no_numbered_document_is_a_warn(tmp_path: Path) -> None:

@@ -179,6 +179,11 @@ from aidw.runner import (
     plan_stages,
     run_stage,
 )
+# G1.3's filename rule lives in the non-workflow ``aidw.specs`` (design §4, §17 Z23): the
+# resolver and ``aidw doctor`` must share one copy, and no CLI inspection may reach into a
+# workflow. Re-exported by this import, so ``prompt_workflow.spec_document_number`` (and
+# ``_spec_document_matches`` below) keep working unchanged.
+from aidw.specs import spec_document_number
 # ``DEFAULT_MAX_REVISIONS`` lives in ``aidw.target_config``, its single home (design
 # §12/H8). The direction must not be reversed: ``target_config`` is the low-level config
 # module, and importing this workflow module from it would be an import cycle.
@@ -396,15 +401,6 @@ _CITATION_TOKEN_RE = re.compile(
     rf"{_DESIGN_TOKEN_RE.pattern}|{_DOC_TOKEN_RE.pattern}"
 )
 
-#: A numbered spec document's filename as G1.3's resolver names it: the literal ``Design ``
-#: prefix, a dotted number, then `` - `` before the title. Anchored at the start and
-#: case-sensitive because the citation token it must agree with is (``Design 04`` ≡
-#: ``Design 4 - …``; ``Design 20`` never matches ``Design 20.1 - …``, since the numbers are
-#: compared canonically as tuples). This is the **one** filename rule: ``aidw doctor``
-#: imports :func:`spec_document_number` rather than growing a second regex or glob (G1.3
-#: reqs 2/7).
-_SPEC_DOCUMENT_RE = re.compile(r"^Design (\d+(?:\.\d+)?) - ")
-
 #: A markdown heading's numbering (``### 3.8 Task-prompt format ...``).
 _HEADING_NUMBER_RE = re.compile(r"^#+\s+(\d+(?:\.\d+)?)\b")
 
@@ -547,22 +543,6 @@ class _CitedSpec:
     decision: str | None = None
     problem: str | None = None
     document_level: bool = False
-
-
-def spec_document_number(name: str) -> str | None:
-    """The dotted number a spec-document *filename* carries, or ``None`` (G1.3 req 2).
-
-    The resolver's own filename predicate, and the **one** copy of the rule: ``aidw
-    doctor`` imports this (``_check_specs_dir``) instead of matching ``Design *.md``
-    itself, because a doctor-local glob can disagree with the resolver in both directions
-    — OK on a directory that resolves to zero candidates, WARN on one that resolves
-    cleanly. Anchored and case-sensitive (the citation token is), and `` - `` must follow
-    the number directly, so a lettered filename such as ``Design 5.3A - …`` is not a
-    numbered document at all (the section check's letter rule is a different rule, for a
-    ``§`` token).
-    """
-    match = _SPEC_DOCUMENT_RE.match(name)
-    return match.group(1) if match else None
 
 
 def _display_path(root: Path, path: Path) -> str:

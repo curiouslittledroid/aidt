@@ -59,11 +59,12 @@ from aidw.target_config import (
 )
 
 # G1.3 (design §8.1, §17 Z22): the **one** filename rule for a numbered spec document.
-# Deliberately imported from the resolver rather than re-implemented as a doctor-local
-# regex or ``Design *.md`` glob: a second copy can disagree with the resolver in both
-# directions (OK on a directory that resolves to zero candidates, WARN on one that
+# Deliberately imported from the shared non-workflow module rather than re-implemented as a
+# doctor-local regex or ``Design *.md`` glob: a second copy can disagree with the resolver
+# in both directions (OK on a directory that resolves to zero candidates, WARN on one that
 # resolves cleanly), and the doctor must diagnose exactly what the preflight will see.
-from aidw.workflows.prompt import spec_document_number
+# Never from ``aidw.workflows.prompt``: no CLI inspection reaches into a workflow (Z23).
+from aidw.specs import spec_document_number
 
 OK = "OK"
 WARN = "WARN"
@@ -710,12 +711,12 @@ def _check_specs_dir(root: Path) -> Check:
     effect: the declared directory is missing, is not a directory, holds no numbered spec
     document, or none is declared while no root ``design.md`` exists.
 
-    "Numbered spec document" is the resolver's own predicate —
-    :func:`aidw.workflows.prompt.spec_document_number`, imported above — never a
-    doctor-local glob, so this check and the preflight cannot disagree about which files
-    count. Read-only: one config load, a few ``stat``/``iterdir`` calls, nothing written
-    (§3.1). A missing/unreadable config degrades to "nothing declared", which is how
-    :func:`aidw.target_config.load_target_config` already reports it.
+    "Numbered spec document" is the shared predicate —
+    :func:`aidw.specs.spec_document_number`, imported above and by the prompt workflow
+    alike — never a doctor-local glob, so this check and the preflight cannot disagree
+    about which files count. Read-only: one config load, a few ``stat``/``iterdir`` calls,
+    nothing written (§3.1). A missing/unreadable config degrades to "nothing declared",
+    which is how :func:`aidw.target_config.load_target_config` already reports it.
     """
     declared = load_target_config(root / "aidw" / "config.yaml")
     value = declared.paths.specs_dir if declared.paths is not None else None
