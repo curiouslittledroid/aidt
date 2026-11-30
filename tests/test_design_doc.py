@@ -1467,3 +1467,78 @@ def test_z24_mcp_allowlist_correction_is_recorded() -> None:
     assert "docs/faq/mcp-servers-and-tool-allowlists.md" in (root / "FAQ.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_section_82_documents_the_from_override_over_the_path_gate() -> None:
+    """04-X3.1: §8.2 states the override, its scope and the doctor diagnosis.
+
+    Without it the next reader finds a path-scoped stage running on a change set that
+    matches nothing it watches and has no design behind it — and is free either to remove
+    the override or to widen I4's default into a product literal (§7.1).
+    """
+    block = " ".join(_section_82_block(_design_md()).split())
+
+    assert "`--from <stage>` wins over that stage's own `when=WHEN_PATHS_CHANGED`" in block
+    assert "only the **named** stage is forced" in block
+    # The override is scoped to the path token: H3.2's tick stays fail-closed.
+    assert "never touches `WHEN_EVIDENCE_GREEN`" in block
+    assert "`--from update-roadmap` still withholds `I7` on red gates" in block
+    # The plan index (E4.5b) is named, not a registry-name position.
+    assert "`from_index`" in block and "E4.5b" in block
+    # The pure decision's home and the no-change-set short-circuit.
+    assert "verification.withhold_paths_reason" in block
+    assert "short-circuits before `change_set_paths`" in block
+    # The self-defeating default and both halves of its reachability.
+    assert "own write target" in block
+    assert "`--from update-architecture`" in block
+    assert "`aidw doctor`" in block and "advisory WARN" in block
+
+
+def test_x31_decision_row_records_the_from_override_and_the_doctor_warning() -> None:
+    """04-X3.1: exactly one §17 row records the task, its files and its fixed choices.
+
+    Matched by task id + wording, never by a ``Z`` number: ``aidw/conventions.md`` forbids
+    reusing or renumbering an id, so this pin must not pin the number (the row appends the
+    next free id, ``Z26``, after 04-X2.1's ``Z25``).
+    """
+    decisions = _section(_design_md(), "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "04-X3.1" in line
+        and "WHEN_PATHS_CHANGED" in line
+        and "withhold_paths_reason" in line
+    ]
+    assert len(rows) == 1, f"expected exactly one 04-X3.1 decision row, found {len(rows)}"
+    row = rows[0]
+    # The decision: the override, its scope, and the pure rule it lives in.
+    assert "`--from <stage>` wins" in row
+    assert "`forced_by_from" in row
+    assert "`withhold_paths_stage" in row
+    assert "`aidw.verification.withhold_paths_reason" in row
+    assert "`WHEN_EVIDENCE_GREEN`" in row and "not operator-forcible" in row
+    # The doctor diagnosis and the declared-only reading that keeps the default silent.
+    assert "`_check_path_scope_write_target`" in row
+    assert "`entry.when_paths`" in row
+    assert "`WRITE_TARGETS`" in row
+    # The prompt-fixed decisions travel with the row (Z2/Z9/Z11/Z25's precedent).
+    assert "Prompt-fixed decisions" in row
+    for decision in ("(a)", "(b)", "(c)", "(d)", "(e)", "(f)"):
+        assert decision in row, decision
+    # The spec sections and the touched set are named, so the contract tests are findable.
+    assert "§§8.2, 12.2, 17" in row
+    for path in (
+        "aidw/verification.py",
+        "aidw/workflows/implement.py",
+        "aidw/stage_registry.py",
+        "aidw/doctor.py",
+        "tests/test_verification.py",
+        "tests/test_implement_workflow.py",
+        "tests/test_doctor.py",
+        "tests/test_design_doc.py",
+    ):
+        assert path in row, path
+    # This task's row is the new one, never a reused old id.
+    assert "`Z26`" in row
+    assert not row.startswith("| Z25 |")

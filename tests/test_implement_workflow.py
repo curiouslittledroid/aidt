@@ -4202,3 +4202,280 @@ def test_a_target_conventions_declaration_reaches_the_rendered_i3_prompt(
     # I3's ``$1`` branch variable still renders (the rule did not disturb the arity).
     assert "03-E4.1" in rendered
     assert "$1" not in rendered
+
+
+# --------------------------------------------------------------------------- #
+# 04-X3.1: `--from <stage>` wins over that stage's own `when=paths-changed` (Z26)
+#
+# The reachability defect (`mythical-forge` 04-B4.1): I4's registry-default trigger is the
+# directory the stage writes, so a change set that *needs* those documents regenerated
+# matches nothing it watches — and the operator's explicit `--from update-architecture` was
+# discarded because the path condition was evaluated independently of the `--from` index.
+# The replay below is the blocked run's stage list, not a memory of it.
+# --------------------------------------------------------------------------- #
+
+#: The 04-B4.1 shape: I2 fails an in-scope **docs** criterion — the gate a deferred
+#: regeneration leaves red — while the change set touches nothing under `docs/architecture`.
+_B41_FAIL_REPORT = (
+    "Criterion: docs:verify\n"
+    "Result: Fail\n"
+    "Scope: in-scope\n"
+    "Evidence: uv run --frozen pytest tests/test_docs.py\n"
+    "Gap: docs/architecture was never regenerated\n"
+    "\n"
+    "Test verdict: Fail\n"
+    "Failing in-scope criteria: docs:verify\n"
+)
+
+
+def _assert_path_stage_withheld(state, name: str, reason_needle: str) -> None:
+    """The S1.1 skip shape, unchanged by Z26: a cost control, never a failure."""
+    record = _stage_record(state, name)
+    assert record.status == SKIPPED
+    assert record.error is None
+    assert reason_needle in record.artifacts[SKIP_REASON_KEY]
+    assert "no changed path matches the declared when_paths" in record.artifacts[
+        SKIP_REASON_KEY
+    ]
+
+
+def test_the_b41_replay_withholds_i4_then_from_update_architecture_reaches_it(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Done-when: the blocked run's shape, then ``--resume --from update-architecture``.
+
+    First run: the change set is the committed prompt and roadmap, so nothing touches
+    ``docs/architecture``, I4 is recorded ``skipped`` and no agent is invoked for it; I2's
+    in-scope ``docs:verify`` failure then withholds I6 (Q1.1's stop, exit 3), which is what
+    left 04-B4.1 blocked twice. Second run: an explicit ``--from update-architecture`` wins
+    over I4's own path token, so the stage runs and is recorded ``succeeded`` even though
+    the change set still matches nothing. The recorded tester verdict is unchanged, so the
+    PR stop repeats — I6 still never runs, and that is the Q1.1 rule, not this one.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    first = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", first)
+
+    blocked = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), approve_all=True
+    )
+
+    assert blocked == 3
+    assert "update-architecture" not in first.names
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    _assert_path_stage_withheld(state, "update-architecture", "docs/architecture")
+    assert state.stage("test").status == SUCCEEDED
+    assert state.pr["test_verdict"] == "Fail"
+    assert state.pr["test_failing_criteria"] == ["docs:verify"]
+    assert state.status == BLOCKED
+
+    # The operator's forward path: name the stage the path heuristic skipped.
+    second = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", second)
+    resumed = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        resume=True,
+        from_stage="update-architecture",
+        approve_all=True,
+    )
+
+    # I4 ran although the change set still touches nothing it watches.
+    assert "update-architecture" in second.names
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    record = _stage_record(state, "update-architecture")
+    assert record.status == SUCCEEDED
+    assert SKIP_REASON_KEY not in record.artifacts
+    # Earlier stages keep their own succeeded-skip decisions; I4 is the one forced.
+    assert "impliment-task" not in second.names
+    assert "test" not in second.names
+    # Q1.1's verdict gate still decides: the recorded Fail withholds I6, and the stop names
+    # the re-test path rather than pretending the forced stage cleared the criterion.
+    assert resumed == 3
+    assert "pr" not in second.names
+    assert "--from test" in capsys.readouterr().err
+
+
+def test_a_from_naming_another_stage_leaves_i4_withheld(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z26 is per-stage: forcing I3 must not force I4 as well."""
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    first = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", first)
+    assert (
+        implement_workflow.run(
+            task_prompt_path=prompt, **_roots(control), approve_all=True
+        )
+        == 3
+    )
+
+    second = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", second)
+    implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        resume=True,
+        from_stage="update-traceability",
+        approve_all=True,
+    )
+
+    assert "update-architecture" not in second.names
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    _assert_path_stage_withheld(state, "update-architecture", "docs/architecture")
+
+
+def test_the_forced_stage_is_reached_on_the_parallel_dispatch_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Requirement 3: the ``--parallel`` member filter identifies the named stage too.
+
+    ``[test, update-architecture]`` is the default group, so this is the common path — a
+    fix only in the serial ``execute()`` would leave the operator's instruction discarded
+    exactly where 04-B4.1 hit it.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    first = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", first)
+    assert (
+        implement_workflow.run(
+            task_prompt_path=prompt, **_roots(control), approve_all=True, parallel=True
+        )
+        == 3
+    )
+    assert "update-architecture" not in first.names
+
+    second = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", second)
+    resumed = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        resume=True,
+        from_stage="update-architecture",
+        approve_all=True,
+        parallel=True,
+    )
+
+    assert resumed == 3
+    assert second.names.count("update-architecture") == 1
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    assert _stage_record(state, "update-architecture").status == SUCCEEDED
+
+
+def test_a_forced_stage_never_computes_the_change_set(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Requirement 2: the forced decision short-circuits before the git spawns.
+
+    An exploding ``change_set_paths`` proves the workflow returns "run" for the forced
+    stage without reading the change set at all — the same "pure decision comes first"
+    contract the undeclared-``when_paths`` path already has (#165). I3 is unconditional in
+    this fixture, so I4 is the only stage that would have computed one.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    first = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", first)
+    assert (
+        implement_workflow.run(
+            task_prompt_path=prompt, **_roots(control), approve_all=True
+        )
+        == 3
+    )
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("a forced stage must not compute the change set")
+
+    monkeypatch.setattr(implement_workflow, "change_set_paths", _explode)
+    second = _VerdictStages(_B41_FAIL_REPORT)
+    monkeypatch.setattr(implement_workflow, "run_stage", second)
+    implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        resume=True,
+        from_stage="update-architecture",
+        approve_all=True,
+    )
+
+    assert "update-architecture" in second.names
+
+
+def test_from_update_roadmap_does_not_override_the_evidence_green_tick(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The override is scoped to ``WHEN_PATHS_CHANGED``: H3.2's tick stays fail-closed.
+
+    ``--from update-roadmap`` must not become a way to tick a box behind a red gate. The
+    red ``suite`` evidence still withholds I7, exactly as a plain run does.
+    """
+    control, worktree, prompt = _located_layout(tmp_path)
+    tree = _evidence_tree(worktree, exclude=(_runs_root(control).parent,))
+    before = (worktree / ROADMAP_REL).read_text(encoding="utf-8")
+    _patch(monkeypatch)
+    recorder = _GateEvidenceStages(failing={"suite"}, tree=tree)
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        from_stage="update-roadmap",
+        approve_all=True,
+    )
+
+    assert code == 0
+    assert "update-roadmap" not in recorder.names
+    assert (worktree / ROADMAP_REL).read_text(encoding="utf-8") == before
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    record = _stage_record(state, "update-roadmap")
+    assert record.status == SKIPPED
+    assert "suite" in record.artifacts[SKIP_REASON_KEY]
+
+
+def test_a_repo_added_stage_shifting_the_plan_does_not_shift_which_stage_is_forced(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Trap: forcing by the *registry* position would force the stage before I4.
+
+    ``--from`` names a registry stage, but the plan may carry a repo-added stage before it
+    (E4.5b), so the named stage's position moves. This fixture inserts ``X9`` between I2
+    and I3, which makes the plan index of ``update-architecture`` one higher than its
+    registry index — exactly the off-by-one that would force I3 instead. I3 declares a
+    path set the change set does not touch, so a wrongly forced I3 runs while the correctly
+    forced I4 also runs; only the correct identification withholds I3.
+    """
+    control, worktree, prompt = _located_layout(tmp_path)
+    lines = ["schema_version: 1", "workflows:", "  implement:", "    stages:"]
+    for stage_id in IMPLEMENT_STAGE_IDS:
+        lines.append(f"      - id: {stage_id}")
+        if stage_id == "I2":
+            lines.append("      - id: X9")
+            lines.append("        agent: implementer")
+            lines.append(f"        prompt: {REPO_ADDED_PROMPT}")
+        if stage_id == "I3":
+            lines.append("        when_paths:")
+            lines.append('          - "docs/traceability"')
+    _write_config(control, "\n".join(lines) + "\n")
+    _write_repo_added_prompt(control, worktree)
+    _patch_with_agents(monkeypatch)
+    recorder = _GateEvidenceStages()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        from_stage="update-architecture",
+        approve_all=True,
+    )
+
+    assert code == 0
+    # The named stage ran although the change set touches nothing it watches.
+    assert "update-architecture" in recorder.names
+    assert "X9" in recorder.names
+    # ... and the stage occupying the registry's I4 position was not forced instead.
+    assert "update-traceability" not in recorder.names
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    assert _stage_record(state, "update-architecture").status == SUCCEEDED
+    _assert_path_stage_withheld(state, "update-traceability", "docs/traceability")

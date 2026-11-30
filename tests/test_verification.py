@@ -19,6 +19,7 @@ of faking a stage by setting ``AIDW_STAGE`` alone, which is why the loss stayed 
 
 from __future__ import annotations
 
+import builtins
 import fcntl
 import json
 import os
@@ -1424,3 +1425,168 @@ def test_merge_gate_outcomes_is_a_lossless_union_of_distinct_rows() -> None:
         assert all(
             any(outcome is source for source in (*base, *extra)) for outcome in merged
         ), case
+
+
+# --------------------------------------------------------------------------- #
+# 04-X3.1: the path-scoped stage decision, forced by `--from` (design §8.2, §17 Z26)
+#
+# A `when=paths-changed` stage used to be unreachable for the change set that needs it:
+# `I4`'s default trigger sits inside the stage's own write target, so a change set that
+# requires those documents regenerated matches nothing the stage watches. The operator's
+# explicit `--from <stage>` now wins over that stage's own path token — and only over that
+# token. The decision is pure and lives here, beside `normalise_ignore`/`_excluded`.
+# --------------------------------------------------------------------------- #
+
+#: Pinned property parameters (``hypothesis`` is not a dependency — AGENTS.md "Tests" — so
+#: the sweep is a fixed seed and an explicit run count, like ``MERGE_PROPERTY_*``).
+PATH_SCOPE_PROPERTY_SEED = 3_117
+PATH_SCOPE_PROPERTY_RUNS = 120
+
+#: The pinned skip reason's stable opening clause (S1.1's wording, reused verbatim).
+PATH_SCOPE_SKIP_PREFIX = "no changed path matches the declared when_paths"
+
+
+class _ExplodingChangeSet(list):
+    """A change set that fails loudly the moment anything reads it."""
+
+    def __iter__(self):  # type: ignore[override]
+        raise AssertionError("a forced decision must not read the change set")
+
+    def __len__(self) -> int:
+        raise AssertionError("a forced decision must not measure the change set")
+
+
+def test_a_forced_stage_runs_on_a_change_set_that_matches_no_prefix() -> None:
+    """Hand-calculated spec example: forced beats the path verdict for that same stage.
+
+    ``src/app.py`` touches neither declared prefix, so the unforced verdict is the
+    ``paths_changed_reason`` skip; the operator naming the stage is evidence the heuristic
+    cannot have, so the forced verdict is "run" (``None``) — and it returns before reading
+    the change set at all.
+    """
+    declared = ["docs/architecture"]
+
+    unforced = verification.withhold_paths_reason(["src/app.py"], declared)
+    assert unforced is not None
+    assert unforced.startswith(PATH_SCOPE_SKIP_PREFIX)
+    assert "docs/architecture" in unforced
+
+    forced = verification.withhold_paths_reason(
+        _ExplodingChangeSet(["src/app.py"]), declared, forced=True
+    )
+    assert forced is None
+
+
+def test_a_forced_stage_does_not_stop_another_path_scoped_stage_withholding() -> None:
+    """Only the named stage is forced: a different declared set keeps its own verdict.
+
+    One change set, two path-scoped stages: forcing the architecture stage must leave the
+    traceability stage's skip in place, exactly as the two registry entries' own
+    ``when_paths`` decide independently.
+    """
+    changed = ["docs/architecture/ARCHITECTURE.md"]
+
+    assert (
+        verification.withhold_paths_reason(changed, ["docs/architecture"], forced=True)
+        is None
+    )
+    traceability_skip = verification.withhold_paths_reason(
+        changed, ["docs/traceability"], forced=False
+    )
+    assert traceability_skip is not None
+    assert "docs/traceability" in traceability_skip
+
+
+def test_the_forced_decision_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No I/O and no input mutation: same inputs, same answer, both lists untouched."""
+    changed = ["src/app.py"]
+    declared = ["./docs/architecture/"]
+    changed_before, declared_before = list(changed), list(declared)
+
+    first = verification.withhold_paths_reason(changed, declared, forced=True)
+    second = verification.withhold_paths_reason(changed, declared, forced=False)
+
+    assert first is None
+    assert second is not None and second.startswith(PATH_SCOPE_SKIP_PREFIX)
+    assert changed == changed_before
+    assert declared == declared_before
+
+    def explode(*args, **kwargs):
+        raise AssertionError("withhold_paths_reason must perform no I/O")
+
+    monkeypatch.setattr(builtins, "open", explode)
+    monkeypatch.setattr(Path, "read_text", explode)
+    monkeypatch.setattr(Path, "write_text", explode)
+    monkeypatch.setattr(verification.git, "changed_paths", explode)
+    monkeypatch.setattr(verification.git, "untracked_paths", explode)
+
+    assert verification.withhold_paths_reason(changed, declared) is not None
+
+
+def test_the_forced_decision_property_holds_for_generated_change_sets() -> None:
+    """Property (seeded, run count pinned above): forcing never withholds, and the rule is
+    otherwise exactly the declared-prefix match.
+
+    Invariants for every generated (change set, declaration, forced flag): a forced stage
+    always runs and never reads the change set; an unforced verdict runs exactly when the
+    declaration is empty, the change set is unknown, or some path touches a declared
+    prefix; forcing a stage whose unforced verdict was a skip turns it into a run, while
+    every other declaration's verdict is unchanged; and neither input is mutated. Both
+    outcomes occur in the sample, so the sweep is not vacuous.
+    """
+    rng = random.Random(PATH_SCOPE_PROPERTY_SEED)
+    ran = skipped = forced_runs = 0
+
+    for _ in range(PATH_SCOPE_PROPERTY_RUNS):
+        declared = rng.sample(
+            ["docs/architecture", "docs/traceability", "./docs/diagrams/"], rng.randint(0, 3)
+        )
+        changed: list[str] | None = (
+            None
+            if rng.random() < 0.15
+            else [
+                "/".join(
+                    rng.choice(["docs", "src", "architecture", "a.py", "b.md"])
+                    for _ in range(rng.randint(1, 3))
+                )
+                for _ in range(rng.randint(0, 5))
+            ]
+        )
+        declared_before = list(declared)
+        changed_before = None if changed is None else list(changed)
+        forced = rng.random() < 0.5
+
+        if forced:
+            reason = verification.withhold_paths_reason(
+                _ExplodingChangeSet(changed or []), declared, forced=True
+            )
+            forced_runs += 1
+            assert reason is None
+        else:
+            reason = verification.withhold_paths_reason(changed, declared, forced=False)
+
+        assert declared == declared_before
+        assert changed == changed_before
+
+        prefixes = verification.normalise_ignore(declared) if declared else ()
+        touches = changed is not None and any(
+            path == prefix or path.startswith(f"{prefix}/")
+            for path in changed
+            for prefix in prefixes
+        )
+        if forced or changed is None or not prefixes or touches:
+            assert reason is None
+            ran += 1
+            continue
+
+        skipped += 1
+        assert reason.startswith(PATH_SCOPE_SKIP_PREFIX)
+        for prefix in prefixes:
+            assert prefix in reason
+
+        # Metamorphic: the operator naming the stage turns exactly this skip into a run.
+        assert (
+            verification.withhold_paths_reason(changed, declared, forced=True) is None
+        )
+
+    assert ran and skipped and forced_runs, (ran, skipped, forced_runs)

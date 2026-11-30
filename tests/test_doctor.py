@@ -43,6 +43,7 @@ from aidw.doctor import (
     _check_gh_version,
     _check_git_version,
     _check_pi,
+    _check_path_scope_write_target,
     _check_python,
     _check_specs_dir,
     _check_target_config,
@@ -1650,3 +1651,144 @@ def test_g13_specs_dir_warn_never_fails_the_doctor(
             (item.name, item.detail) for item in checks if item.status == FAIL
         ]
         assert run_doctor(explicit=control) == 0, name
+
+
+# ---------------------------------------------------------------------------
+# 04-X3.1 — the advisory ``path-scoped trigger`` WARN (design §8.2, §17 Z26)
+#
+# A `when=paths-changed` stage whose every declared prefix lies inside the directory it
+# writes is self-defeating: the trigger can only fire after the stage has already written
+# there. `I4`'s registry default is exactly that shape and is documented rather than
+# widened; a repo that *declares* the same set needs to be told. Advisory only: the run
+# still works, so a WARN never moves the exit code.
+# ---------------------------------------------------------------------------
+
+PATH_SCOPE_CHECK = "path-scoped trigger"
+
+
+def _path_scope_check(tmp_path: Path, config_text: str) -> doctor.Check:
+    """The check over a supported layout whose config is ``config_text`` (empty = none)."""
+    _bare, control = _make_supported(tmp_path)
+    if config_text:
+        _write_target_config(control, config_text)
+    return _check_path_scope_write_target(control)
+
+
+def _i4_stages(when_paths: str | None = None) -> str:
+    """A target config declaring ``I4`` with the given literal ``when_paths`` fragment."""
+    body = "schema_version: 1\nworkflows:\n  implement:\n    stages:\n      - id: I4"
+    if when_paths is not None:
+        body += f"\n        when_paths: {when_paths}"
+    return body + "\n"
+
+
+@pytest.mark.parametrize(
+    ("config_text", "warns"),
+    [
+        pytest.param(_i4_stages("[docs/architecture]"), True, id="declared-default"),
+        pytest.param(
+            "schema_version: 1\npaths:\n  architecture_dir: out/architecture\n"
+            "workflows:\n  implement:\n    stages:\n      - id: I4\n"
+            "        when_paths: [out/architecture]\n",
+            True,
+            id="custom-dir-declared-itself",
+        ),
+        pytest.param(
+            "schema_version: 1\npaths:\n  architecture_dir: out/architecture\n"
+            "workflows:\n  implement:\n    stages:\n      - id: I4\n"
+            "        when_paths: [docs/architecture]\n",
+            False,
+            id="custom-dir-literal-default-is-not-its-target",
+        ),
+        pytest.param(_i4_stages("[docs/diagrams]"), False, id="declared-diagram-input"),
+        pytest.param(
+            _i4_stages("[docs/architecture, docs/diagrams]"),
+            False,
+            id="one-prefix-outside",
+        ),
+        pytest.param(_i4_stages(), False, id="absent-keeps-the-default"),
+        pytest.param(_i4_stages("[]"), False, id="empty-set-is-not-double-warned"),
+        pytest.param(
+            "schema_version: 1\nworkflows:\n  implement:\n    stages:\n"
+            "      - id: I4\n        enabled: false\n"
+            "        when_paths: [docs/architecture]\n",
+            False,
+            id="disabled-stage",
+        ),
+        pytest.param(
+            "schema_version: 1\nworkflows:\n  implement:\n    stages:\n"
+            "      - id: I3\n        when_paths: [docs/architecture]\n",
+            False,
+            id="path-scoped-stage-with-no-write-target",
+        ),
+        pytest.param("", False, id="no-config-toolkit-default"),
+        pytest.param(
+            "schema_version: 1\nworkflows:\n  implement: {}\n",
+            False,
+            id="undeclared-stage-list",
+        ),
+    ],
+)
+def test_the_path_scope_write_target_check_warns_only_for_a_declared_self_defeating_set(
+    tmp_path: Path,
+    config_text: str,
+    warns: bool,
+) -> None:
+    """Requirement 7: the declared set is what decides, and every silent case stays silent.
+
+    The toolkit default (an absent key) is silent because it equals the registry default the
+    ``I4`` trigger's comment documents, and an explicit ``[]`` is already
+    ``_check_architecture_trigger``'s WARN — never a second one for the same config.
+    "Inside" is keyed on the **resolved** ``paths.architecture_dir``, so a repo whose
+    architecture directory lives elsewhere is not flagged for the literal default, and it is
+    flagged for its own directory.
+    """
+    check = _path_scope_check(tmp_path, config_text)
+
+    assert (check.status == WARN) is warns, check.detail
+    if not warns:
+        assert check.status == OK
+
+
+def test_the_path_scope_write_target_warn_names_the_stage_target_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """The WARN is actionable: which stage, which set, where it writes, and the override."""
+    check = _path_scope_check(tmp_path, _i4_stages("[docs/architecture]"))
+
+    assert check.name == PATH_SCOPE_CHECK
+    assert check.status == WARN
+    for phrase in (
+        "I4 update-architecture",
+        "when_paths",
+        "docs/architecture",
+        "write target",
+        "--from update-architecture",
+    ):
+        assert phrase in check.detail, phrase
+
+
+def test_the_path_scope_write_target_warn_never_fails_the_doctor(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """Advisory like every other config WARN: it changes no exit code (§3.1/§14)."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(control, _i4_stages("[docs/architecture]"))
+
+    checks = collect_checks(explicit=control)
+    assert _named(checks, PATH_SCOPE_CHECK).status == WARN
+    assert not [item for item in checks if item.status == FAIL], [
+        (item.name, item.detail) for item in checks if item.status == FAIL
+    ]
+    assert run_doctor(explicit=control) == 0
+
+
+def test_the_path_scope_check_degrades_on_a_broken_config(tmp_path: Path) -> None:
+    """Fail-open advisories: a config the loader already FAILs on must not crash the check.
+
+    ``_check_target_config`` owns the loader refusal; this check is a WARN-only diagnosis
+    layered on top, so an unusable config simply yields nothing to report.
+    """
+    check = _path_scope_check(tmp_path, "schema_version: 1\nworkflows: [not, a, map]\n")
+
+    assert check.status == OK

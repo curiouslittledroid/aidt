@@ -212,7 +212,7 @@ chain could not reach the stage that owns the documents its own Done-when requir
 Neither is a correctness bug in a stage; both make a correct run unreachable, which is how three
 consecutive runs blocked on the same verdict.
 
-- [ ] **X3.1. A path-scoped stage must be reachable by the change set that needs it**
+- [x] **X3.1. A path-scoped stage must be reachable by the change set that needs it**
   `I4 update-architecture` carries `when=WHEN_PATHS_CHANGED` with the registry default
   `when_paths=("docs/architecture",)` (`aidw/stage_registry.py:660-678`). The stage's own write
   target is inside that prefix, so the trigger can only fire when the documents have *already*
