@@ -203,3 +203,80 @@ whose verdict lines did not parse say so instead of stopping a run in silence.
     `tests/test_stage_registry.py` (the brief names the label, and the instruction is
     otherwise unchanged); `tests/test_design_doc.py` (the Z23 row exists and names its
     files).
+
+## Epic X3: Stage reachability and CLI ergonomics
+
+Two findings from a single task run on 2026-11-30 (`mythical-forge` task `04-B4.1`): the implement
+chain could not reach the stage that owns the documents its own Done-when required, and five
+`aidw` invocations in that session were rejected or silently misdirected for help-text reasons.
+Neither is a correctness bug in a stage; both make a correct run unreachable, which is how three
+consecutive runs blocked on the same verdict.
+
+- [ ] **X3.1. A path-scoped stage must be reachable by the change set that needs it**
+  `I4 update-architecture` carries `when=WHEN_PATHS_CHANGED` with the registry default
+  `when_paths=("docs/architecture",)` (`aidw/stage_registry.py:660-678`). The stage's own write
+  target is inside that prefix, so the trigger can only fire when the documents have *already*
+  moved — for a change set that requires them to be regenerated (a new Lambda, a new table, a new
+  route), it self-skips. `--from update-architecture` does not rescue it either:
+  `withhold_stage` → `paths_changed_reason` is evaluated independently of the `--from` index
+  (`aidw/workflows/implement.py:1346-1385`), so an explicit operator instruction is discarded.
+  Reproducer: `mythical-forge` `04-B4.1`, runs `20261130T023429Z-04-B4.1-implement` and
+  `20261130T030724Z-04-B4.1-arch-fix-implement` — `I4` recorded
+  `skipped — no changed path matches the declared when_paths (docs/architecture)`, then `I2 test`
+  failed the in-scope criterion `docs:verify` and `I6 pr` was withheld, twice. The implementer had
+  explicitly deferred the regeneration to `/update-architecture` ("owned by other prompts"), so
+  both sides believed the other owned it and no stage could make the gate green.
+  - Deliverable: `aidw/verification.py` / `aidw/workflows/implement.py` (`withhold_stage`): an
+    explicit `--from <stage>` **wins** over that stage's own `when=` token — the operator asking
+    for a stage is evidence the path heuristic cannot have; `aidw/stage_registry.py` (a comment on
+    the `I4` trigger stating what it can and cannot fire on); `aidw/doctor.py` (a new WARN when a
+    stage's effective `when_paths` set is *inside* its own write-target list — the general
+    self-defeating shape, which also catches a repo that declares `when_paths: ["docs/architecture"]`
+    for `I4` itself); `design.md` (§8.2's path-gate rule, §17's row for it); and the tests below.
+  - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw prompts check` and
+    `uv run aidw agents validate --strict` are green; `aidw implement <prompt> --resume --from
+    update-architecture` runs `I4` on a change set that does not touch `docs/architecture`;
+    `aidw doctor` WARNs on a stage whose `when_paths` set lies inside its write targets and stays
+    silent for the toolkit default; and the `04-B4.1` shape is a regression test, not a memory.
+  - Tests: `tests/test_verification.py` (an explicit `--from` index beats `paths_changed_reason`
+    for the same stage, and every *other* path-scoped stage still withholds); a
+    `tests/test_implement_workflow.py` case replaying the blocked run's stage list (I4 skipped, I2
+    verdict `Fail` on a docs criterion) and asserting the `--from` form reaches I4 and records it
+    as `succeeded`; `tests/test_doctor.py` (the new WARN, plus the two silent cases);
+    `tests/test_design_doc.py` (§8.2 names the override).
+
+- [ ] **X3.2. `--help` must not admit the argument shapes that are rejected**
+  Five invocations in one session were wrong for reasons the help text could have prevented, and
+  one silently adopted a run the operator did not mean:
+  1. `aidw exec --repo <dir> …` → rejected. `--repo` is a **global** option; no subcommand's
+     `--help` lists global options, so the only way to learn this is to fail.
+  2. `aidw implement 04 B B4.1` → `Got unexpected extra argument(s) (B B4.1)`. `implement` takes
+     the task **prompt path** while `prompt` and `run` take `{phase} {epic} {task}` — and
+     `implement` already derives phase/task from that filename internally, so the id form is
+     nearly free to accept.
+  3. `aidw prompt 04 B B4.1 --from-prompt docs/task-prompts/04-B4.1-prompt.md` (run from the base
+     branch) → `no such file`. The supplied path resolves against the **control root**, not the
+     worktree it is copied into, though the worktree is what the flag is for.
+  4. `aidw exec --dry-run` → `stage: update-architecture [succeeded]` for a stage that was never
+     run. Actively misleading in a flag whose job is to show what would happen.
+  5. `aidw runs resume` → adopts the **most recently created run for the branch**, including one a
+     solo `exec` created, so a nine-stage `implement` run was silently superseded by a one-stage
+     run and the original blocked run orphaned. Run ids are `<ts>-<label>-<workflow>`; nothing
+     says so.
+  - Deliverable: `aidw/cli.py` (or the per-command modules): a global-options footnote appended
+    to every subcommand's help, an unknown-option hint naming the global form (1), `implement`
+    accepting either a prompt path or `{phase} {epic} {task}` — or failing with the derived path
+    in the message (2), `_resolve_prompt_argument`-style worktree-first resolution for
+    `--from-prompt` (3), a `[planned]` status in `exec --dry-run` (4), and a `--resume` line
+    naming the run it adopted and the selection rule, plus the run-id grammar in `aidw runs --help`
+    (5); `design.md` (§13's `--from-prompt` contract, the CLI section that describes run ids and
+    resume selection).
+  - Done when: each of the five commands above either works or fails with a message that names the
+    correct form; every `aidw <cmd> --help` output contains a "Global options" block; `aidw exec
+    --dry-run` prints no `[succeeded]`; `uv run --frozen pytest`, `uv run aidw doctor` and
+    `uv run aidw prompts check` are green.
+  - Tests: `tests/test_cli.py` (the five reproucers as literal argv lists, asserting the hint text
+    rather than a bare exit code; `--repo` before and after the subcommand; the phase/epic/task
+    form of `implement`); `tests/test_stage_registry.py` or `tests/test_prompts.py` (the dry-run
+    status label); a `tests/test_runs.py` case asserting `--resume` reports its selection when two
+    runs exist for one branch and prefers the same workflow.
