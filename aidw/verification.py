@@ -40,6 +40,14 @@ cheaply, the identity is ``None``: nothing is cited and nothing is recorded, and
 simply runs, exactly as it did before this module existed. Reuse additionally requires the
 *same run*: an outcome from an earlier run is not evidence about this one, so it is never
 cited.
+
+**Path-scoped stages.** The same declared-prefix rule answers a workflow's
+``when=paths-changed`` question (S1.1/S1.2, 04-X3.1):
+:func:`withhold_paths_reason` is the pure decision over a change set, a declared path set
+and the operator's ``--from`` override, so the matcher lives here beside
+:func:`normalise_ignore`/:func:`_excluded` and the workflow only owns the I/O
+(``git.changed_paths`` plus untracked paths). It decides whether to *skip a stage*, never a
+gate verdict, and it has no filesystem access of its own.
 """
 
 from __future__ import annotations
@@ -190,6 +198,73 @@ def _relative_prefixes(repo_root: Path, exclude: Sequence[Path]) -> tuple[str, .
 
 def _excluded(path: str, prefixes: Sequence[str]) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
+
+
+# --------------------------------------------------------------------------- #
+# Path-scoped stage decisions (S1.1/S1.2, 04-X3.1 — decisions Z11/Z12/Z26)
+# --------------------------------------------------------------------------- #
+
+
+def declared_path_prefixes(declared: Sequence[str]) -> tuple[str, ...]:
+    """A stage's declared ``when_paths`` as canonical prefixes, or ``()`` when unusable.
+
+    :func:`normalise_ignore` is the one rule for "a repo-relative prefix", so the
+    ``paths-changed`` matcher reuses it rather than restating it (S1.1 req 7). The config
+    loader has already refused a bad entry (fail-closed, design §12.1); a hand-built
+    declaration can still carry one, and an unusable set fails closed the only way a
+    **cost-control** skip may — by running the stage. Pure: no I/O, no mutation.
+    """
+    values = [value for value in declared if isinstance(value, str) and value.strip()]
+    if not values:
+        return ()
+    try:
+        return normalise_ignore(values)
+    except ValueError:
+        return ()
+
+
+def withhold_paths_reason(
+    changed: Sequence[str] | None,
+    declared: Sequence[str],
+    *,
+    forced: bool = False,
+) -> str | None:
+    """**The rule**: withhold a ``WHEN_PATHS_CHANGED`` stage? (S1.1/S1.2/04-X3.1, Z26).
+
+    Returns the skip reason when the stage has nothing to do, and ``None`` when it runs.
+    It runs — never skips — in all four of these cases, each for its own reason:
+
+    * ``forced``: the operator named this stage with ``--from`` (04-X3.1, Z26). Naming a
+      stage is evidence the path heuristic cannot have — for ``I4`` the trigger's own
+      default sits inside the stage's write target, so a change set that needs the
+      documents regenerated never matches it. The check comes **first**, so a forced stage
+      never even looks at the change set (the caller passes none, saving the read).
+    * the declaration is empty (or unusable): an undeclared path set is the toolkit
+      default and means "unconditional", which is what a path-scoped stage did before the
+      token existed;
+    * ``changed is None``: the change set could not be computed (an unresolvable base), so
+      "cannot prove the stage is irrelevant" is never "skip" — the fail-closed direction is
+      running a stage that may be unnecessary, not dropping one that may be needed;
+    * some changed path **touches** a declared prefix: ``path == prefix or
+      path.startswith(prefix + "/")``, the rule :func:`_excluded` applies to a gate's
+      declared scope, so ``docs/x`` matches the file and everything under the directory but
+      never the sibling ``docs/xy``.
+
+    Pure: no I/O, no mutation of ``changed``/``declared``, and the reason is freshly built.
+    """
+    if forced:
+        return None
+    prefixes = declared_path_prefixes(declared)
+    if not prefixes:
+        return None
+    if changed is None:
+        return None
+    if any(_excluded(path, prefixes) for path in changed):
+        return None
+    return (
+        "no changed path matches the declared when_paths "
+        f"({', '.join(prefixes)}): the change set does not touch any of them"
+    )
 
 
 def _path_digest(path: Path) -> tuple[bytes, int]:

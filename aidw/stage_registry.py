@@ -670,6 +670,18 @@ _IMPLEMENT = WorkflowDefinition(
         # repo-declared ``when_paths`` **replaces** it (S1.2's confirmed replace semantics),
         # and an explicit ``[]`` is the one reachable empty set, which ``aidw doctor``
         # warns about because it makes the stage unconditional.
+        #
+        # What this trigger can and cannot fire on (04-X3.1, design §8.2, §17 Z26): the
+        # default is the stage's **own write target**, so it fires only once those
+        # documents and diagrams have *already* moved — a change set that needs them
+        # regenerated (a new route, table or module the documents do not mention yet)
+        # touches nothing under the prefix and would skip the one stage that owns them.
+        # The reachable path for that change set is the operator's explicit
+        # ``--from update-architecture``, which wins over this token, and ``aidw doctor``
+        # additionally WARNs when a repo declares a ``when_paths`` set whose every prefix
+        # lies inside the stage's own write target — the same self-defeating shape. The
+        # default is documented here and left in place rather than widened: a broader
+        # default would be a product literal (design §7.1).
         StageDefinition(
             "I4",
             "update-architecture",

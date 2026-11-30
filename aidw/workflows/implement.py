@@ -59,6 +59,16 @@ with the prefixes in its reason and no agent is invoked. An **undeclared/empty**
 unresolvable change set runs the stage rather than skipping it. The decision is
 `paths_changed_reason` (pure); the I/O is `change_set_paths`.
 
+Since 04-X3.1 (design §8.2, §17 Z26) an explicit `--from <stage>` **wins over that stage's
+own** `when=WHEN_PATHS_CHANGED`: `I4`'s registry default sits inside the directory the
+stage writes, so a change set that needs those documents regenerated can never match it,
+and the operator naming the stage is evidence the path heuristic cannot have. The override
+is scoped to this token alone — I7's `WHEN_EVIDENCE_GREEN` tick stays fail-closed — and only
+the named stage is forced: every other path-scoped stage still withholds per its own
+`when_paths`. Both dispatch paths identify the named stage through the re-derived plan
+index (`from_index`, E4.5b), and a forced stage short-circuits before the change set is
+computed, so it pays none of `change_set_paths`'s git spawns.
+
 X1.1 adds `I8` (design §8.2, §17 Z3): a read-only narration of what `I5` recorded. It runs
 no verification gate and re-runs no command — `I5` remains the single owner of the whole-repo
 gate, so a second run here would double the run's most expensive step for no new evidence —
@@ -451,56 +461,31 @@ def roadmap_tick_evidence(
 
 
 def _declared_prefixes(declared: Sequence[str]) -> tuple[str, ...]:
-    """A stage's declared ``when_paths`` as canonical prefixes, or ``()`` when unusable.
+    """The workflow's name for :func:`aidw.verification.declared_path_prefixes` (Z26).
 
-    :func:`aidw.verification.normalise_ignore` is the one rule for "a repo-relative
-    prefix", so the matcher reuses it rather than restating it (S1.1 req 7). The loader
-    has already refused a bad entry on the config path (req 3); a plain dict handed to
-    :func:`aidw.runner.plan_stages` directly can still carry one, and an unusable
-    declaration fails closed the only way a **cost-control** skip may: by running the
-    stage.
+    Relocated to ``aidw/verification.py`` when 04-X3.1 made the forced-vs-withhold
+    decision a pure, importable rule; this shim keeps the workflow's own call sites and
+    any direct caller of the old private name working unchanged.
     """
-    values = [value for value in declared if isinstance(value, str) and value.strip()]
-    if not values:
-        return ()
-    try:
-        return verification.normalise_ignore(values)
-    except ValueError:
-        return ()
+    return verification.declared_path_prefixes(declared)
 
 
 def paths_changed_reason(
-    changed: Sequence[str] | None, declared: Sequence[str]
+    changed: Sequence[str] | None,
+    declared: Sequence[str],
+    *,
+    forced: bool = False,
 ) -> str | None:
-    """**The rule**: withhold a ``WHEN_PATHS_CHANGED`` stage? (S1.1, design §8.2).
+    """**The rule**: withhold a ``WHEN_PATHS_CHANGED`` stage? (S1.1, design §8.2, Z26).
 
-    Returns the skip reason when the stage has nothing to do, and ``None`` when it runs.
-    It runs — never skips — in all three of these cases, each for its own reason:
-
-    * the declaration is empty (or unusable): an undeclared path set is the toolkit
-      default and means "unconditional", which is exactly what I3 did before this token;
-    * ``changed is None``: the change set could not be computed (an unresolvable base), so
-      "cannot prove the stage is irrelevant" is never "skip" — the fail-closed direction
-      is running a stage that may be unnecessary, not dropping one that may be needed;
-    * some changed path **touches** a declared prefix: ``path == prefix or
-      path.startswith(prefix + "/")``, the same rule ``verification._excluded`` applies
-      to a gate's declared scope, so ``docs/x`` matches the file and everything under the
-      directory but never the sibling ``docs/xy``.
-
-    Pure: no I/O, no mutation of ``changed``/``declared``, and the returned reason is a
-    freshly built string.
+    The decision itself lives in :func:`aidw.verification.withhold_paths_reason` so it is
+    importable and testable without a workflow (04-X3.1 req 4); this wrapper keeps the
+    workflow-side name the run path and its tests already use. ``forced`` is the
+    operator's ``--from`` override: it returns "run" before the change set is read, and it
+    is scoped to this token only — ``WHEN_EVIDENCE_GREEN`` is never operator-forcible.
+    Pure: no I/O, no mutation of either argument.
     """
-    prefixes = _declared_prefixes(declared)
-    if not prefixes:
-        return None
-    if changed is None:
-        return None
-    if any(verification._excluded(path, prefixes) for path in changed):
-        return None
-    return (
-        "no changed path matches the declared when_paths "
-        f"({', '.join(prefixes)}): the change set does not touch any of them"
-    )
+    return verification.withhold_paths_reason(changed, declared, forced=forced)
 
 
 def change_set_paths(
@@ -1346,7 +1331,21 @@ def run(
             print_stage(record, repo_root=target.root, prefix=entry.id)
             return True
 
-        def withhold_paths_stage(entry: StageSpec) -> bool:
+        def forced_by_from(entry: StageSpec, index: int) -> bool:
+            """Whether the operator's ``--from`` named *this* stage (04-X3.1, Z26).
+
+            The plan index is primary: ``from_index`` is re-derived from ``plan_names``
+            (E4.5b) because a repo-added stage declared before the named one shifts every
+            later position, so forcing by a registry-name index would force the wrong
+            stage. The registry name is the identity fallback for a caller whose index does
+            not come from that plan (a ``--parallel`` group member is looked up through
+            ``index_of``, which is the same plan). Both dispatch paths use this one helper.
+            """
+            if from_index is None:
+                return False
+            return index == from_index or entry.name == from_stage
+
+        def withhold_paths_stage(entry: StageSpec, *, forced: bool = False) -> bool:
             """S1.1: withhold a ``WHEN_PATHS_CHANGED`` stage the change set proves unused.
 
             The change set is computed here, at the stage's own position (after I1/I2 have
@@ -1361,25 +1360,37 @@ def run(
             computed. The toolkit default — no declared paths — is statically unconditional,
             so the three read-only ``git`` spawns :func:`change_set_paths` would perform are
             pure waste on the most common path (AGENTS.md: git spawns dominate runtime).
+
+            A stage named by ``--from`` is **forced** (04-X3.1, Z26): the operator asking
+            for it is evidence the path heuristic cannot have, so it runs even when the
+            change set matches no declared prefix. It passes no change set at all — the
+            pure rule returns "run" before looking at it — so a forced stage pays none of
+            those spawns either, and every *other* path-scoped stage still withholds.
             """
             if not _declared_prefixes(entry.when_paths):
                 return False
-            reason = paths_changed_reason(
-                change_set_paths(target.root, exclude=(workspace.state_root,)),
-                entry.when_paths,
-            )
+            changed: Sequence[str] | None = None
+            if not forced:
+                changed = change_set_paths(
+                    target.root, exclude=(workspace.state_root,)
+                )
+            reason = paths_changed_reason(changed, entry.when_paths, forced=forced)
             return False if reason is None else record_skip(entry, reason)
 
-        def withhold_stage(entry: StageSpec) -> bool:
+        def withhold_stage(entry: StageSpec, index: int) -> bool:
             """Evaluate a carried ``when=`` token before ``run_stage`` (S1.1 req 5).
 
-            Both carried tokens dispatch here — ``paths-changed`` (I3, S1.1) and
+            Both carried tokens dispatch here — ``paths-changed`` (I3/S1.1, I4/S1.2) and
             ``evidence-green`` (I7, H3.2) — and both dispatch paths call *this*, never one
             token's evaluator directly: the serial ``execute()`` and the ``--parallel``
-            member filter, which submits to the pool itself.
+            member filter, which submits to the pool itself. ``index`` is the stage's plan
+            position, so a ``--from``-named stage can be identified the same way on both
+            paths (``from_index``, E4.5b).
             """
             if entry.when == stage_registry.WHEN_PATHS_CHANGED:
-                return withhold_paths_stage(entry)
+                return withhold_paths_stage(
+                    entry, forced=forced_by_from(entry, index)
+                )
             return withhold_tick(entry)
 
         def withhold_tick(entry: StageSpec) -> bool:
@@ -1459,7 +1470,7 @@ def run(
             if not should_run(index, entry.name):
                 print(f"stage:  {entry.id} {entry.name} [skipped]")
                 return True
-            if withhold_stage(entry):
+            if withhold_stage(entry, index):
                 return True
             record = run_stage(
                 entry,
@@ -1539,7 +1550,9 @@ def run(
                 # the pool. A repo-declared group may legally name `update-traceability`
                 # (path-scoped, S1.1) as well as `update-roadmap`.
                 runnable = [
-                    member for member in active if not withhold_stage(member)
+                    member
+                    for member in active
+                    if not withhold_stage(member, index_of[member.name])
                 ]
                 if not runnable:
                     continue

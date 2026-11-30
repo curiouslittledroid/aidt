@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from aidw import __version__, inventory
+from aidw import __version__, inventory, stage_registry, verification
 from aidw.layout import LayoutError, check_layout
 from aidw.paths import (
     BareRepositoryError,
@@ -48,6 +48,8 @@ from aidw.prompts import (
 )
 from aidw.target_config import (
     ERROR,
+    TOOLKIT_DEFAULTS,
+    WRITE_TARGETS,
     TargetConfig,
     check_compatibility,
     format_issues,
@@ -533,6 +535,121 @@ def _check_architecture_trigger(root: Path) -> Check:
     )
 
 
+def _path_scoped_write_target(
+    definition: stage_registry.StageDefinition, resolved
+) -> str | None:
+    """The repo-relative directory a path-scoped stage writes, or ``None`` (04-X3.1).
+
+    ``WRITE_TARGETS`` maps a ``paths.*`` field to a short target id (``architecture_dir``
+    → ``architecture``), and that id is deliberately **not** a stage id — ``I4`` is the
+    stage, ``architecture`` is the directory. The association is therefore made through the
+    registry: a write target belongs to the path-scoped stage whose registry-default
+    ``when_paths`` names that field's toolkit default. That identity is not a guess —
+    S1.2/Z12 pins ``I4``'s default to D17's literal ``architecture_dir`` default precisely
+    because the trigger is the stage's own output directory — and it needs no new registry
+    field, config key or ``when_paths`` widening (04-X3.1 req 9).
+
+    The returned value is the **resolved** ``paths.<field>`` (a repo's custom
+    ``architecture_dir`` writes elsewhere, so the literal default is not "inside its write
+    target" — Z12's literal-default vs resolved-path split), canonicalised by
+    :func:`aidw.verification.normalise_ignore` so ``./docs/x/`` and ``docs/x`` compare
+    equally. ``None`` when the field has no toolkit default (the stage has no write target
+    the toolkit can prove — ``I3`` today), when the stage carries no registry default, when
+    the resolved leaf is unset, or when the resolved value is not a repo-relative path
+    (an absolute write target is outside what this advisory check can compare).
+    """
+    defaults = verification.declared_path_prefixes(definition.when_paths)
+    if not defaults:
+        return None
+    for field, _target_id in WRITE_TARGETS.items():
+        toolkit_default = getattr(TOOLKIT_DEFAULTS.paths, field, None)
+        if not toolkit_default:
+            continue
+        try:
+            default_prefixes = verification.normalise_ignore([toolkit_default])
+        except ValueError:
+            continue
+        if default_prefixes[0] not in defaults:
+            continue
+        entry = resolved.get(f"paths.{field}")
+        if entry is None or not getattr(entry, "is_set", False):
+            return None
+        value = getattr(entry, "value", None)
+        if not value:
+            return None
+        try:
+            return verification.normalise_ignore([str(value)])[0]
+        except ValueError:
+            return None
+    return None
+
+
+def _check_path_scope_write_target(root: Path) -> Check:
+    """Warn when a declared ``when_paths`` set sits inside its own write target (04-X3.1).
+
+    A ``when=paths-changed`` stage whose every declared prefix lies inside the directory it
+    writes is **self-defeating**: the trigger can only fire after the stage has already
+    written there, so the change set that needs the stage skips it. That is exactly
+    ``I4``'s registry-default shape (design §8.2, §17 Z12/Z26) — documented in
+    ``aidw/stage_registry.py`` and made reachable by ``--from update-architecture`` — but a
+    repo that *declares* the same set has said something it cannot mean, so it is worth an
+    advisory WARN.
+
+    **The declared set only.** For an absent key the default names the same prefix the
+    toolkit ships, and the Done-when requires the toolkit default to stay silent, so the
+    check reads ``entry.when_paths``: ``None`` (absent) and ``[]`` (already WARNed by
+    :func:`_check_architecture_trigger`) are both silent here — never a double warning.
+    Silent too for a disabled stage (no write target to justify it), for a stage with no
+    write target the toolkit can prove (``I3``), for a set with any prefix *outside* the
+    write target (``["docs/diagrams"]`` covers real inputs), and for a repo whose stages
+    are not a declared list at all (the registry expansion keeps the default).
+
+    Read-only: one config load plus the resolved values, nothing written (§3.1). Advisory:
+    a WARN never changes the exit code, and this shape still runs — it just runs the wrong
+    way. The write target is the **resolved** ``paths.architecture_dir``
+    (:func:`_path_scoped_write_target`), never the literal default.
+    """
+    declared = load_target_config(root / "aidw" / "config.yaml")
+    resolved = resolve_config(declared)
+    warnings: list[str] = []
+    for workflow_name in sorted(stage_registry.DEFAULTS):
+        workflow = declared.workflows.get(workflow_name)
+        if workflow is None or "stages" not in workflow._declared:
+            continue
+        entries = {entry.id: entry for entry in workflow.stages}
+        definitions = stage_registry.stages_by_id(workflow_name)
+        for stage_definition in definitions.values():
+            if stage_definition.when != stage_registry.WHEN_PATHS_CHANGED:
+                continue
+            entry = entries.get(stage_definition.id)
+            if entry is None or not entry.enabled:
+                continue
+            if not entry.when_paths:
+                continue
+            write_target = _path_scoped_write_target(stage_definition, resolved)
+            if write_target is None:
+                continue
+            if all(
+                verification._excluded(prefix, (write_target,))
+                for prefix in entry.when_paths
+            ):
+                warnings.append(
+                    f"`{stage_definition.id} {stage_definition.name}` declares "
+                    f"when_paths ({', '.join(entry.when_paths)}) wholly inside its own "
+                    f"write target ({write_target}), so the trigger can only fire after the "
+                    f"stage has written there; add the input paths that should regenerate "
+                    f"it, or run the stage explicitly with "
+                    f"`--from {stage_definition.name}`."
+                )
+    if warnings:
+        return Check("path-scoped trigger", WARN, " ".join(warnings))
+    return Check(
+        "path-scoped trigger",
+        OK,
+        "no declared when_paths set lies wholly inside its stage's write target",
+    )
+
+
 def _check_gates_heading(root: Path) -> Check:
     """Warn when a conventions source publishes a gates-like heading nothing recognises.
 
@@ -831,6 +948,9 @@ def collect_checks(explicit: Path | None = None) -> list[Check]:
     checks.append(_check_target_config(target.root))
     checks.append(_check_compat(target.root))
     checks.append(_check_architecture_trigger(target.root))
+    # 04-X3.1: advisory only — a self-defeating declaration still runs, just wrongly, so
+    # the diagnosis is a WARN and never moves the exit code.
+    checks.append(_check_path_scope_write_target(target.root))
     # C1.2: advisory only — the bundle degrades, so an unrecognised heading is a WARN.
     checks.append(_check_gates_heading(target.root))
     # G1.3: advisory only — `paths.specs_dir` is optional, so a miss is a WARN, never a FAIL.
