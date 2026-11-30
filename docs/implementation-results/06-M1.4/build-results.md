@@ -3,7 +3,7 @@
 **Branch:** `06-M1.4`
 **Date:** 2026-11-30
 **Spec:** design.md §8 (workflow specifications and the exit-code contract), design.md §12.1 (the resolved target config), design.md §17 Z23(b) (the authorising decision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #191 — https://github.com/curiouslittledroid/aidt/pull/191
 
 ## Summary
 
