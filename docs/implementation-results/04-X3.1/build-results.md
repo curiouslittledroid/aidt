@@ -3,7 +3,7 @@
 **Branch:** `04-X3.1`
 **Date:** 2026-11-30
 **Spec:** `design.md` §8.2 (`aidw implement` — `I3`/`I4`'s `when=WHEN_PATHS_CHANGED` paragraphs), §17 (rows **Z11**/**Z12** and the new row **Z26**), §12.2 (declared-ness and resolved `paths.*` values); roadmap `docs/tasks/04 - Enhancements.md` entry X3.1
-**Pull request:** not yet opened — the `/pr` stage records it here once the PR exists
+**Pull request:** [#186](https://github.com/curiouslittledroid/aidt/pull/186)
 
 ## Summary
 
