@@ -65,7 +65,7 @@ uv run aidw prompts check
   - Tests: the full suite — this task is itself test-only, so the whole `pytest` run is the acceptance check.
   - Notes: Suggested grouping: (a) run identity / worktree / branch derivation; (b) preflight (base branch, origin fetch, incomplete prerequisites, spec gaps, path resolution, blocked report); (c) prompt and context rendering (author, reviewer, fixer, gate block, conventions injection); (d) evidence bundle and fix-stage snapshots; (e) the review/fix revision loop (verdicts, delta briefs, terminal review). Pure mechanical relocation — do not "fix" or reword any test while moving it, or the behaviour-preservation argument for M1.4–M1.9 is lost. Do this before M1.4 so the later production tasks extend organised files.
 
-- [ ] **M1.3. Split `tests/test_implement_workflow.py` and `tests/test_fix_workflow.py` by area** (Design 15)
+- [x] **M1.3. Split `tests/test_implement_workflow.py` and `tests/test_fix_workflow.py` by area** (Design 15)
   - Done when: `tests/test_implement_workflow.py` (4,204 lines) and `tests/test_fix_workflow.py` (2,987 lines) are each split by the areas named in Notes, with no test body changed (relocation and import/conftest adjustments only); `pytest --collect-only -q` collects the same total number of tests before and after and the full suite is green; no fixture is duplicated; and the five gates above are green.
   - Deliverable: the new `tests/test_implement_*` and `tests/test_fix_*` modules, `tests/conftest.py` (if shared fixtures are hoisted), and removal of the two monolithic files.
   - Tests: the full suite — test-only task, so the whole `pytest` run is the acceptance check.
