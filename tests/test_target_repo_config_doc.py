@@ -54,6 +54,7 @@ import pytest
 
 from aidw.config import ERROR
 from aidw.paths import TargetRepo, toolkit_root
+from aidw.stage_registry import DEFAULTS, UnknownWorkflowError, get_workflow
 from aidw.target_config import (
     DEFAULT_MAX_REVISIONS,
     GITHUB_KEYS,
@@ -490,6 +491,62 @@ def test_documented_defaults_are_the_toolkit_defaults():
         assert rows[key][1] == expected, (
             f"{key}: doc says default {rows[key][1]!r}, code resolves {expected!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# 07-C1.1: the withdrawn `workflows:` promise
+# ---------------------------------------------------------------------------
+
+
+def test_the_workflows_row_withdraws_the_repo_added_workflow_promise() -> None:
+    """07-C1.1: the doc no longer promises that `workflows:` lets a repo add a workflow.
+
+    The loader's open map accepts *any* name, but nothing runs a name with no workflow entry
+    point — the five workflows are code — so the honest answer is a `script` step of a chain
+    (design §8.6, `docs/chain-contract.md`). The row's type and default cells stay the
+    loader's; only the promise and the fix change.
+    """
+    doc = _doc()
+    rows = _inventory_rows()
+
+    # The withdrawn promise, in the doc and therefore in the row.
+    assert "add its own workflow" not in doc
+    assert "add its own workflow" not in " ".join(rows["workflows"])
+    # The cells the loader resolves are unchanged.
+    assert rows["workflows"][0] == "mapping, open"
+    assert rows["workflows"][1] == EXPECTED_DEFAULTS["workflows"] == "unset"
+    # The replacement names the step type that is the real escape hatch, and the contract.
+    assert "`script` step" in rows["workflows"][2]
+    assert "docs/chain-contract.md" in rows["workflows"][2]
+
+
+def test_a_repo_declared_workflow_name_has_no_entry_point(tmp_path: Path) -> None:
+    """07-C1.1: the withdrawal is honest — an unknown `workflows:` name loads, and runs nothing.
+
+    This is why "add its own workflow" was never true: the open map accepts the key, so the
+    loader issues no error, and there is no entry point for the name, so nothing can run it.
+    A repo that needs new behaviour declares a `script` step instead.
+    """
+    path = tmp_path / "aidw" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "schema_version: 1\n"
+        "workflows:\n"
+        "  my-own-workflow:\n"
+        "    stages:\n"
+        "      - id: implement\n",
+        encoding="utf-8",
+    )
+
+    declared = load_target_config(path)
+
+    # The open map accepts it: no ERROR, and it is declared.
+    assert [issue for issue in declared.issues if issue.level == ERROR] == []
+    assert "my-own-workflow" in declared.workflows
+    # Nothing can run it: the registry's workflow set is the five, and only the five.
+    assert set(DEFAULTS) == {"prompt", "implement", "review", "fix", "approve"}
+    with pytest.raises(UnknownWorkflowError):
+        get_workflow("my-own-workflow")
 
 
 def test_stage_metadata_fields_are_documented_as_configurable():
