@@ -77,7 +77,7 @@ uv run aidw prompts check
   - Tests: `tests/test_prompt_workflow.py` (preflight cases), `tests/test_implement_workflow.py`, `tests/test_review_workflow.py`, `tests/test_fix_workflow.py`, `tests/test_approve_workflow.py`, `tests/test_config.py`, `tests/test_stage_registry.py`.
   - Notes: The ladder is near-identical across the five: `resolve_workflow_config` → `config_issues` early return → `validate_stage_list`/`format_issues` (config-source stages only) → `declared_stage_issues`/`format_issues` → `errors or (strict and warnings)` early return. Own only that ladder here; leave the workflow-specific checks (path validation, base branch, worktree, resume) in place for now — they differ per workflow and are the decomposition tasks' job. Behaviour-preserving: a target repo's refusal for a bad config must be byte-identical. Prerequisite for M1.5–M1.9, which call the helper instead of inlining the ladder.
 
-- [ ] **M1.5. Decompose `approve.run` into named phases (pilot)** (Design 8.5, Design 4)
+- [x] **M1.5. Decompose `approve.run` into named phases (pilot)** (Design 8.5, Design 4)
   - Done when: `aidw/workflows/approve.py`'s `run` (today 249 lines, complexity 48) is reduced to a short driver that sequences named module-level phase functions — preflight, lock, plan, execute, record/report — each phase carrying its own docstring and staying within ~60 lines; the module-level `run` signature and the observable behaviour (dry-run plan, exit codes, recorded gate and stage outcomes) are unchanged, proven by the existing tests passing without re-baselining; and the five gates above are green.
   - Deliverable: `aidw/workflows/approve.py`.
   - Tests: `tests/test_approve_workflow.py`, `tests/test_stage_registry.py`, `tests/test_plan_stages.py`.

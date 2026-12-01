@@ -12,7 +12,7 @@ import pytest
 from aidw import git, github, lock
 from aidw.gates import GateOutcome
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.state import SUCCEEDED, StageRecord, run_dir
+from aidw.state import BLOCKED, FAILED, SUCCEEDED, StageRecord, load, run_dir
 from aidw.workflows import approve as approve_workflow
 from aidw.workflows import preflight as preflight_workflow
 
@@ -221,6 +221,92 @@ def test_missing_pr_is_usage_error(tmp_path: Path, monkeypatch) -> None:
     code = approve_workflow.run(pr=7, **_roots(tmp_path))
 
     assert code == 2
+
+
+def test_missing_gh_is_refused_before_lock_and_run_state(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _init_repo(tmp_path)
+    _patch(monkeypatch)
+    monkeypatch.setattr(github, "gh_available", lambda: False)
+
+    code = approve_workflow.run(pr=7, **_roots(tmp_path))
+
+    assert code == 4
+    assert "`gh` was not found on PATH." in capsys.readouterr().err
+    roots = _roots(tmp_path)
+    runs_root = roots["workspace"].state_root / "runs"
+    assert not runs_root.exists() or list(runs_root.iterdir()) == []
+    with lock.acquire(roots["workspace"].state_root, tmp_path):
+        pass
+
+
+def test_dry_run_without_gh_still_plans_and_warns_only_on_selection(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _init_repo(tmp_path)
+    _patch(monkeypatch)
+    monkeypatch.setattr(github, "gh_available", lambda: False)
+    stages = _FakeStages()
+    monkeypatch.setattr(approve_workflow, "run_stage", stages)
+
+    code = approve_workflow.run(pr=7, **_roots(tmp_path), dry_run=True)
+
+    assert code == 0
+    assert stages.names == ["approve-review-followups"]
+    assert "child:  unknown (`gh` not found)" in capsys.readouterr().out
+    runs_root = _runs_root(tmp_path)
+    assert not runs_root.exists() or list(runs_root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_code", "expected_status"),
+    [("success", 0, SUCCEEDED), ("stage-failure", 1, FAILED), ("gate-denied", 3, BLOCKED)],
+)
+def test_terminal_status_and_gate_are_saved_before_return(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    scenario: str,
+    expected_code: int,
+    expected_status: str,
+) -> None:
+    _init_repo(tmp_path)
+    _patch(monkeypatch)
+    stages = _FakeStages(status="failed" if scenario == "stage-failure" else SUCCEEDED)
+    monkeypatch.setattr(approve_workflow, "run_stage", stages)
+    if scenario == "gate-denied":
+        monkeypatch.setattr(
+            approve_workflow,
+            "decide",
+            lambda *args, **kwargs: GateOutcome(approve_workflow.GATE, False, "human-denied"),
+        )
+    else:
+        _approved(monkeypatch)
+
+    roots = _roots(tmp_path)
+    code = approve_workflow.run(pr=7, **roots, approve_all=True)
+
+    assert code == expected_code
+    captured = capsys.readouterr()
+    if scenario == "success":
+        assert "run:    " in captured.out
+        assert "pr:     #7" in captured.out
+        assert "gate:   approve-followups [--yes]" in captured.out
+        assert "approve-review-followups [succeeded]" in captured.out
+        assert "approve-followups complete" in captured.out
+    elif scenario == "stage-failure":
+        assert "stage approve-review-followups failed:" in captured.err
+    else:
+        assert "gate approve-followups denied (human-denied); stopping." in captured.err
+
+    run_dirs = list((roots["workspace"].state_root / "runs").iterdir())
+    assert len(run_dirs) == 1
+    state = load(run_dir(roots["workspace"].state_root / "runs", run_dirs[0].name))
+    assert state.status == expected_status
+    assert [gate.name for gate in state.gates] == [approve_workflow.GATE]
+    if scenario == "gate-denied":
+        assert stages.names == []
 
 # --------------------------------------------------------------------------- #
 # One run per worktree (E2.7, EXTRACTION.md §3.2/§3.10)
