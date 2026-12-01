@@ -128,6 +128,15 @@ every exit path. A resume reuses the failed run's worktree, so its lock key is t
 the failed invocation held. It is therefore the same key a concurrent
 ``implement``/``fix``/``review``/``approve`` started in that worktree takes. A dry run
 locates and creates no worktree, so it locks the control worktree it plans against.
+
+The body is a phase pipeline (06-M1.9, design §17 Z23(a)): :func:`run` is a short driver
+that sequences named module-level ``_phase_*`` functions, each with its own docstring and
+line budget, and the revision loop's body lives in :func:`_revise_once` — a
+``Continue|Stop`` mini-driver over named round phases. The hoisted helpers the pipeline
+calls (``note_from``, ``should_run``, ``execute_fix``) take the run's state as explicit
+arguments instead of closing over it, so a phase cannot read a stale value from an
+enclosing scope. Only the code's home changed: every refusal, exit code, printed line,
+plan and recorded field is the same as before.
 """
 
 from __future__ import annotations
@@ -137,13 +146,14 @@ import os
 import re
 import shutil
 import sys
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import mkdtemp
 
 from aidw import __version__, git, lock
 from aidw import stage_registry
-from aidw.config import format_issues, load_all
+from aidw.config import AgentConfig, format_issues, load_all
 from aidw.findings import (
     ParsedFinding,
     # G1.1: the classification stop surfaces the offending finding(s) in the reviewer's own
@@ -198,6 +208,7 @@ from aidw.state import (
     SUCCEEDED,
     GateRecord,
     RunState,
+    StageRecord,
     PLANNED_RUN_DIR_TEXT,
     create_run,
     list_runs,
@@ -213,7 +224,11 @@ from aidw.verdict import APPROVE, BLOCKED as VERDICT_BLOCKED, parse_verdict
 # derive, and the one worktree-first path rule ``--from-prompt`` applies to the file an
 # operator supplies (X3.2 req 3).
 from aidw.workflows.implement import derive_branch_name, resolve_prompt_argument
-from aidw.workflows.preflight import RUNG_STAGE_LIST, run_preflight
+from aidw.workflows.preflight import (
+    RUNG_STAGE_LIST,
+    PreflightResult,
+    run_preflight,
+)
 
 GATE = "approve-task-prompt"
 
@@ -2365,6 +2380,289 @@ def _mark_blocked(state: RunState, directory: Path) -> None:
     save(directory, state)
 
 
+# --------------------------------------------------------------------------- #
+# The phase pipeline (06-M1.9, design §17 Z23(a))
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _Request:
+    """The CLI invocation this run answers, threaded to every driver phase (06-M1.9).
+
+    One frozen record instead of twenty-one driver parameters, so a phase reads the flags
+    it needs from here and cannot capture a stale value from an enclosing scope — the
+    closure-capture trap this decomposition had to avoid. ``from_prompt`` is the operator's
+    *argument*; :class:`_Continuation` carries the path it resolves to.
+    """
+
+    phase: str
+    epic: str
+    task: str
+    repo: TargetRepo
+    aidt: ToolkitPaths
+    workspace: WorkspacePaths
+    label: str | None
+    approve_all: bool
+    skip_gates: frozenset[str]
+    deny_gates: frozenset[str]
+    gate_default: str | None
+    require_approval: bool
+    strict: bool
+    dry_run: bool
+    no_fetch: bool
+    allow_incomplete_prereqs: bool
+    max_revisions: int | None
+    resume: bool
+    from_stage: str | None
+    from_prompt: Path | None
+    stream: bool
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """A **driver** phase stopped the run, so the driver returns ``code`` (06-M1.9).
+
+    The idiom every decomposed workflow shares (06-M1.5/M1.7, Z23(a)): the phase decides
+    *why* it stopped and performs the writes that exit owns (``_mark_failed``/
+    ``_mark_blocked``, the ``save``); the driver only decides to return. ``code`` is the
+    design §8.1/§14 exit code. It is deliberately distinct from the revision loop's
+    :class:`Stop` — a round phase's marker is translated at :func:`_revise_once`'s return
+    edge.
+    """
+
+    code: int
+
+
+@dataclass(frozen=True)
+class Continue:
+    """The revision loop goes round again (06-M1.9 req 3, Z23(a)).
+
+    ``converged`` marks the loop's **successful** end: the round's review returned
+    ``Approve``, so the driver runs the post-loop half and returns 0. It is a flag on
+    ``Continue`` rather than a third variant because Z23 fixes the return type as the
+    two-variant ``Continue|Stop``. Representing the converged round as a :class:`Stop`
+    would route a successful approval through the stopped path — ``_mark_blocked`` and
+    exit 3 where the design says commit and 0.
+    """
+
+    converged: bool = False
+
+
+@dataclass(frozen=True)
+class Stop:
+    """The revision loop stops and the driver returns ``code`` (06-M1.9 req 3, Z23(a)).
+
+    ``code`` is the exit code the round phase already decided and recorded — its status,
+    its ``_mark_blocked``/``_mark_failed`` and its review-outcome record all happened before
+    this marker was built. It is the loop-level counterpart of :class:`_Stop`, which the
+    round phases themselves return.
+    """
+
+    code: int
+
+
+@dataclass(frozen=True)
+class _Preflight:
+    """What the config ladder and the roadmap resolution settled before any run exists.
+
+    ``resolved_config``/``max_revisions`` come from the shared ladder (06-M1.4, Z23(b))
+    plus the §3.4 path check; ``entries``/``entry``/``branch_name`` from the roadmap;
+    ``incomplete`` (L1.2) and ``spec_gaps`` (G1.2) are computed once here, beside each
+    other and before the ``dry_run`` split, so the dry-run note and the real-run refusal
+    cannot disagree.
+    """
+
+    ladder: PreflightResult
+    resolved_config: ResolvedConfig
+    max_revisions: int
+    runs_root: Path
+    roadmap_dir: str
+    specs_dir: str | None
+    entries: list[RoadmapTask]
+    entry: RoadmapTask
+    branch_name: str
+    incomplete: list[RoadmapTask]
+    spec_gaps: list[str]
+
+
+@dataclass(frozen=True)
+class _Continuation:
+    """The run this invocation continues or replaces, and the budget its loop runs under.
+
+    ``takeover`` is what the rest of the run means by "this invocation resumes" (H1.2
+    req 1/6); ``block_continuation`` is true only for a *blocked* run's forward path; a
+    ``fix_cycle`` is that path without ``--from-prompt``, which runs one round past the
+    recorded reviews (H1.3 req 2, L4.1) under ``loop_max_revisions``.
+    """
+
+    existing: RunState | None
+    takeover: bool
+    block_continuation: bool
+    fix_cycle: bool
+    loop_max_revisions: int
+    #: The ``--from-prompt`` argument, resolved worktree-first by this phase (X3.2 req 3).
+    from_prompt: Path | None
+
+
+@dataclass(frozen=True)
+class _Base:
+    """The ladder's remainder — the loaded agents and the canonical prompt path (§3.2/E4.6)."""
+
+    agents: Mapping[str, AgentConfig]
+    default_rel: str
+
+
+@dataclass(frozen=True)
+class _Located:
+    """The task worktree, with the target and agents re-resolved against it (§3.2, E2.4).
+
+    A dry run never creates one: ``target`` stays the control root and the plan prints the
+    ``worktree add`` it would have run (W1.2).
+    """
+
+    target: TargetRepo
+    agents: Mapping[str, AgentConfig]
+
+
+@dataclass(frozen=True)
+class _Locked:
+    """The held run lock — released by ``run``'s ``finally`` on every exit path (§3.2)."""
+
+    run_lock: lock.RunLock
+
+
+@dataclass
+class _Selection:
+    """The two *forcing* stage positions, mutated as the run encounters stages (H1.2 req 4/5).
+
+    ``resume_position`` is where the failed run stopped (``state.resume.next_stage``) and
+    ``forced_position`` is ``--from``'s explicit override, applied on *encounter* rather
+    than from an up-front name list. Both used to be ``nonlocal`` closures over ``run``'s
+    locals; they live on this one mutable record instead so :func:`note_from` and
+    :func:`should_run` can be module-level and thread the state explicitly.
+    """
+
+    resume_position: tuple[int, int, int] | None = None
+    forced_position: tuple[int, int, int] | None = None
+
+
+@dataclass(frozen=True)
+class _Opened:
+    """The run record plus every value the post-lock phases read (06-M1.9 req 4).
+
+    The resolved chain (``request`` → ``preflight`` → ``continuation`` → ``base`` →
+    ``located``) is referenced rather than copied, so a phase reads one resolution and
+    cannot drift from it; ``state``/``directory``/``logger`` are the run's own record and
+    ``selection`` is the mutable ``--from``/resume position the author and every later stage
+    consult.
+    """
+
+    request: _Request
+    preflight: _Preflight
+    continuation: _Continuation
+    base: _Base
+    located: _Located
+    state: RunState
+    directory: Path
+    logger: RunLogger | NullLogger
+    selection: _Selection
+
+
+@dataclass(frozen=True)
+class _Authored:
+    """The opened run plus the author round's plan, record and reuse decision.
+
+    ``dry_specs`` is the registry's ``rounds=()`` expansion (the author plus
+    ``task-review-1``), which the dry-run terminal prints as its plan; ``reuse_author`` is
+    false whenever the author actually ran — including under ``--dry-run`` — so the
+    conciseness budget is measured exactly once, on the author's own output (L5.3).
+    """
+
+    opened: _Opened
+    author: str
+    dry_specs: Mapping[str, StageSpec]
+    rec1: StageRecord
+    reuse_author: bool
+
+
+@dataclass(frozen=True)
+class _Prompted:
+    """The authored run plus the verified prompt the loop reviews and the commit owns."""
+
+    authored: _Authored
+    prompt_path: Path
+    rel: str
+
+    @property
+    def opened(self) -> _Opened:
+        """The run the prompt belongs to — the one record every later phase threads."""
+        return self.authored.opened
+
+
+@dataclass
+class _Loop:
+    """The revision loop's position, threaded explicitly through every round phase (§8.1).
+
+    ``review_index``, ``revisions``, ``rounds``, ``fix_batches``, ``baseline_prompt``,
+    ``previous_review_text``, ``verdict`` and ``review_text`` are mutated across iterations
+    and read afterwards — ``_record_review_outcome`` needs ``revisions``/``rounds``, the
+    terminal-review rule needs ``revisions >= loop_max_revisions - 1`` with the *effective*
+    budget, and the post-loop summary needs ``verdict`` — so they live on one mutable record
+    every round phase receives (06-M1.9 req 4), never in a closure and never in
+    ``_revise_once``'s return value, whose two-variant ``Continue|Stop`` protocol Z23 fixes.
+    Losing one breaks the recorded per-round summary or the terminal-review rule.
+    """
+
+    review_index: int = 0
+    revisions: int = 0
+    rounds: list[ReviewRound] = field(default_factory=list)
+    fix_batches: list[stage_registry.FixBatch] = field(default_factory=list)
+    baseline_prompt: str | None = None
+    previous_review_text: str | None = None
+    verdict: str | None = None
+    review_text: str = ""
+
+
+@dataclass(frozen=True)
+class _Reviewed:
+    """One round's review: its verdict, parsed findings and whether it ran here (L2.3/L4.2).
+
+    ``review_ran`` is false for a round the run already recorded (a resume re-reads it),
+    and ``replay_only`` is a *fix-cycle* continuation's recorded round, whose verdict was
+    already decided by the blocked run (H1.3 req 2/3). Both are carried so the round phases
+    can order their refusals without re-deriving them.
+    """
+
+    name: str
+    verdict: str | None
+    findings: list[ParsedFinding]
+    problems: list[str]
+    findings_count: int
+    blocking: list[ParsedFinding]
+    could_fix: list[ParsedFinding]
+    review_ran: bool
+    replay_only: bool
+
+
+@dataclass(frozen=True)
+class _Converged:
+    """This round's plain ``Approve``: the loop's successful end, never a stop (L4.2)."""
+
+
+@dataclass(frozen=True)
+class _Fix:
+    """The round's fix and reconcile stages, expanded from the appended batch (E4.3, L3.4)."""
+
+    fix_specs: tuple[StageSpec, ...]
+    reconcile_spec: StageSpec
+    fix_stage_count: int
+    briefs: Mapping[str, str]
+    unparseable: bool
+    problems: list[str]
+    blocking: list[ParsedFinding]
+    could_fix: list[ParsedFinding]
+
+
 def run(
     *,
     phase: str,
@@ -2389,73 +2687,101 @@ def run(
     from_prompt: Path | None = None,
     stream: bool = False,
 ) -> int:
-    skip = set(skip_gates or [])
-    deny = set(deny_gates or [])
-    # Resolution precedence (design §12, H8): CLI `--max-revisions` > target config
-    # `<target>/aidw/config.yaml:max_revisions` > `DEFAULT_MAX_REVISIONS`, implemented in
-    # exactly one place — `resolve_config`. A malformed config must never hide behind the
-    # default, so its ERROR issues refuse here (exit 2, the same code and stderr contract
-    # as the `load_all` refusal below) before any run record, branch or worktree exists and
-    # regardless of `--dry-run`. The loader emits only ERROR issues today, so there is no
-    # WARNING path to gate behind `--strict`.
-    # Version/compatibility refusal (E3.3, D10, EXTRACTION.md §3.11) at the *same* site and
-    # with the same contract: stderr + exit 2 (a usage/config error, design §14), before
-    # `load_tasks`/`derive_branch_name`, any run record, branch or worktree, and regardless
-    # of `--dry-run`. `EXIT_REFUSED` (4) stays reserved for git/worktree/layout refusals,
-    # so both config refusals share one exit code. The toolkit version is this package's
-    # (`aidw.__version__`); the import direction stays one-way (`target_config` never
-    # imports a workflow module). Both refusals — and only these two — live in
-    # :func:`aidw.target_config.resolve_workflow_config`, whose shared preflight ladder
-    # (06-M1.4, Z23(b)) this call runs together with E4.5a's declared stage-list rung.
-    # `--max-revisions` reaches the resolution through `ConfigOverrides` (design §12/H8),
-    # so a uniform helper call without this override would silently drop the CLI flag.
+    """Author and review a task prompt — the §8.1 phase pipeline, sequenced.
+
+    The driver owns two things only: sequencing the phases and acting on an early-exit
+    marker (design §17 Z23(a), 06-M1.9). Every refusal's text and code, the dry-run plan,
+    the revision loop, the post-loop gate and commit and all recorded state live in the
+    phase that owns them. The ``finally`` around the post-lock phases is the driver's own:
+    a ``_Stop`` from any of them must still release the worktree lock (E2.7,
+    EXTRACTION.md §3.2/§3.10).
+    """
+    request = _Request(
+        phase=phase, epic=epic, task=task, repo=repo, aidt=aidt, workspace=workspace,
+        label=label, approve_all=approve_all, skip_gates=frozenset(skip_gates or ()),
+        deny_gates=frozenset(deny_gates or ()), gate_default=gate_default,
+        require_approval=require_approval, strict=strict, dry_run=dry_run,
+        no_fetch=no_fetch, allow_incomplete_prereqs=allow_incomplete_prereqs,
+        max_revisions=max_revisions, resume=resume, from_stage=from_stage,
+        from_prompt=from_prompt, stream=stream,
+    )
+    preflight = _phase_preflight(request)
+    if isinstance(preflight, _Stop):
+        return preflight.code
+    continuation = _phase_continuation(request, preflight)
+    if isinstance(continuation, _Stop):
+        return continuation.code
+    guarded = _phase_base(request, preflight, continuation)
+    if isinstance(guarded, _Stop):
+        return guarded.code
+    base = _phase_confirm(request, preflight, continuation)
+    if isinstance(base, _Stop):
+        return base.code
+    located = _phase_worktree(request, preflight, continuation, base)
+    if isinstance(located, _Stop):
+        return located.code
+    locked = _phase_lock(request, located)
+    if isinstance(locked, _Stop):
+        return locked.code
+    try:
+        opened = _phase_open(request, preflight, continuation, base, located)
+        if isinstance(opened, _Stop):
+            return opened.code
+        authored = _phase_author(opened)
+        if isinstance(authored, _Stop):
+            return authored.code
+        if request.dry_run:
+            return _phase_dry_run(authored)
+        prompted = _phase_prompt(authored)
+        if isinstance(prompted, _Stop):
+            return prompted.code
+        loop = _Loop()
+        revised = _phase_revise(prompted, loop)
+        if isinstance(revised, _Stop):
+            return revised.code
+        return _phase_post_loop(prompted, loop)
+    finally:
+        locked.run_lock.release()
+
+
+def _phase_preflight(request: _Request) -> _Preflight | _Stop:
+    """Run the shared config ladder, the read-path check and the roadmap resolution.
+
+    Everything here refuses **before** any run record, branch or worktree, and regardless of
+    ``--dry-run``: config ERRORs and ``check_compatibility`` (E3.2/E3.3, D10) and the
+    declared stage list at ``RUNG_STAGE_LIST`` (E4.5a) come from the one shared ladder
+    (06-M1.4, Z23(b)); a named-but-missing ``paths:`` read-path is exit 2 (E3.7,
+    EXTRACTION.md §3.4); a roadmap task that does not exist and a malformed
+    ``repo.branch_pattern`` are usage errors (exit 2, design §14, §3.4); an entry citing a
+    missing/unlocatable/empty spec section is a human-fixable defect (exit 3, G1.2).
+    """
     # The ladder stops after the stage-list rung: `validate_paths`, the predecessor /
-    # spec-gap / fetch block below and — crucially — the stale-base refusal must keep
-    # firing *before* `load_all`, so a stale base leaves no run directory (exit 4 before
-    # any bad-agent-config exit 2). The remainder resumes after that block.
-    preflight = run_preflight(
+    # spec-gap / fetch block and — crucially — the stale-base refusal must keep firing
+    # *before* `load_all`, so a stale base leaves no run directory (exit 4 before any
+    # bad-agent-config exit 2). The remainder resumes in `_phase_confirm`.
+    ladder = run_preflight(
         "prompt",
-        toolkit_root=aidt.root,
-        repo_root=repo.root,
+        toolkit_root=request.aidt.root,
+        repo_root=request.repo.root,
         toolkit_version=__version__,
-        strict=strict,
-        overrides=ConfigOverrides(max_revisions=max_revisions),
+        strict=request.strict,
+        overrides=ConfigOverrides(max_revisions=request.max_revisions),
         stop_after=RUNG_STAGE_LIST,
     )
-    if preflight.refusal is not None:
-        print(preflight.refusal[1], file=sys.stderr)
-        return preflight.refusal[0]
-    resolved_config = preflight.resolved_config
-    # Path preflight (E3.7, EXTRACTION.md §3.4/§3.11) at the *same* site and with the same
-    # contract as the two refusals above: stderr + exit 2, before `load_tasks`,
-    # `derive_branch_name`, any run record, branch or worktree, and regardless of
-    # `--dry-run`. A read-path this repo does not have is exactly the "stage preflight
-    # that first needs it" §3.4 names — the prompt workflow reads the roadmap and writes
-    # into the task-prompts directory — and failing here is what stops an agent from
-    # improvising around a missing directory. Resolved once: `max_revisions` comes from
-    # the same resolution the check validated.
-    path_issues = validate_paths(resolved_config, repo.root)
+    if ladder.refusal is not None:
+        print(ladder.refusal[1], file=sys.stderr)
+        return _Stop(ladder.refusal[0])
+    resolved_config = ladder.resolved_config
+    path_issues = validate_paths(resolved_config, request.repo.root)
     if path_issues:
         print(format_issues(path_issues), file=sys.stderr)
-        return 2
+        return _Stop(2)
     max_revisions = resolved_config["max_revisions"].value
-    # ``aidt`` locates the toolkit's assets (prompts, agent configs); run state lives
-    # under the per-repo state root (EXTRACTION.md §3.10), resolved once by ``_roots``
-    # and threaded in as ``workspace`` so no workflow re-resolves it.
-    runs_root = workspace.state_root / "runs"
-
-    # D15/D17: the roadmap location is target-repo configuration — the whole per-repo
-    # surface is ``paths.roadmap_dir`` plus ``paths.roadmap_glob`` (no parser dialect).
-    # Both resolve from the config already resolved above; the glob only pre-selects files
-    # and ``roadmap.py``'s ``_FILENAME_RE`` stays the phase authority. ``roadmap_dir`` is
-    # threaded on to the evidence bundle, whose re-read is the second consumer of the same
-    # directory (roadmap-format.md §6).
+    # D15/D17: the roadmap location is target-repo configuration — `paths.roadmap_dir` plus
+    # `paths.roadmap_glob`, both resolved above; `roadmap.py`'s `_FILENAME_RE` stays the
+    # phase authority. G1.3's optional `paths.specs_dir` is not a read-path, so
+    # `validate_paths` never stat's it.
     roadmap_dir = str(resolved_config["paths.roadmap_dir"].value)
-    # G1.3 (design §8.1/§12.1, §17 Z22): the optional ``paths.specs_dir`` the ``Design N``
-    # citation channel resolves against. Unset (the toolkit default, deliberately absent)
-    # is ``None``, which keeps the channel byte-identical to G1.2; it is threaded to the
-    # preflight and the evidence bundle exactly as ``roadmap_dir`` is, so the two read one
-    # resolution. It is not a read-path, so ``validate_paths`` above never stat's it.
     specs_entry = resolved_config.get("paths.specs_dir")
     specs_dir = (
         str(specs_entry.value)
@@ -2463,197 +2789,182 @@ def run(
         else None
     )
     entries = load_tasks(
-        repo.root / roadmap_dir, str(resolved_config["paths.roadmap_glob"].value)
+        request.repo.root / roadmap_dir,
+        str(resolved_config["paths.roadmap_glob"].value),
     )
-    entry = find_task(entries, phase, epic, task)
+    entry = find_task(entries, request.phase, request.epic, request.task)
     if entry is None:
         print(
-            f"roadmap task not found: phase={phase} epic={epic} task={task}",
+            f"roadmap task not found: phase={request.phase} "
+            f"epic={request.epic} task={request.task}",
             file=sys.stderr,
         )
-        return 2
+        return _Stop(2)
 
     # EXTRACTION.md §3.4: the branch/worktree name comes from `repo.branch_pattern`, not
-    # the task id. A malformed pattern is a usage error (design §14, exit 2) before any
-    # worktree or stage. `derive_branch_name` is reused from the implement workflow so
-    # both workflows share one formatter contract.
-    branch_name = derive_branch_name(repo.branch_pattern, phase=phase, task=task)
+    # the task id, through `implement`'s one formatter so both workflows cannot drift.
+    branch_name = derive_branch_name(
+        request.repo.branch_pattern, phase=request.phase, task=request.task
+    )
     if branch_name is None:
         print(
-            f"malformed repo.branch_pattern {repo.branch_pattern!r}: it must be a "
+            f"malformed repo.branch_pattern {request.repo.branch_pattern!r}: it must be a "
             "format string referencing both `{phase}` and `{task}` "
             '(e.g. "{phase}-{task}").',
             file=sys.stderr,
         )
-        return 2
+        return _Stop(2)
 
-    # L1.2 (design §8.1, §11): computed once, before the ``dry_run`` split, so the
-    # dry-run note and the real-run refusal cannot disagree. ``entries`` already holds
-    # every parsed phase file; the filter is on the target's own file and a strictly
-    # earlier line, never on epic-id order (a later-sorting epic can sit on an earlier
-    # line) and never across files (phase 00's unticked backlog must not block phase 02).
+    # L1.2 (design §8.1, §11): a strictly earlier line of the target's own phase file,
+    # never epic-id order and never across files (phase 00's backlog must not block 02).
     incomplete = _incomplete_predecessors(entries, entry)
-
-    # G1.2 (design §8.1, §17 Z19): the cited-spec preflight. Computed once, beside
-    # `incomplete` and before the `dry_run` split, so the dry-run note and the real-run
-    # refusal cannot disagree — and from exactly the inputs `_render_evidence_bundle`
-    # uses (`_task_citation_inputs`), so the evidence bundle and this check cannot drift on
-    # what an entry cites. It is local, in-memory and spends no Pi invocation: a roadmap
-    # entry citing a missing, unlocatable or empty spec section is a defect only a human
-    # can fix, so the refusal is exit 3 (design §14, "workflow blocked (needs human)") —
-    # the same code the author-side `blocked:` uses, and deliberately not 2 (usage) or 4
-    # (safety/git refusal).
+    # G1.2 (design §8.1, §17 Z19): from exactly the inputs `_render_evidence_bundle` uses,
+    # so the evidence bundle and this check cannot drift on what an entry cites.
     citation_task_line, citation_done_block = _task_citation_inputs(
-        repo, entry, roadmap_dir=roadmap_dir
+        request.repo, entry, roadmap_dir=roadmap_dir
     )
     spec_gaps = _spec_feasibility_gaps(
-        repo,
+        request.repo,
         entry,
         citation_task_line,
         citation_done_block,
         specs_dir=specs_dir,
     )
+    return _Preflight(
+        ladder=ladder,
+        resolved_config=resolved_config,
+        max_revisions=max_revisions,
+        runs_root=request.workspace.state_root / "runs",
+        roadmap_dir=roadmap_dir,
+        specs_dir=specs_dir,
+        entries=entries,
+        entry=entry,
+        branch_name=branch_name,
+        incomplete=incomplete,
+        spec_gaps=spec_gaps,
+    )
 
-    # --- the run this invocation continues or replaces (H1.2 req 1/6) ------------- #
-    # The lookup runs on a fresh invocation too, mirroring `implement.run`: a crashed run
-    # releases its worktree lock but keeps a stale `running` record, and a fresh run that
-    # ignored it would mint a second run id over the same worktree. `takeover` is what the
-    # rest of this function means by "this invocation resumes": `--dry-run` never takes a
-    # run over (req 8) — it always plans the fresh author + task-review-1 baseline.
+
+def _phase_continuation(request: _Request, preflight: _Preflight) -> _Continuation | _Stop:
+    """Settle which run this invocation continues, its flags' usage errors and its budget.
+
+    The lookup runs on a fresh invocation too, mirroring ``implement.run``: a crashed run
+    releases its worktree lock but keeps a stale ``running`` record, and a fresh run that
+    ignored it would mint a second run id over the same worktree. Every refusal here lands
+    before the confirmation, the base-branch preflights, the locate, the lock and any state
+    write (H1.2 req 1/5/6, H1.3 req 1/4/7).
+    """
+
+    branch_name = preflight.branch_name
+    runs_root = preflight.runs_root
+    # `--dry-run` never takes a run over (req 8, W1.2): it always plans the fresh author +
+    # `task-review-1` baseline. `--from-prompt` alone is a takeover (H1.3 req 4/7).
     existing = _latest_prompt_run(runs_root, branch_name)
-    # H1.3 req 4/7: `--from-prompt` **alone** is a takeover — locate, lock and run-id reuse
-    # happen with or without `--resume` — so the H1.2 gate widens from `resume` to either
-    # flag, while `--dry-run` still never takes over any run (it plans the fresh baseline).
-    takeover = (resume or from_prompt is not None) and not dry_run
-
-    if existing is not None and existing.status == RUNNING and not resume and not takeover:
+    takeover = (request.resume or request.from_prompt is not None) and not request.dry_run
+    if existing is not None and existing.status == RUNNING and not request.resume and not takeover:
         # Not `--dry-run`-gated: a dry run must not plan a second author over a run that a
-        # live-or-crashed process still owns. `--resume` (real or dry-run) takes the record
-        # over below, and a real `--from-prompt` takeover reaches its blocked-run-only
-        # usage error instead — a running record is not a blocked one.
+        # live-or-crashed process still owns.
         print(
             f"another prompt run for `{branch_name}` is still marked running: "
-            f"{existing.run_id}. Use --resume or finish it.",
-            file=sys.stderr,
+            f"{existing.run_id}. Use --resume or finish it.", file=sys.stderr,
         )
-        return EXIT_REFUSED
+        return _Stop(EXIT_REFUSED)
 
-    # --- `--from-prompt` validation (before any side effect, H1.3 req 4/7) ------- #
-    # Two usage errors, both before the confirmation, the base-branch preflights, the
-    # locate, the lock and any state write: a contradictory `--from` (the route fixes its
-    # own start stage at `task-review-1`, so a stage name there is not an ordering but a
-    # contradiction) and a supplied file that does not exist. Neither is `--dry-run`-gated
-    # — a dry run validates the flags exactly as it validates `--from`. Only the
-    # missing/non-blocked-run error below is suppressed under `--dry-run` (H1.2 req 8: a dry
-    # run over a missing run plans fresh).
+    from_prompt = request.from_prompt
     if from_prompt is not None:
-        if from_stage is not None:
+        if request.from_stage is not None:
             print(
                 "--from and --from-prompt cannot be combined: `--from-prompt` starts the "
                 "continuation's review loop at `task-review-1` over the supplied content, "
-                "so a `--from` stage name would contradict the route.",
-                file=sys.stderr,
+                "so a `--from` stage name would contradict the route.", file=sys.stderr,
             )
-            return 2
-        # X3.2 req 3: the supplied path resolves **worktree-first** through the same pure
-        # rule `aidw implement` applies to its own prompt argument — a relative path is
-        # repo-relative inside the task worktree (never the cwd or the control root), an
-        # absolute path under the control root re-bases by its repo-relative subpath, and
-        # an absolute path under the worktree resolves as-is. Everything else is a usage
-        # error. The worktree root is the *planned* path (`workspace_root / branch`, the
-        # line the dry-run plan prints), never `git.worktree_for_branch`: resolution must
-        # stay a pure derivation so this refusal lands before branch setup's own side
-        # effects (`add_worktree`, the lock, `create_run`) on a typo'd path.
-        from_prompt_root = (workspace.workspace_root / branch_name).resolve()
-        resolved_from_prompt = resolve_prompt_argument(
-            from_prompt, repo.root, from_prompt_root
-        )
+            return _Stop(2)
+        # X3.2 req 3: worktree-first, through the same pure rule `aidw implement` applies.
+        # The worktree root is the *planned* path, never `git.worktree_for_branch`, so this
+        # refusal lands before branch setup's side effects (`add_worktree`, the lock,
+        # `create_run`) on a typo'd path.
+        from_prompt_root = (request.workspace.workspace_root / branch_name).resolve()
+        resolved_from_prompt = resolve_prompt_argument(from_prompt, request.repo.root, from_prompt_root)
         if resolved_from_prompt is None:
             print(
                 f"--from-prompt: the path must live inside the repository: {from_prompt} "
                 f"(resolved against the task worktree {from_prompt_root} or the control "
-                f"root {repo.root}, never the cwd). Pass a repo-relative path, or an "
-                "absolute one under either root.",
-                file=sys.stderr,
+                f"root {request.repo.root}, never the cwd). Pass a repo-relative path, or "
+                "an absolute one under either root.", file=sys.stderr,
             )
-            return 2
+            return _Stop(2)
         from_prompt, _from_prompt_rel = resolved_from_prompt
         if not from_prompt.is_file():
             print(f"--from-prompt: no such file: {from_prompt}", file=sys.stderr)
-            return 2
-        if not dry_run and (existing is None or existing.status != BLOCKED):
-            detail = (
-                "no earlier prompt run exists for it"
-                if existing is None
-                else f"run {existing.run_id} is `{existing.status}`, not `blocked`"
+            return _Stop(2)
+        if not request.dry_run and (existing is None or existing.status != BLOCKED):
+            detail = "no earlier prompt run exists for it" if existing is None else (
+                f"run {existing.run_id} is `{existing.status}`, not `blocked`"
             )
             print(
                 "--from-prompt continues a *blocked* prompt run for "
                 f"`{branch_name}`: {detail}. A failed run uses --resume/--from.",
                 file=sys.stderr,
             )
-            return 2
+            return _Stop(2)
 
-    # H1.2 req 6 / H1.3 req 1: a blocked run's forward path is scoped by the shape of the
-    # block. A review-loop block (the loop recorded its own `denied` gate) continues, and
-    # `--from-prompt` continues either shape; an author-`blocked:` run and a human-gate
-    # denial keep the exit-3 refusal, naming the recorded reason, *before* the
-    # completed-stages print, the confirmation, the locate and the lock — nothing is
-    # mutated. Exit 3 is design §14's "workflow blocked (needs human)", keeping 2 (usage)
-    # and 4 (preflight refusal) for the no-run, still-running and worktree cases.
-    # Deliberately not `--dry-run`-gated: a dry run must not plan an author over a blocked
-    # run through a route that is no forward path for that shape.
+    # H1.3 req 1: a blocked run's forward path is scoped by the shape of the block. Only a
+    # review-loop block (and `--from-prompt`, for either shape) continues; an author
+    # `blocked:` run and a human-gate denial keep the exit-3 refusal. Deliberately not
+    # `--dry-run`-gated — a dry run must not plan an author through a route that is not a
+    # forward path for that shape.
     block_continuation = False
-    if (
-        existing is not None
-        and existing.status == BLOCKED
-        and (resume or from_prompt is not None)
-    ):
+    blocked_resume = request.resume or from_prompt is not None
+    if existing is not None and existing.status == BLOCKED and blocked_resume:
         if from_prompt is None and not review_loop_block(existing):
             _refuse_blocked_resume(existing, branch_name)
-            return 3
-        # A dry run never takes the run over (req 7), so the located/copied part of the
-        # route is unreachable there and only the fresh plan runs.
-        block_continuation = not dry_run
-
-    # H1.2 req 1: no run to resume is a usage error, matching implement. Suppressed under
-    # `--dry-run` (implement's `resume and not dry_run` guard): no matching run simply
-    # plans a fresh run, which is the dry run's only mode.
-    if resume and not dry_run and existing is None:
+            return _Stop(3)
+        block_continuation = not request.dry_run
+    if request.resume and not request.dry_run and existing is None:
         print(f"no prompt run to resume for `{branch_name}`.", file=sys.stderr)
-        return 2
+        return _Stop(2)
 
-    # --- --from validation (grammar only; before any side effect) ---------------- #
-    # H1.2 req 5, mirroring implement's F1 position: a typo'd or out-of-budget stage name
-    # refuses with exit 2 before the base-branch fetch, the locate and any run state — and
-    # in `--dry-run`, which validates the flag but never applies it to the plan. Validation
-    # consults only the loop's grammar under the resolved `max_revisions`, never a run
-    # record: every stage the loop records is grammar-valid within budget, so a run record
-    # would add no accepted names.
-    if from_stage is not None and not is_from_stage(from_stage, max_revisions):
-        print(
-            _unknown_from_stage_message(from_stage, max_revisions), file=sys.stderr
-        )
-        return 2
+    # Grammar only, and only under the resolved `max_revisions`: every stage the loop
+    # records is grammar-valid within budget, so a run record would add no accepted names.
+    if request.from_stage is not None and not is_from_stage(request.from_stage, preflight.max_revisions):
+        print(_unknown_from_stage_message(request.from_stage, preflight.max_revisions), file=sys.stderr)
+        return _Stop(2)
 
-    # --- the budget this invocation's loop runs under (H1.3 req 2/4/6) ---------- #
-    # A `--resume` fix cycle continues the *existing* loop one round past the reviews the
-    # run recorded (`effective_max_revisions`), so the terminal review's findings finally
-    # get their fix batch and reconcile and the added review is itself terminal (L4.1).
-    # `--from-prompt` reviews new content, so it runs under a fresh budget — the resolved
-    # `max_revisions`, never a stale `effective_max_revisions` an earlier fix cycle left on
-    # the same run. `max_revisions` itself stays the resolved config value everywhere the
-    # grammar is consulted (`--from` validation above, the CLI/config precedence), because a
-    # per-run extension must never leak into the loop's bounded name grammar.
+    # H1.3 req 2/4/6: a fix cycle continues the *existing* loop one round past the reviews
+    # it recorded (`effective_max_revisions`); `--from-prompt` reviews new content, so it
+    # runs under the resolved budget, never a stale extension. `max_revisions` itself stays
+    # the resolved value everywhere the grammar is consulted, so a per-run extension never
+    # leaks into the loop's bounded name grammar.
     fix_cycle = block_continuation and from_prompt is None
-    loop_max_revisions = max_revisions
+    loop_max_revisions = preflight.max_revisions
     if fix_cycle and existing is not None:
         loop_max_revisions = effective_max_revisions(existing)
+    return _Continuation(
+        existing=existing, takeover=takeover, block_continuation=block_continuation,
+        fix_cycle=fix_cycle, loop_max_revisions=loop_max_revisions,
+        from_prompt=from_prompt,
+    )
 
-    # R4: the control worktree is whichever worktree has `repo.base_branch` checked out;
-    # never a fixed name. The literal "main" stays out of the code.
+
+def _phase_base(
+    request: _Request, preflight: _Preflight, continuation: _Continuation
+) -> _Stop | None:
+    """Refuse (or, in a dry run, note) the base-branch preflights that need no agent config.
+
+    The control worktree is whichever worktree has ``repo.base_branch`` checked out (R4),
+    never a fixed name. A dry run reports every finding as a note and falls through to the
+    plan (design §8.1, §17 Z14 — never an early return and never a refusal); a real run
+    refuses a wrong branch or a dirty tree (exit 4), then — for a run that is not a
+    takeover — the unticked predecessors (4, L1.2), the cited-spec gaps (3, G1.2) and the
+    stale base (4, L1.1), in that order, because the two local checks are in-memory and an
+    unreachable ``origin`` must not be spent first. Everything here runs before
+    ``load_all``/``create_run``, so a refusal leaves no run directory, branch, worktree or
+    prompt file behind.
+    """
+
+    repo = request.repo
     control_branch = git.current_branch(repo.root)
-    if dry_run:
+    if request.dry_run:
         if control_branch != repo.base_branch:
             print(
                 "[dry-run] a real run requires the base branch "
@@ -2661,23 +2972,21 @@ def run(
             )
         if not git.is_clean(repo.root):
             print("[dry-run] a real run requires a clean working tree.")
-        if incomplete:
+        if preflight.incomplete:
             print(
-                f"[dry-run] incomplete predecessors for `{entry.task}` in "
-                f"`{entry.file}`:\n{_render_predecessors(incomplete)}"
+                f"[dry-run] incomplete predecessors for `{preflight.entry.task}` in "
+                f"`{preflight.entry.file}`:\n"
+                f"{_render_predecessors(preflight.incomplete)}"
             )
         else:
-            print(f"[dry-run] no incomplete predecessors in `{entry.file}`.")
-        # G1.2 requirement 4: a dry run is a write-free *plan* (design §8.1, §17 Z14), so
-        # it reports the cited-spec gaps beside the predecessor note and falls through to
-        # the normal planning — never an early return and never a refusal.
-        if spec_gaps:
+            print(f"[dry-run] no incomplete predecessors in `{preflight.entry.file}`.")
+        if preflight.spec_gaps:
             print(
-                f"[dry-run] cited spec sections for `{entry.task}` have problems:\n"
-                + "\n".join(f"  {gap}" for gap in spec_gaps)
+                f"[dry-run] cited spec sections for `{preflight.entry.task}` have problems:\n"
+                + "\n".join(f"  {gap}" for gap in preflight.spec_gaps)
             )
         else:
-            print(f"[dry-run] no cited-spec-section problems for `{entry.task}`.")
+            print(f"[dry-run] no cited-spec-section problems for `{preflight.entry.task}`.")
         print(
             "[dry-run] a real run will fetch and verify the base branch against "
             f"`{REMOTE}/{repo.base_branch}`."
@@ -2689,1044 +2998,1156 @@ def run(
                 f"currently on `{control_branch}`.",
                 file=sys.stderr,
             )
-            return 4
+            return _Stop(EXIT_REFUSED)
         if not git.is_clean(repo.root):
             print("working tree is dirty; commit or stash first.", file=sys.stderr)
-            return 4
-        # Refuse before ``load_all``/``create_run`` so a stale base leaves no run
-        # directory, no branch/worktree and no prompt file behind. A refusal
-        # on roadmap ordering is deliberately checked before the network fetch: it is a
-        # purely local, in-memory condition, so an unreachable ``origin`` must not be
-        # spent first.
-        #
-        # H1.2: the two *run-scoped* preflights — L1.2's predecessor check and L1.1's
-        # base-branch fetch — belong to the run being resumed and are not repeated
-        # (roadmap Notes). The worktree identity and the one-run-per-worktree lock below
-        # are repeated. Skipping them is what keeps a resume from re-spending the fetch
-        # and from being refused by a roadmap tick that changed after the run started.
-        if not takeover:
-            if incomplete:
-                if not allow_incomplete_prereqs:
-                    _refuse_incomplete_predecessors(entry, incomplete)
-                    return EXIT_REFUSED
-                _warn_incomplete_predecessors(entry, incomplete)
-            # G1.2: after the L1.2 predecessor refusal (roadmap ordering is the first
-            # authority, so a predecessor wins when both fire) and immediately before the
-            # fetch, because this check is purely local: an unreachable `origin` must not
-            # be spent first. Runs before `load_all`, branch setup and `create_run`, so a
-            # refused run leaves no run directory, branch, worktree or prompt file behind.
-            if spec_gaps:
-                _refuse_spec_gaps(entry, spec_gaps, repo=repo, specs_dir=specs_dir)
-                return 3
-            refusal = _verify_base_branch(repo, no_fetch=no_fetch)
+            return _Stop(EXIT_REFUSED)
+        # H1.2: the two *run-scoped* preflights (L1.2's predecessors and L1.1's fetch)
+        # belong to the run being resumed and are not repeated (roadmap Notes); the
+        # worktree identity and the one-run-per-worktree lock below are.
+        if not continuation.takeover:
+            if preflight.incomplete:
+                if not request.allow_incomplete_prereqs:
+                    _refuse_incomplete_predecessors(preflight.entry, preflight.incomplete)
+                    return _Stop(EXIT_REFUSED)
+                _warn_incomplete_predecessors(preflight.entry, preflight.incomplete)
+            if preflight.spec_gaps:
+                _refuse_spec_gaps(
+                    preflight.entry,
+                    preflight.spec_gaps,
+                    repo=repo,
+                    specs_dir=preflight.specs_dir,
+                )
+                return _Stop(3)
+            refusal = _verify_base_branch(repo, no_fetch=request.no_fetch)
             if refusal is not None:
-                return refusal
+                return _Stop(refusal)
 
-    # The ladder's remainder — `load_all` (E4.6) and the declared-stage settings (E4.5b) —
-    # resumed from the stage-list rung the first call stopped at, so the config is not
-    # resolved twice and the stage list is not re-validated. It runs *here*, after the
-    # stale-base/predecessor/spec-gap/fetch block and before branch setup: a stale base is
-    # exit 4 before a bad agent config's exit 2, and the refused run leaves no run
-    # directory, branch, worktree or prompt file behind. E4.6: a declared
-    # `paths.agent_configs_dir` shadows the toolkit's agent configs by id; unset passes
-    # `None` (toolkit defaults). It is a §3.4 read-path, so the `validate_paths` refusal
-    # above already refused a named-but-missing directory; the worktree reload below
-    # re-resolves it against the tree P1 runs in. The declared-stage rung runs after
-    # `load_all` because the agents dict is what a repo-added stage's `agent` is checked
-    # against. This workflow runs no repo-added stage (its consumer is name-keyed, E4.5b's
-    # non-goal), but the declaration is still checked here and warned about by
-    # `plan_stages` — accepted, never a silent drop.
-    preflight = run_preflight(
+    return None
+
+
+def _phase_confirm(
+    request: _Request, preflight: _Preflight, continuation: _Continuation
+) -> _Base | _Stop:
+    """Finish the shared ladder, then confirm a resume before the locate and the lock.
+
+    The ladder's remainder — ``load_all`` (E4.6) and the declared-stage settings (E4.5b) —
+    is resumed from the stage-list rung, so the config is not resolved twice and the stage
+    list is not re-validated. It runs after :func:`_phase_base` and before branch setup: a
+    stale base is exit 4 before a bad agent config's exit 2. implement's F2 position (PR #49
+    review follow-up) then prints the completed stages and asks *before* the worktree
+    locate, the lock and ``create_run``, so a declined resume exits 4 with no side effect at
+    all; ``--yes`` skips the question and a non-interactive session confirms. The rebuilt
+    batches are checked against *this* invocation's budget here (H1.2 req 4, H1.3 req 2), so
+    a run that recorded more fix rounds than the loop allows refuses (exit 2) as a
+    usage/config error before the locate rather than crashing inside the loop.
+    """
+    repo = request.repo
+    preflight_result = run_preflight(
         "prompt",
-        toolkit_root=aidt.root,
+        toolkit_root=request.aidt.root,
         repo_root=repo.root,
         toolkit_version=__version__,
-        strict=strict,
-        resume=preflight,
+        strict=request.strict,
+        resume=preflight.ladder,
     )
-    if preflight.refusal is not None:
-        print(preflight.refusal[1], file=sys.stderr)
-        return preflight.refusal[0]
-    agents = preflight.agents
+    if preflight_result.refusal is not None:
+        print(preflight_result.refusal[1], file=sys.stderr)
+        return _Stop(preflight_result.refusal[0])
 
-    default_rel = canonical_prompt_rel(phase, task)
-
-    # --- resume confirmation (before the locate, the lock and any write) -------- #
-    # implement's F2 position (PR #49 review follow-up): print the completed stages and
-    # ask *before* the worktree locate, the lock and `create_run`, so a declined resume
-    # exits 4 with no side effect at all — no locate, no lock, no run state, `state.json`
-    # unchanged. `--yes` skips the question; a non-interactive session confirms.
-    if takeover and existing is not None:
-        print(resume_line(existing.run_id, "prompt", branch_name))
+    if continuation.takeover and continuation.existing is not None:
+        print(resume_line(continuation.existing.run_id, "prompt", preflight.branch_name))
         print("completed stages:")
-        _print_completed(existing)
-        if not _confirm_resume(approve_all):
+        _print_completed(continuation.existing)
+        if not _confirm_resume(request.approve_all):
             print("resume declined.", file=sys.stderr)
-            return EXIT_REFUSED
-        # H1.2 req 4: the rebuilt batches are expanded under *this* invocation's budget,
-        # and `_expand_prompt_loop` raises for more batches than it allows. Fail closed as
-        # a usage/config error before the locate and the lock instead of crashing inside
-        # the loop. H1.3 req 2: the guard must consult the budget the loop will actually run
-        # under — `loop_max_revisions`, which is the *effective* value for a fix-cycle
-        # continuation and the resolved one for a failed-run resume — because a continuation
-        # legitimately recorded more fix rounds than the resolved budget allows (left on the
-        # resolved value it refuses the second `--resume` on a re-blocked run as exit 2,
-        # before the route is ever reached). A `--from-prompt` continuation rebuilds none of
-        # the recorded rounds, so it counts none (req 4).
+            return _Stop(EXIT_REFUSED)
+        # `_expand_prompt_loop` raises for more batches than it allows; consult the budget
+        # the loop will actually run under, never the resolved one.
         recorded_fix_rounds = (
-            0 if from_prompt is not None else _recorded_fix_rounds(existing)
+            0
+            if continuation.from_prompt is not None
+            else _recorded_fix_rounds(continuation.existing)
         )
-        if recorded_fix_rounds > loop_max_revisions - 1:
+        if recorded_fix_rounds > continuation.loop_max_revisions - 1:
             print(
-                f"cannot resume run {existing.run_id}: it recorded "
+                f"cannot resume run {continuation.existing.run_id}: it recorded "
                 f"{recorded_fix_rounds} fix round(s), but max_revisions="
-                f"{loop_max_revisions} allows at most {loop_max_revisions - 1}. Re-run "
-                "with a budget at least as large as the run used, or start a fresh run.",
+                f"{continuation.loop_max_revisions} allows at most "
+                f"{continuation.loop_max_revisions - 1}. Re-run with a budget at least as "
+                "large as the run used, or start a fresh run.",
                 file=sys.stderr,
             )
-            return 2
+            return _Stop(2)
+    return _Base(
+        agents=preflight_result.agents,
+        default_rel=canonical_prompt_rel(request.phase, request.task),
+    )
 
-    # --- branch setup: reuse or create the task worktree (EXTRACTION.md §3.2) --- #
-    # Inline Python, before the author stage: P1 must run in the task worktree, and a
-    # refusal must leave no stage record or run state behind. `--dry-run` prints the plan
-    # and creates nothing.
-    #
-    # H1.2: locate first and create only when none exists. `git.add_worktree` returns None
-    # (discarding git's stderr) for an already-checked-out branch, which is exactly what an
-    # earlier prompt/implement run leaves behind — so calling it unconditionally refused
-    # every re-run and every resume. A resume proceeds in the failed run's own worktree: its
-    # partial edits are the state it continues from (H1.1's accepted precedent) and its
-    # reconcile/next review still verify the result. A fresh re-run reuses a located
-    # worktree only when it is clean; a truncated fixer can leave partial prompt edits, so a
-    # dirty tree is refused rather than reused or discarded (design §13 — the discard stays
-    # operator-owned and `--force`-explicit). Both fresh-path refusals sit here: after the
-    # L1.1/L1.2 preflights, before the lock, `create_run` and any stage.
-    target = repo
-    if dry_run:
-        planned_worktree = workspace.workspace_root / branch_name
+
+def _phase_worktree(
+    request: _Request,
+    preflight: _Preflight,
+    continuation: _Continuation,
+    base: _Base,
+) -> _Located | _Stop:
+    """Locate the task worktree before the author stage, creating it only when none exists.
+
+    Inline Python before any stage, so a refusal leaves no stage record or run state behind
+    (EXTRACTION.md §3.2, E2.4). ``git.add_worktree`` returns ``None`` for an
+    already-checked-out branch — exactly what an earlier prompt/implement run leaves behind
+    — so locating first is what lets a re-run and a resume work at all (H1.2). A resume
+    proceeds in the failed run's own worktree; a fresh re-run reuses a located one only when
+    it is clean, because a truncated fixer can leave partial prompt edits (design §13). A
+    takeover with no worktree is refused (4) naming the recovery command rather than
+    re-created silently. A dry run prints the plan and creates nothing.
+    """
+
+    repo = request.repo
+    branch_name = preflight.branch_name
+    if request.dry_run:
+        planned_worktree = request.workspace.workspace_root / branch_name
         print(
             f"branch-setup (planned): worktree add -b {branch_name} "
             f"{planned_worktree} {repo.base_branch}"
         )
-    else:
-        planned_worktree = (workspace.workspace_root / branch_name).resolve()
-        worktree = git.worktree_for_branch(repo.root, branch_name)
-        if worktree is not None:
-            if not takeover and not git.is_clean(worktree):
-                remove_command, branch_command = worktree_clear_commands(
-                    workspace, branch_name, repo.base_branch
-                )
-                print(
-                    f"branch-setup refused: the existing worktree for `{branch_name}` "
-                    f"at {worktree} has uncommitted changes (a truncated fixer can leave "
-                    "partial prompt edits), so a fresh run will neither reuse nor discard "
-                    "them. Inspect or commit them, or clear the worktree and branch and "
-                    "start again:",
-                    file=sys.stderr,
-                )
-                print(f"  {remove_command}", file=sys.stderr)
-                print(f"  {branch_command}", file=sys.stderr)
-                return EXIT_REFUSED
-        elif takeover and existing is not None:
-            if block_continuation:
-                # H1.3 req 5: a blocked continuation continues in the run's own worktree and
-                # never silently re-creates it or re-authors the prompt. Name the run, the
-                # missing worktree and the re-author command; plain `git worktree add` is
-                # not offered because the branch's commits are not where the reviewed prompt
-                # was (a block commits nothing).
-                print(
-                    f"continuation refused: run {existing.run_id} has no worktree for "
-                    f"`{branch_name}` (missing: {planned_worktree}). A blocked-run "
-                    "continuation runs in the run's own worktree and never re-creates or "
-                    "re-authors it; re-author the task prompt with:",
-                    file=sys.stderr,
-                )
-                print(f"  aidw prompt {phase} {epic} {task}", file=sys.stderr)
-                return EXIT_REFUSED
-            base_worktree = workspace.workspace_root / repo.base_branch
-            print(
-                f"resume refused: run {existing.run_id} has no worktree for "
-                f"`{branch_name}` (expected at {planned_worktree}). A resume continues in "
-                "the run's own worktree and never re-creates or re-authors it; re-create "
-                "the worktree for the existing branch first:",
-                file=sys.stderr,
-            )
-            print(
-                f"  git -C {base_worktree} worktree add {planned_worktree} {branch_name}",
-                file=sys.stderr,
-            )
-            return EXIT_REFUSED
-        else:
-            worktree = git.add_worktree(
-                repo.root, branch_name, base_branch=repo.base_branch
-            )
-            if worktree is None:
-                remove_command, branch_command = worktree_clear_commands(
-                    workspace, branch_name, repo.base_branch
-                )
-                print(
-                    f"branch-setup refused: git could not create a worktree for "
-                    f"`{branch_name}` from `{repo.base_branch}` at "
-                    f"{planned_worktree}. The branch is probably left over from an "
-                    "earlier failed run (one branch, one worktree) or git refused for "
-                    "another reason; clear it and re-run:",
-                    file=sys.stderr,
-                )
-                print(f"  {remove_command}", file=sys.stderr)
-                print(f"  {branch_command}", file=sys.stderr)
-                return EXIT_REFUSED
-        # Re-resolve the target and agents against the worktree: `agent.cwd` was
-        # resolved against the control root and would silently keep P1 and every review
-        # or fix stage in the wrong worktree (§3.2, E2.4's branch-setup order).
-        resolved = TargetRepo.resolve(worktree)
-        target = replace(
-            resolved,
-            base_branch=repo.base_branch,
-            branch_pattern=repo.branch_pattern,
-        )
-        agents, _ = load_all(
-            aidt.root,
-            target.root,
-            override_dir=agent_configs_override(resolved_config, target.root),
-        )
+        return _Located(target=repo, agents=base.agents)
 
-    # --- one run per worktree (EXTRACTION.md §3.2/§3.10, E2.7) ---------------- #
-    # The key is the *resolved* worktree path -- ``target.root``, the same value
-    # ``create_run`` records as ``repo_root`` -- never the branch: a detached-HEAD
-    # worktree has no branch, and §3.2 says "keyed by worktree path". Acquired
-    # immediately before ``create_run`` (the point where the key is final) and released
-    # on every exit path below, refusals and failures included, so the worktree cannot
-    # stay locked until process exit. It lives in the state root, never in a target
-    # repo or worktree (§3.1), and it is neither ``_STATE_LOCK`` (in-process, per
-    # ``state.json`` write) nor ``--parallel`` (concurrent stages inside one run).
-    # A dry run acquires the same lock (against the control worktree, the only tree a dry
-    # run has), so a peer run is refused here (exit 4, §19 item 8) before any plan output;
-    # the lock is released on every exit path.
+    planned_worktree = (request.workspace.workspace_root / branch_name).resolve()
+    worktree = git.worktree_for_branch(repo.root, branch_name)
+    if worktree is not None:
+        if not continuation.takeover and not git.is_clean(worktree):
+            remove_command, branch_command = worktree_clear_commands(request.workspace, branch_name, repo.base_branch)
+            print(
+                f"branch-setup refused: the existing worktree for `{branch_name}` at "
+                f"{worktree} has uncommitted changes (a truncated fixer can leave partial "
+                "prompt edits), so a fresh run will neither reuse nor discard them. "
+                "Inspect or commit them, or clear the worktree and branch and start again:",
+                file=sys.stderr,
+            )
+            print(f"  {remove_command}", file=sys.stderr)
+            print(f"  {branch_command}", file=sys.stderr)
+            return _Stop(EXIT_REFUSED)
+    elif continuation.takeover and continuation.existing is not None:
+        if continuation.block_continuation:
+            # H1.3 req 5: a blocked continuation continues in the run's own worktree and
+            # never silently re-creates it or re-authors the prompt. Plain `git worktree add`
+            # is not offered: a block commits nothing, so the branch's commits are not
+            # where the reviewed prompt was.
+            print(
+                f"continuation refused: run {continuation.existing.run_id} has no worktree "
+                f"for `{branch_name}` (missing: {planned_worktree}). A blocked-run "
+                "continuation runs in the run's own worktree and never re-creates or "
+                "re-authors it; re-author the task prompt with:",
+                file=sys.stderr,
+            )
+            print(f"  aidw prompt {request.phase} {request.epic} {request.task}", file=sys.stderr)
+            return _Stop(EXIT_REFUSED)
+        base_worktree = request.workspace.workspace_root / repo.base_branch
+        print(
+            f"resume refused: run {continuation.existing.run_id} has no worktree for "
+            f"`{branch_name}` (expected at {planned_worktree}). A resume continues in the "
+            "run's own worktree and never re-creates or re-authors it; re-create the "
+            "worktree for the existing branch first:",
+            file=sys.stderr,
+        )
+        print(
+            f"  git -C {base_worktree} worktree add {planned_worktree} {branch_name}",
+            file=sys.stderr,
+        )
+        return _Stop(EXIT_REFUSED)
+    else:
+        worktree = git.add_worktree(repo.root, branch_name, base_branch=repo.base_branch)
+        if worktree is None:
+            remove_command, branch_command = worktree_clear_commands(request.workspace, branch_name, repo.base_branch)
+            print(
+                f"branch-setup refused: git could not create a worktree for "
+                f"`{branch_name}` from `{repo.base_branch}` at {planned_worktree}. The "
+                "branch is probably left over from an earlier failed run (one branch, one "
+                "worktree) or git refused for another reason; clear it and re-run:",
+                file=sys.stderr,
+            )
+            print(f"  {remove_command}", file=sys.stderr)
+            print(f"  {branch_command}", file=sys.stderr)
+            return _Stop(EXIT_REFUSED)
+    # Re-resolve the target and agents against the worktree: `agent.cwd` was resolved
+    # against the control root and would silently keep P1 and every review or fix stage in
+    # the wrong worktree (§3.2, E2.4's branch-setup order).
+    target = replace(
+        TargetRepo.resolve(worktree),
+        base_branch=repo.base_branch,
+        branch_pattern=repo.branch_pattern,
+    )
+    agents, _ = load_all(
+        request.aidt.root, target.root,
+        override_dir=agent_configs_override(preflight.resolved_config, target.root),
+    )
+    return _Located(target=target, agents=agents)
+
+
+def _phase_lock(request: _Request, located: _Located) -> _Locked | _Stop:
+    """Acquire the one-run-per-worktree lock (EXTRACTION.md §3.2/§3.10, E2.7).
+
+    The key is the *resolved* worktree path — ``target.root``, the same value ``create_run``
+    records as ``repo_root`` — never the branch: a detached-HEAD worktree has no branch.
+    Acquired immediately before ``create_run`` (the point where the key is final) and
+    released on every exit path by the driver's ``finally``, so the worktree cannot stay
+    locked until process exit. A dry run acquires the same lock against the control
+    worktree, the only tree it has.
+    """
+
     try:
-        run_lock = lock.acquire(workspace.state_root, target.root)
+        run_lock = lock.acquire(request.workspace.state_root, located.target.root)
     except lock.LockHeldError as exc:
         print(str(exc), file=sys.stderr)
-        return EXIT_REFUSED
+        return _Stop(EXIT_REFUSED)
+    return _Locked(run_lock=run_lock)
 
-    try:
-        if takeover and existing is not None:
-            # H1.2 req 4/7: one run id. Reuse the recorded object and its run directory
-            # exactly as `implement.py` does — no `create_run`, so later stages append to
-            # the same `state.stages` and the recorded gate outcomes survive `save()`
-            # (H0.1's merge-on-write). A record still marked `running` (a crashed run) is
-            # taken over the same way: its in-flight stage is not `succeeded`, so it re-runs
-            # below and no `next_stage` is needed to find it.
-            state = existing
+
+def _phase_open(
+    request: _Request,
+    preflight: _Preflight,
+    continuation: _Continuation,
+    base: _Base,
+    located: _Located,
+) -> _Opened | _Stop:
+    """Open or take over the run record and settle the stage-selection positions.
+
+    A takeover reuses the recorded object and its run directory exactly as ``implement.py``
+    does — no ``create_run``, so later stages append to the same ``state.stages`` and the
+    recorded gate outcomes survive ``save()`` (H1.2 req 4/7). A fresh run creates one, or —
+    under ``--dry-run`` — the never-saved ``planned_run`` with the ``<run dir>`` placeholder
+    (W1.2/Z14: no write, no run, no Pi). ``--from-prompt`` copies the supplied content onto
+    the canonical path and records its provenance, refusing exit 4 on a dirty canonical
+    path (design §13).
+    """
+
+    runs_root = preflight.runs_root
+    if continuation.takeover and continuation.existing is not None:
+        state = continuation.existing
+        directory = run_dir(runs_root, state.run_id)
+        logger = RunLogger(directory, stream=request.stream)
+        if continuation.fix_cycle:
+            # Additive in the free-form `task` dict (design §9.2), so a pre-H1.3
+            # `state.json` still loads and no schema field moves.
+            state.task["effective_max_revisions"] = continuation.loop_max_revisions
+        if continuation.from_prompt is not None:
+            refusal, provenance = _apply_from_prompt(
+                located.target.root,
+                base.default_rel,
+                continuation.from_prompt,
+                run_id=state.run_id,
+                workspace=request.workspace,
+                branch=preflight.branch_name,
+                base_branch=request.repo.base_branch,
+            )
+            if refusal is not None:
+                return _Stop(refusal)
+            state.task["from_prompt"] = provenance
+    else:
+        # EXTRACTION.md §3.11 (E8.2): one helper so the five workflows cannot record
+        # different values for one config.
+        config_schema_version, config_hash = config_identity(preflight.resolved_config)
+        state = (planned_run if request.dry_run else create_run)(
+            runs_root,
+            located.target.root,
+            "prompt",
+            label=request.label or f"{request.phase}-{request.task}",
+            task={
+                "phase": request.phase,
+                "epic": request.epic,
+                "task": request.task,
+                "title": preflight.entry.title,
+            },
+            strict=request.strict,
+            branch=preflight.branch_name,
+            toolkit_version=__version__,
+            config_schema_version=config_schema_version,
+            config_hash=config_hash,
+        )
+        if request.dry_run:
+            directory = Path(PLANNED_RUN_DIR_TEXT)
+            logger = NullLogger(stream=request.stream)
+        else:
             directory = run_dir(runs_root, state.run_id)
-            logger = RunLogger(directory, stream=stream)
-            if fix_cycle:
-                # H1.3 req 2/6: record the budget this continuation runs under, so the
-                # extension is visible in `state.json` rather than inferred from two gates.
-                # Additive in the free-form `task` dict (design §9.2), so a pre-H1.3
-                # `state.json` still loads and no schema field moves.
-                state.task["effective_max_revisions"] = loop_max_revisions
-            if from_prompt is not None:
-                # H1.3 req 4: copy the supplied content onto the canonical path and record
-                # its provenance. A dirty canonical path refuses exit 4 before the copy
-                # (design §13), so a blocked run's own uncommitted prompt edits are never
-                # discarded.
-                refusal, provenance = _apply_from_prompt(
-                    target.root,
-                    default_rel,
-                    from_prompt,
-                    run_id=state.run_id,
-                    workspace=workspace,
-                    branch=branch_name,
-                    base_branch=repo.base_branch,
-                )
-                if refusal is not None:
-                    return refusal
-                state.task["from_prompt"] = provenance
+            logger = RunLogger(directory, stream=request.stream)
+    logger.info(
+        f"prompt workflow {request.phase}/{request.epic}/{request.task}: "
+        f"{preflight.entry.title}"
+    )
+    if not request.dry_run:
+        print(f"run:    {state.run_id}")
+    print(f"task:   {preflight.entry.title}")
+
+    selection = _Selection()
+    if continuation.takeover and continuation.existing is not None:
+        next_stage = (continuation.existing.resume or {}).get("next_stage")
+        if isinstance(next_stage, str):
+            selection.resume_position = prompt_stage_position(next_stage)
+            if selection.resume_position is not None:
+                logger.info(f"resume: continuing at {next_stage}")
+    if continuation.from_prompt is not None and not request.dry_run:
+        # H1.3 req 4: position 2 is `task-review-1`; `task-prompt` sorts before it, so the
+        # author record is still reused and the run never re-authors. A bound rather than
+        # skipping the old reviews is load-bearing: their recorded `succeeded` text would
+        # otherwise re-parse as stale findings.
+        selection.forced_position = prompt_stage_position("task-review-1")
+        logger.info("--from-prompt: re-running the review loop from task-review-1")
+    return _Opened(
+        request=request,
+        preflight=preflight,
+        continuation=continuation,
+        base=base,
+        located=located,
+        state=state,
+        directory=directory,
+        logger=logger,
+        selection=selection,
+    )
+
+
+def _phase_author(opened: _Opened) -> _Authored | _Stop:
+    """Run P1 — or reuse the author a resume already recorded — and plan the first review.
+
+    P1 and the first review come from the registry (E4.3). ``rounds=()`` expands to the
+    author plus one review (``task-review-1``) — the unchanged dry-run baseline; the loop
+    re-expands as real verdicts accumulate. A resume that already has a ``succeeded`` author
+    never re-authors: the recorded stage is the review loop's input, so its record (and
+    ``out.txt``) is read instead. ``--from task-prompt`` forces it back on, and a failed
+    author re-runs because its record is not ``succeeded`` (H1.2 req 4).
+    """
+    request = opened.request
+    dry_specs, _dry_briefs = _prompt_plan(
+        config=opened.preflight.resolved_config,
+        toolkit_root=request.aidt.root,
+        target_root=opened.located.target.root,
+        phase=request.phase,
+        epic=request.epic,
+        task=request.task,
+        rel=opened.base.default_rel,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=[],
+    )
+    author = dry_specs["task-prompt"]
+    note_from(opened.selection, author.name, request=request, logger=opened.logger)
+    author_record = opened.state.stage(author.name)
+    reuse_author = (
+        not request.dry_run
+        and author_record is not None
+        and author_record.status == SUCCEEDED
+        and not should_run(opened.selection, opened.state, author.name)
+    )
+    if reuse_author:
+        print(f"stage:  {author.name} [skipped]")
+        rec1 = author_record
+    else:
+        rec1 = run_stage(
+            author,
+            repo_root=opened.located.target.root,
+            toolkit_root=request.aidt.root,
+            runs_root=opened.preflight.runs_root,
+            state=opened.state,
+            logger=opened.logger,
+            agents=opened.located.agents,
+            dry_run=request.dry_run,
+            config=opened.preflight.resolved_config,
+        )
+        print_stage(rec1, repo_root=opened.located.target.root)
+    return _Authored(
+        opened=opened,
+        author=author.name,
+        dry_specs=dry_specs,
+        rec1=rec1,
+        reuse_author=reuse_author,
+    )
+
+
+def _phase_dry_run(authored: _Authored) -> int:
+    """Plan ``task-review-1`` and end the dry run — no Pi, no run, no write (W1.2/Z14).
+
+    The plan is exactly the fresh baseline: the author it already planned plus one review.
+    It never enters the revision loop, and it prints the same ``dry-run complete; Pi not
+    invoked`` line as before.
+    """
+    opened = authored.opened
+    rec2 = run_stage(
+        authored.dry_specs["task-review-1"],
+        repo_root=opened.located.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.preflight.runs_root,
+        state=opened.state,
+        logger=opened.logger,
+        agents=opened.located.agents,
+        dry_run=True,
+        config=opened.preflight.resolved_config,
+    )
+    print(f"stage:  {rec2.name} [{rec2.status}] (planned) model={rec2.model}")
+    print("dry-run complete; Pi not invoked")
+    return 0
+
+
+def _phase_prompt(authored: _Authored) -> _Prompted | _Stop:
+    """Verify the author's output: the ``blocked:`` marker, the prompt path, its budget.
+
+    L1.3: the blocked report is detected **before** ``_resolve_prompt_path`` tries the first
+    line as a path and falls back to the conventional location, so a ``blocked:`` line is
+    never silently ignored. The author stage stays ``succeeded`` (it exited 0 with a valid
+    report); the *run* is what is blocked (exit 3) and no commit, review or fix stage
+    follows. A ``--from-prompt`` route reviews the canonical path it wrote, never the
+    author's stale output. The conciseness budget (L5.3) is the author's postcondition, so
+    it is not re-measured on a resume. Then the run's branch is recorded and saved.
+    """
+
+    opened = authored.opened
+    request = opened.request
+    state = opened.state
+    target = opened.located.target
+    if authored.rec1.status != SUCCEEDED:
+        print(f"task-prompt stage failed: {authored.rec1.error}", file=sys.stderr)
+        _mark_failed(state, opened.directory, authored.rec1.name)
+        return _Stop(1)
+    # H1.3 req 4: a `--from-prompt` continuation reviews the operator's content, so the
+    # author's recorded marker no longer governs the run — re-reading the old line would
+    # re-block it before the supplied prompt was ever reviewed.
+    blocked_reason = (
+        None
+        if opened.continuation.from_prompt is not None
+        else _parse_blocked(_read_out(authored.rec1))
+    )
+    if blocked_reason is not None:
+        reason = blocked_reason or "no reason given"
+        opened.logger.error(f"task-prompt author reported blocked: {reason}")
+        _report_blocked_leftovers(target.root, branch=opened.preflight.branch_name)
+        _mark_blocked(state, opened.directory)
+        print(f"blocked: {reason}", file=sys.stderr)
+        return _Stop(3)
+
+    prompt_path = (
+        target.root / opened.base.default_rel
+        if opened.continuation.from_prompt is not None
+        else _resolve_prompt_path(target.root, authored.rec1, opened.base.default_rel)
+    )
+    if prompt_path is None:
+        print(
+            f"generated task prompt not found at {opened.base.default_rel}",
+            file=sys.stderr,
+        )
+        # H1.2 req 3: name the author. Its record is `succeeded`, but a resume forces from
+        # `next_stage`, so re-authoring is exactly the recovery.
+        _mark_failed(state, opened.directory, authored.author)
+        return _Stop(1)
+    rel = prompt_path.relative_to(target.root).as_posix()
+    print(f"prompt: {rel}")
+    if not authored.reuse_author:
+        budget_reason = _check_conciseness(prompt_path, rel)
+        if budget_reason is not None:
+            # L5.3: a workflow-level quality bound, not a gate. At the default it warns and
+            # the review loop still runs; `--strict` refuses with the stage-failure exit 1,
+            # records FAILED and no gate, and leaves the committed prompt/branch as-is.
+            if request.strict:
+                print(f"refusing (--strict): {budget_reason}", file=sys.stderr)
+                _mark_failed(state, opened.directory, authored.author)
+                return _Stop(1)
+            print(f"warning: {budget_reason}", file=sys.stderr)
+    state.git["branch"] = opened.preflight.branch_name
+    save(opened.directory, state)
+    return _Prompted(authored=authored, prompt_path=prompt_path, rel=rel)
+
+
+def _phase_revise(prompted: _Prompted, loop: _Loop) -> _Stop | None:
+    """Drive the revision loop until it converges, or carry a round's exit code out.
+
+    The loop itself is :func:`_revise_once`'s job (Z23(a)): this phase only owns iteration —
+    round again on a plain ``Continue``, stop on the converged flag, return on a ``Stop``.
+    A converged loop is **not** a stop: the caller runs the post-loop half and returns 0.
+    """
+    while True:
+        outcome = _revise_once(prompted, loop)
+        if isinstance(outcome, Stop):
+            return _Stop(outcome.code)
+        if outcome.converged:
+            return None
+
+
+def _revise_once(prompted: _Prompted, loop: _Loop) -> Continue | Stop:
+    """One bounded review round — the loop's body, as a driver (Z23(a), 06-M1.9 req 3).
+
+    Sequences the round phases and translates their outcomes into the loop protocol at its
+    return edge: a round phase's :class:`_Stop` becomes the loop :class:`Stop` carrying the
+    same exit code, the converged round (an ``Approve`` review) becomes the flagged
+    :class:`Continue`, and any other round outcome is a plain ``Continue``. The enclosing
+    ``while`` inspects only ``Continue``/``Stop`` — never a round phase's result and never
+    its ``_Stop`` marker.
+
+    The fail-closed order is the spec's and is load-bearing: the review, the resume-drift
+    guard, the classification stop, M2, ``Approve``, ``Blocked``, the terminal budget, then
+    the fix batch and its reconcile. Reordering changes which failure fires first when
+    several hold.
+    """
+    reviewed = _phase_round_review(prompted, loop)
+    if isinstance(reviewed, _Stop):
+        return Stop(reviewed.code)
+    guarded = _phase_round_guard(prompted, loop, reviewed)
+    if isinstance(guarded, _Stop):
+        return Stop(guarded.code)
+    classified = _phase_round_classify(prompted, loop, reviewed)
+    if isinstance(classified, _Stop):
+        return Stop(classified.code)
+    contradicted = _phase_round_contradiction(prompted, loop, reviewed)
+    if isinstance(contradicted, _Stop):
+        return Stop(contradicted.code)
+    decided = _phase_round_verdict(prompted, loop, reviewed)
+    if isinstance(decided, _Stop):
+        return Stop(decided.code)
+    if isinstance(decided, _Converged):
+        return Continue(converged=True)
+    batch = _phase_round_batch(prompted, loop, reviewed)
+    if isinstance(batch, _Stop):
+        return Stop(batch.code)
+    fixed = _phase_round_fix(prompted, loop, batch)
+    if isinstance(fixed, _Stop):
+        return Stop(fixed.code)
+    reconciled = _phase_round_reconcile(prompted, loop, batch)
+    if isinstance(reconciled, _Stop):
+        return Stop(reconciled.code)
+    # L4.2 (review follow-up #31): recorded only now that the whole fix batch and its
+    # reconcile ran — a round line printed earlier would outlive a mid-batch stop above.
+    _record_round(
+        loop.rounds, loop.review_index, reviewed.findings_count, batch.fix_stage_count
+    )
+    return Continue()
+
+
+def _phase_round_review(prompted: _Prompted, loop: _Loop) -> _Reviewed | _Stop:
+    """Run (or re-read) this round's review and parse its verdict, findings and partition.
+
+    A resume reconstructs the loop by walking the *recorded* rounds, never by re-running
+    them: a round whose record says ``succeeded`` is skipped and its text re-read, exactly
+    as if it had just run — that is what keeps the verdict, the findings and the round's
+    fix batch real rather than inferred from stage names (H1.2 req 4). ``--from``/
+    ``next_stage`` force a re-run at or after their position; a failed or missing record,
+    or one whose saved output is gone, re-runs by default. Round 1 is deliberately
+    unprimed; every round still receives its evidence pointer (L2.4) and rounds 2+ a
+    delta brief (L2.3).
+    """
+    opened = prompted.opened
+    loop.review_index += 1
+    name = f"task-review-{loop.review_index}"
+    specs, briefs = _prompt_plan(
+        config=opened.preflight.resolved_config,
+        toolkit_root=opened.request.aidt.root,
+        target_root=opened.located.target.root,
+        phase=opened.request.phase,
+        epic=opened.request.epic,
+        task=opened.request.task,
+        rel=prompted.rel,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=loop.fix_batches,
+    )
+    spec = specs[name]
+    note_from(opened.selection, name, request=opened.request, logger=opened.logger)
+    record = opened.state.stage(name)
+    review_ran = True
+    if not should_run(opened.selection, opened.state, name):
+        recorded_text = _read_out(record) or ""
+        if recorded_text.strip():
+            print(f"stage:  {name} [skipped]")
+            loop.review_text = recorded_text
+            review_ran = False
         else:
-            # EXTRACTION.md §3.11 (E8.2): what produced this run. One helper so the five
-            # workflows cannot record different values for one config.
-            config_schema_version, config_hash = config_identity(resolved_config)
-            # W1.2: a plan creates no run — `planned_run` is `create_run` under the
-            # never-saved PLANNED_RUN_ID (identical signature, no write), and the plan's
-            # directory is the `<run dir>` placeholder a real run replaces with run_dir().
-            state = (planned_run if dry_run else create_run)(
-                runs_root,
-                target.root,
-                "prompt",
-                label=label or f"{phase}-{task}",
-                task={"phase": phase, "epic": epic, "task": task, "title": entry.title},
-                strict=strict,
-                branch=branch_name,
-                toolkit_version=__version__,
-                config_schema_version=config_schema_version,
-                config_hash=config_hash,
-            )
-            if dry_run:
-                directory = Path(PLANNED_RUN_DIR_TEXT)
-                logger = NullLogger(stream=stream)
-            else:
-                directory = run_dir(runs_root, state.run_id)
-                logger = RunLogger(directory, stream=stream)
-        logger.info(f"prompt workflow {phase}/{epic}/{task}: {entry.title}")
-        if not dry_run:
-            print(f"run:    {state.run_id}")
-        print(f"task:   {entry.title}")
-
-        # --- stage selection (H1.2 req 4/5) --------------------------------------- #
-        # Two *forcing* positions: `resume.next_stage` (where the failed run stopped) and
-        # `--from` (the explicit override, applied when the loop reaches the named stage).
-        # A stage at or after a position runs even when its record says `succeeded`:
-        # "completed stages are never re-run implicitly" (design §9.4) — both flags are the
-        # explicit override. Everything else keeps its own skip decision, which is exactly
-        # `record is not succeeded`, so a stage that never ran or failed re-runs.
-        # `--from` is applied on *encounter* rather than from an up-front name list, so a
-        # grammar-valid name absent from this run's plan (a fix index that round never had)
-        # degrades as `implement.py` does: no position override, no crash.
-        resume_position: tuple[int, int, int] | None = None
-        forced_position: tuple[int, int, int] | None = None
-        if takeover and existing is not None:
-            next_stage = (existing.resume or {}).get("next_stage")
-            if isinstance(next_stage, str):
-                resume_position = prompt_stage_position(next_stage)
-                if resume_position is not None:
-                    logger.info(f"resume: continuing at {next_stage}")
-        if from_prompt is not None and not dry_run:
-            # H1.3 req 4: the route's own position bound, set by the route itself (the flag
-            # is refused alongside `--from`). Position 2 is `task-review-1`; `task-prompt`
-            # sorts before it, so the author record is still reused and the run never
-            # re-authors. A bound rather than skipping the old reviews is load-bearing: their
-            # recorded `succeeded` text would otherwise re-parse as stale findings.
-            forced_position = prompt_stage_position("task-review-1")
-            logger.info("--from-prompt: re-running the review loop from task-review-1")
-
-        def note_from(name: str) -> None:
-            """Apply the `--from` override when the loop reaches the named stage."""
-            nonlocal forced_position
-            if not dry_run and from_stage is not None and name == from_stage:
-                forced_position = prompt_stage_position(name)
-                logger.info(f"--from {name}: re-running from {name}")
-
-        def should_run(name: str) -> bool:
-            """Whether this invocation runs ``name`` (a resume reuses what succeeded)."""
-            position = prompt_stage_position(name)
-            if position is not None:
-                for bound in (resume_position, forced_position):
-                    if bound is not None and position >= bound:
-                        return True
-            record = state.stage(name)
-            return not (record is not None and record.status == SUCCEEDED)
-
-        # P1 and the first review come from the registry (E4.3). The dry run plans exactly
-        # what it can: `rounds=()` expands to the author plus one review (`task-review-1`),
-        # which is the unchanged dry-run baseline; the full post-phase-02 chain (a review per
-        # round, a reconcile per batch, a review-only terminal review) is what the loop
-        # re-expands above as real verdicts accumulate.
-        dry_specs, _dry_briefs = _prompt_plan(
-            config=resolved_config,
-            toolkit_root=aidt.root,
-            target_root=target.root,
-            phase=phase,
-            epic=epic,
-            task=task,
-            rel=default_rel,
-            max_revisions=loop_max_revisions,
-            rounds=[],
-        )
-        author = dry_specs["task-prompt"]
-
-        # H1.2 req 4: a resume that already has a succeeded author never re-authors — the
-        # recorded stage is the review loop's input, so its record (and `out.txt`) is read
-        # instead. `--from task-prompt` forces it back on, and a failed author re-runs
-        # because its record is not `succeeded`.
-        note_from(author.name)
-        author_record = state.stage(author.name)
-        reuse_author = (
-            not dry_run
-            and author_record is not None
-            and author_record.status == SUCCEEDED
-            and not should_run(author.name)
-        )
-        if reuse_author:
-            print(f"stage:  {author.name} [skipped]")
-            rec1 = author_record
-        else:
-            # L1.3: the task worktree is deterministic, so the blocked report names it
-            # unconditionally and the old before/after branch probe is gone.
-            rec1 = run_stage(
-                author,
-                repo_root=target.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                dry_run=dry_run,
-                config=resolved_config,
-            )
-            print_stage(rec1, repo_root=target.root)
-
-        if dry_run:
-            rec2 = run_stage(
-                dry_specs["task-review-1"],
-                repo_root=target.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                dry_run=True,
-                config=resolved_config,
-            )
-            print(f"stage:  {rec2.name} [{rec2.status}] (planned) model={rec2.model}")
-            print("dry-run complete; Pi not invoked")
-            return 0
-
-        if rec1.status != SUCCEEDED:
-            print(f"task-prompt stage failed: {rec1.error}", file=sys.stderr)
-            _mark_failed(state, directory, rec1.name)
-            return 1
-
-        # L1.3: detect the blocked report before ``_resolve_prompt_path`` tries the first
-        # line as a path and falls back to the conventional location — otherwise a
-        # ``blocked:`` line would be silently ignored whenever the author also left a file.
-        # The author stage stays ``succeeded`` (it exited 0 with a valid report); the *run* is
-        # what is blocked, and no commit, review or fix stage follows.
-        # H1.3 req 4: a `--from-prompt` continuation reviews the operator's content, so the
-        # author's recorded marker no longer governs the run — `--from-prompt` is exactly an
-        # author-``blocked:`` run's forward path, and re-reading the old line would re-block
-        # it before the supplied prompt was ever reviewed.
-        blocked_reason = (
-            None if from_prompt is not None else _parse_blocked(_read_out(rec1))
-        )
-        if blocked_reason is not None:
-            reason = blocked_reason or "no reason given"
-            logger.error(f"task-prompt author reported blocked: {reason}")
-            _report_blocked_leftovers(target.root, branch=branch_name)
-            _mark_blocked(state, directory)
-            print(f"blocked: {reason}", file=sys.stderr)
-            return 3
-
-        # H1.3 req 4: a `--from-prompt` route wrote the supplied content onto the canonical
-        # path, so that is the file `rel`, the evidence bundle and `_commit_reviewed_prompt`
-        # are about; resolving it from the author's old output would review a stale path.
-        prompt_path = (
-            target.root / default_rel
-            if from_prompt is not None
-            else _resolve_prompt_path(target.root, rec1, default_rel)
-        )
-        if prompt_path is None:
+            # A recorded review whose output is gone cannot drive the loop; re-run it
+            # instead of fabricating a verdict from a name.
             print(
-                f"generated task prompt not found at {default_rel}",
+                f"warning: the recorded review `{name}` has no saved output; re-running it.",
                 file=sys.stderr,
             )
-            # H1.2 req 3: name the author. Its record is `succeeded`, but a resume forces
-            # from `next_stage`, so re-authoring is exactly the recovery — the alternative
-            # is a resume that fails again at this line.
-            _mark_failed(state, directory, author.name)
-            return 1
-        rel = prompt_path.relative_to(target.root).as_posix()
-        print(f"prompt: {rel}")
-        # The conciseness budget is the author's postcondition (L5.3), so it is not
-        # re-measured on a resume: a prompt a later stage's failure left behind is not
-        # re-judged by a check the run already passed (and `--strict` must not turn a
-        # resume into a fresh failure).
-        if not reuse_author:
-            budget_reason = _check_conciseness(prompt_path, rel)
-            if budget_reason is not None:
-                # L5.3: a workflow-level quality bound, not a gate. At the default it warns
-                # and the review loop still runs; `--strict` refuses with the stage-failure
-                # exit 1, records FAILED and no gate, and leaves the committed
-                # prompt/branch as-is (design §13/§14; no new gate-decision vocabulary,
-                # L4.2). `next_stage` names the author: re-authoring is the only way a
-                # resume can clear an over-budget prompt.
-                if strict:
-                    print(f"refusing (--strict): {budget_reason}", file=sys.stderr)
-                    _mark_failed(state, directory, author.name)
-                    return 1
-                print(f"warning: {budget_reason}", file=sys.stderr)
-        state.git["branch"] = branch_name
-        save(directory, state)
-
-        verdict: str | None = None
-        review_text = ""
-        # L2.3: ``previous_review_text`` and ``baseline_prompt`` are set only when the round is
-        # followed by fixes. ``review_text`` is reassigned on the next iteration, so the prior
-        # review is carried separately; the baseline is the in-memory snapshot (no per-round
-        # commits exist) taken after this verdict and before the fix stages mutate the prompt.
-        previous_review_text: str | None = None
-        baseline_prompt: str | None = None
-        review_index = 0
-        revisions = 0
-        # L4.2: per-round ``(review_index, findings_count, fix_stage_count)`` telemetry,
-        # accumulated in the loop so the gate detail and run.log carry the real per-round
-        # counts rather than a number reconstructed from stage names.
-        rounds: list[ReviewRound] = []
-        #: The fix batches this run has accumulated, one per fixing round. They are the
-        #: ``prompt`` loop's expansion input (E4.3 req 1/5): each round re-expands the chain
-        #: with the batches known so far, so the stages that have not been reached yet are
-        #: planned but ignored.
-        fix_batches: list[stage_registry.FixBatch] = []
-        while True:
-            review_index += 1
-            name = f"task-review-{review_index}"
-            # This round's stages, expanded by the registry from the batches known so far.
-            # The review stage's prompt, variables and name come from there; so does the
-            # `brief` marker that decides whether this round gets a delta brief.
-            specs, briefs = _prompt_plan(
-                config=resolved_config,
-                toolkit_root=aidt.root,
-                target_root=target.root,
-                phase=phase,
-                epic=epic,
-                task=task,
-                rel=rel,
-                max_revisions=loop_max_revisions,
-                rounds=fix_batches,
+    if review_ran:
+        delta = ""
+        if briefs.get(name) == stage_registry.BRIEF_DELTA:
+            delta = stage_registry.render_delta_brief(
+                previous_review=loop.previous_review_text or "",
+                diff=_brief_diff(
+                    index=loop.review_index, baseline=loop.baseline_prompt,
+                    current=_capture_prompt(prompted.prompt_path), rel=prompted.rel,
+                    verb="baseline", brief_name="delta brief",
+                ),
             )
-            spec = specs[name]
-            note_from(name)
-            # H1.2 req 4: a resume reconstructs the loop by walking the *recorded* rounds,
-            # never by re-running them. A round whose record says `succeeded` is skipped and
-            # its text re-read, exactly as if it had just run — that is what keeps the
-            # verdict, the findings and the round's fix batch real rather than inferred from
-            # stage names (which carry only counts). `--from`/`next_stage` force a re-run at
-            # or after their position; a failed or missing record re-runs by default.
-            record = state.stage(name)
-            review_ran = True
-            if not should_run(name):
-                recorded_text = _read_out(record) or ""
-                if recorded_text.strip():
-                    print(f"stage:  {name} [skipped]")
-                    review_text = recorded_text
-                    review_ran = False
-                else:
-                    # A recorded review whose output is gone cannot drive the loop; re-run
-                    # it instead of fabricating a verdict from a name.
-                    print(
-                        f"warning: the recorded review `{name}` has no saved output; "
-                        "re-running it.",
-                        file=sys.stderr,
-                    )
-            if review_ran:
-                # Round 1 is deliberately unprimed: the registry zeroes the marker on the
-                # first round (L2.3), so the independent first sample cannot anchor on a
-                # previous review. Every round still receives its evidence pointer —
-                # gathered context, not prior findings.
-                delta = ""
-                if briefs.get(name) == stage_registry.BRIEF_DELTA:
-                    delta = stage_registry.render_delta_brief(
-                        previous_review=previous_review_text or "",
-                        diff=_brief_diff(
-                            index=review_index,
-                            baseline=baseline_prompt,
-                            current=_capture_prompt(prompt_path),
-                            rel=rel,
-                            verb="baseline",
-                            brief_name="delta brief",
-                        ),
-                    )
-                pointer = _stage_evidence_pointer(
-                    stage=name,
-                    directory=directory,
-                    repo=target,
-                    entry=entry,
-                    entries=entries,
-                    rel=rel,
-                    roadmap_dir=roadmap_dir,
-                    specs_dir=specs_dir,
-                )
-                rec = run_stage(
-                    _with_pointer(spec, pointer, delta),
-                    repo_root=target.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    config=resolved_config,
-                )
-                print_stage(rec, repo_root=target.root)
-                if rec.status != SUCCEEDED:
-                    print(f"stage {name} failed: {rec.error}", file=sys.stderr)
-                    _mark_failed(state, directory, name)
-                    return 1
-
-                review_text = _read_out(rec) or ""
-                if not review_text.strip():
-                    message = empty_final_message_error(rec)
-                    logger.error(message)
-                    print(f"{message}; stopping.", file=sys.stderr)
-                    _mark_failed(state, directory, name)
-                    return 1
-
-            verdict = parse_verdict(review_text)
-            findings, problems = parse_review_findings(review_text)
-            findings_count = len(findings)
-            if verdict == APPROVE:
-                print(f"verdict: {verdict}")
-            else:
-                print(f"verdict: {verdict or 'ambiguous'} — {findings_summary(findings)}")
-
-            # H1.3 req 2/3: a *fix-cycle* continuation re-opens the recorded rounds. Their
-            # verdicts already decided the blocked run — replaying an `Approve` (M2) or a
-            # `Blocked` here would re-block without a forward path, since the original run
-            # already recorded that decision. A replayed round therefore contributes only
-            # its re-parsed fix batch (and, for the last recorded round, the fix stages and
-            # reconcile the terminal break never let it plan); the continuation's own added
-            # review is what decides this invocation, and it is the `max_revisions`-th
-            # review under `loop_max_revisions`, so L4.1 holds in the continuation too.
-            replay_only = fix_cycle and not review_ran
-
-            # H1.2 req 4: a *skipped* review is the record of what this run decided. If its
-            # re-parsed verdict is now an exit (approve, Blocked, or the terminal budget)
-            # while the run recorded later stages, the loop cannot be rebuilt from its
-            # records — the toolkit's parsers changed between invocations. Fail closed
-            # (exit 4, nothing written by this invocation) rather than "finishing" a run
-            # that still holds a failed stage. A continuation replays deliberately, so the
-            # drift guard does not apply to it.
-            if not review_ran and not replay_only and (
-                verdict in (APPROVE, VERDICT_BLOCKED)
-                or revisions >= loop_max_revisions - 1
-            ):
-                later = _recorded_later_stage(
-                    state, prompt_stage_position(name) or (0, 0, 0)
-                )
-                if later is not None:
-                    print(
-                        f"cannot resume: the recorded review `{name}` now reads "
-                        f"`{verdict or 'ambiguous'}` and would end the run, but the run "
-                        f"recorded `{later}` after it. The loop cannot be rebuilt "
-                        "faithfully from its records; nothing was changed.",
-                        file=sys.stderr,
-                    )
-                    return EXIT_REFUSED
-
-            blocking, could_fix = partition_findings(findings)
-            # G1.1: classification is enforced here, in the prompt review only — the shared
-            # parser stays optional because §8.3's code-review findings carry no `Kind:`.
-            # Deliberately *after* `partition_findings` and *before* the M2/`Approve`/
-            # `Blocked`/terminal branches and the `unparseable` whole-review fallback: a
-            # spec-gap wins over any verdict token, and an unclassified finding must never
-            # reach the fixer even when the rest of the review parsed cleanly. A replayed
-            # recorded round is exempt for the same reason the verdict branches are: a
-            # pre-change run's Kind-less review would otherwise block its own resume.
-            classification = classification_stop(findings)
-            if classification is not None and not replay_only:
-                mechanism, offending = classification
-                headline = _report_classification_stop(
-                    mechanism=mechanism, offending=offending
-                )
-                # The prompt stays uncommitted (no `_commit_reviewed_prompt`), no fix stage
-                # or reconcile is planned, and the gate records the classification as its
-                # `mechanism` — a non-`review-loop` value, so W1's `--resume` refuses this
-                # block instead of offering a fix cycle it cannot satisfy.
-                _record_round(rounds, review_index, findings_count, 0)
-                logger.error(headline)
-                _record_review_outcome(
-                    state,
-                    logger,
-                    verdict=verdict,
-                    revisions=revisions,
-                    max_revisions=loop_max_revisions,
-                    rounds=rounds,
-                    decision="denied",
-                    mechanism=mechanism,
-                )
-                _mark_blocked(state, directory)
-                print(headline, file=sys.stderr)
-                for finding in offending:
-                    print(_finding_text_block(finding), file=sys.stderr)
-                return 3
-            if verdict == APPROVE and blocking and not replay_only:
-                # M2: `Approve` while reporting must-fix/should-fix findings is a
-                # self-contradicting review — the mirror image of `review`'s "requires
-                # changes but no findings could be extracted" refusal. The evidence is not
-                # silently dropped and the verdict is not silently overridden: the run
-                # stops so a human can decide which half of the report to trust. Without
-                # this, E4.5b approved a prompt whose first finding made its central
-                # construction requirement a `TypeError` (2026-11-04).
-                _record_round(rounds, review_index, findings_count, 0)
-                # X2.1 (design §8.1, §17 Z25): the stop keeps what it decides and gains a
-                # diagnosis. `unparsed` is how many of the *blocking* findings carry no parsed
-                # verdict, which is the whole difference between "the reviewer contradicted
-                # itself" and "the reviewer agreed and the parser did not read its verdicts".
-                # The existing substrings (`approved but reported N blocking finding(s)`, the
-                # `findings_summary` breakdown) are kept and the count is appended.
-                unparsed = unparsed_resolution_count(blocking)
-                unread = (
-                    f"; {unparsed} carry no recognised {RESOLUTION_LABEL}: line, so their "
-                    "verdicts were never read"
-                )
-                logger.error(
-                    f"task review approved but reported {len(blocking)} blocking "
-                    f"finding(s){unread}; failing closed."
-                )
-                _record_review_outcome(
-                    state,
-                    logger,
-                    verdict=verdict,
-                    revisions=revisions,
-                    max_revisions=loop_max_revisions,
-                    rounds=rounds,
-                    decision="denied",
-                    mechanism="review-loop",
-                    unparsed_resolutions=unparsed,
-                )
-                _mark_blocked(state, directory)
-                print(
-                    f"task review approved but reported {len(blocking)} blocking "
-                    f"finding(s) ({findings_summary(blocking)}){unread}; a human must "
-                    "settle it.",
-                    file=sys.stderr,
-                )
-                print(review_text, file=sys.stderr)
-                return 3
-            if verdict == APPROVE and not replay_only:
-                # L4.2: an approving round ran no fix stage, so its fix count is 0.
-                _record_round(rounds, review_index, findings_count, 0)
-                break
-            if verdict == VERDICT_BLOCKED and not replay_only:
-                # A `Blocked` verdict means a material ambiguity only a human can settle, so
-                # it short-circuits before any fix stage and before any ``approve_all`` path
-                # can reach the gate or :func:`_commit_reviewed_prompt` — the prompt stays
-                # uncommitted and the run fails closed (design §8.1/§8.3, L2.1). This runs
-                # before ``revisions += 1`` so a Blocked review never spawns a fixer, with or
-                # without parsed findings.
-                _record_round(rounds, review_index, findings_count, 0)
-                logger.error("task review returned Blocked; failing closed.")
-                _record_review_outcome(
-                    state,
-                    logger,
-                    verdict=verdict,
-                    revisions=revisions,
-                    max_revisions=loop_max_revisions,
-                    rounds=rounds,
-                    decision="denied",
-                    mechanism="review-loop",
-                )
-                _mark_blocked(state, directory)
-                print(
-                    "task review returned Blocked; a human must settle it.",
-                    file=sys.stderr,
-                )
-                print(review_text, file=sys.stderr)
-                return 3
-            if not replay_only and revisions >= loop_max_revisions - 1:
-                # The fix budget is spent: the terminal review has now run. There is no further
-                # revision slot, so a residual `Request changes` fails closed rather than being
-                # applied unreviewed — the prompt is left uncommitted for a human to settle, with
-                # this review's findings on stderr. `Blocked` short-circuited above, so it keeps
-                # its own "a human must settle it" message. L4.2 records the gate and the
-                # summary here too: run.log used to stay silent on exactly this symptom.
-                _record_round(rounds, review_index, findings_count, 0)
-                logger.error(
-                    "task review did not approve within the revision budget; run BLOCKED"
-                )
-                _record_review_outcome(
-                    state,
-                    logger,
-                    verdict=verdict,
-                    revisions=revisions,
-                    max_revisions=loop_max_revisions,
-                    rounds=rounds,
-                    decision="denied",
-                    mechanism="review-loop",
-                )
-                _mark_blocked(state, directory)
-                print(
-                    "task review did not approve within the revision budget; failing closed.",
-                    file=sys.stderr,
-                )
-                print(review_text, file=sys.stderr)
-                return 3
-
-            # Capture after the verdict and its Blocked/terminal exits, before the fix
-            # stages run, so the next round's diff is exactly this fix batch's net effect and
-            # not a cumulative diff across rounds (there is no per-round commit to diff against).
-            # H1.2 req 4: only a round that ran *here* has a real pre-fix snapshot. On a
-            # resume the prompt already carries this round's recorded fixes, so capturing
-            # it now would fabricate a baseline — the brief degrades via `_brief_diff(...
-            # baseline=None)` instead.
-            baseline_prompt = _capture_prompt(prompt_path) if review_ran else None
-            previous_review_text = review_text
-            revisions += 1
-            # The round's fix work as registry input (E4.3): one batch, whose partition
-            # (computed above, before the approve/ambiguous exits) selects one stage per
-            # blocking finding, one combined could-fix stage, or the single whole-review
-            # fallback when nothing parsed cleanly.
-            unparseable = not findings or bool(problems)
-            fix_batches.append(
-                stage_registry.FixBatch(
-                    review_text=review_text,
-                    blocking=tuple(blocking),
-                    could_fix=tuple(could_fix),
-                    unparseable=unparseable,
-                )
-            )
-            specs, briefs = _prompt_plan(
-                config=resolved_config,
-                toolkit_root=aidt.root,
-                target_root=target.root,
-                phase=phase,
-                epic=epic,
-                task=task,
-                rel=rel,
-                max_revisions=loop_max_revisions,
-                rounds=fix_batches,
-            )
-            # This batch's stages: everything the expansion put after this round's review and
-            # before the next one — its fix stages plus its single reconcile stage (L3.4).
-            ordered = list(specs)
-            next_review = f"task-review-{review_index + 1}"
-            batch_specs = [
-                specs[stage_name]
-                for stage_name in ordered[
-                    ordered.index(name) + 1 : ordered.index(next_review)
-                ]
-            ]
-            fix_specs = [
-                spec
-                for spec in batch_specs
-                if spec.id != stage_registry.PROMPT_RECONCILE
-            ]
-            (reconcile_spec,) = [
-                spec
-                for spec in batch_specs
-                if spec.id == stage_registry.PROMPT_RECONCILE
-            ]
-            # L4.2: a fixing round's fix count comes from the expansion, so it cannot drift
-            # from the stages that actually run: the fallback is one stage, a parsed review
-            # one per blocking finding plus one combined could-fix stage.
-            fix_stage_count = len(fix_specs)
-
-            # H1.2 req 4: a *skipped* round's rebuilt batch must account for every fix stage
-            # the run recorded for it. The names carry only counts, so the re-parsed batch is
-            # the authority for what runs; a recorded name it cannot reproduce means the loop
-            # cannot be rebuilt faithfully (a parser or budget change between invocations) and
-            # the run refuses instead of silently dropping a stage. Nothing has been written
-            # in this invocation, so the refusal leaves the recorded run untouched.
-            if not review_ran:
-                rebuilt_names = [entry.name for entry in fix_specs]
-                problem = _reconcile_recorded_fixes(
-                    _recorded_fix_names(state, review_index), rebuilt_names
-                )
-                if problem is not None:
-                    print(
-                        f"cannot resume: {problem} for review round {review_index} "
-                        f"({name}); the run's fix batch cannot be rebuilt from its recorded "
-                        "review. Nothing was changed.",
-                        file=sys.stderr,
-                    )
-                    return EXIT_REFUSED
-
-            def execute_fix(spec: StageSpec, banner: str = "") -> bool:
-                """Run one fix stage unless it already succeeded; return its success (H1.2)."""
-                note_from(spec.name)
-                if not should_run(spec.name):
-                    print(f"stage:  {spec.name} [skipped]")
-                    return True
-                if banner:
-                    print(banner)
-                _snapshot_fix_stage(
-                    stage=spec.name, directory=directory, prompt_path=prompt_path
-                )
-                pointer = _stage_evidence_pointer(
-                    stage=spec.name,
-                    directory=directory,
-                    repo=target,
-                    entry=entry,
-                    entries=entries,
-                    rel=rel,
-                    roadmap_dir=roadmap_dir,
-                    specs_dir=specs_dir,
-                )
-                rec_fix = run_stage(
-                    _with_pointer(spec, pointer),
-                    repo_root=target.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    config=resolved_config,
-                )
-                print_stage(rec_fix, repo_root=target.root)
-                if rec_fix.status != SUCCEEDED:
-                    print(f"stage {spec.name} failed: {rec_fix.error}", file=sys.stderr)
-                    _mark_failed(state, directory, spec.name)
-                    return False
-                return True
-
-            if unparseable:
-                if problems:
-                    print(
-                        f"         {len(problems)} finding block(s) did not parse cleanly "
-                        f"({problems[0]}); reworking with the whole review instead"
-                    )
-                for spec in fix_specs:
-                    if not execute_fix(spec):
-                        return 1
-            else:
-                # Blocking findings are fixed one at a time so progress is visible per change;
-                # the non-blocking could-fix findings share a single stage, so they cost one
-                # invocation instead of one each. The registry renders each stage's finding
-                # block into `extra` from the same partition; the loop only reports on it.
-                steps: list[tuple[str, list[ParsedFinding]]] = [
-                    ("finding", [finding]) for finding in blocking
-                ]
-                if could_fix:
-                    steps.append(("combined", could_fix))
-                total = len(steps)
-
-                for index, (spec, (kind, group)) in enumerate(
-                    zip(fix_specs, steps, strict=True), start=1
-                ):
-                    prefix = f"fix {revisions}.{index}/{total}:"
-                    if kind == "finding":
-                        banner = (
-                            f"{prefix} {finding_title(group[0])} "
-                            f"[{group[0].priority}]"
-                        )
-                    else:
-                        noun = "finding" if len(group) == 1 else "findings"
-                        banner = f"{prefix} {len(group)} could-fix {noun} combined"
-                    if not execute_fix(spec, banner):
-                        return 1
-
-            # L3.4: one reconcile stage per fix batch, after the batch and before the next
-            # review. The fixers work one finding at a time and prefer the smallest edit, so the
-            # batch can end internally inconsistent. After L4.1 there is no final fix batch to
-            # reconcile: a review is always the last stage for a non-approving prompt, and
-            # ``max_revisions`` counts review rounds with the last one review-only. Its name
-            # matches neither ``task-review-N`` nor ``task-review-fixes-*`` — the L3.3 snapshot
-            # writer, the ``_fix_round`` regex and the harness's ``fix_status`` branch all
-            # leave it alone.
-            # H1.2 req 4: a resume skips a reconcile that already succeeded, and renders the
-            # brief only when the stage actually runs (a skipped stage's diff is both wasted
-            # work and a warning the operator cannot act on).
-            note_from(reconcile_spec.name)
-            if should_run(reconcile_spec.name):
-                reconcile_render = ""
-                if briefs.get(reconcile_spec.name) == stage_registry.BRIEF_RECONCILE:
-                    reconcile_render = stage_registry.render_reconcile(
-                        review=review_text,
-                        diff=_brief_diff(
-                            index=review_index,
-                            baseline=baseline_prompt,
-                            # Captured here, before run_stage: this is the fix batch's net
-                            # effect, not a diff polluted by the reconcile edit itself.
-                            current=_capture_prompt(prompt_path),
-                            rel=rel,
-                            verb="reconcile",
-                            brief_name="reconcile brief",
-                        ),
-                    )
-                pointer = _stage_evidence_pointer(
-                    stage=reconcile_spec.name,
-                    directory=directory,
-                    repo=target,
-                    entry=entry,
-                    entries=entries,
-                    rel=rel,
-                    roadmap_dir=roadmap_dir,
-                    specs_dir=specs_dir,
-                )
-                rec_reconcile = run_stage(
-                    _with_pointer(reconcile_spec, pointer, reconcile_render),
-                    repo_root=target.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    config=resolved_config,
-                )
-                print_stage(rec_reconcile, repo_root=target.root)
-                if rec_reconcile.status != SUCCEEDED:
-                    print(
-                        f"stage {reconcile_spec.name} failed: {rec_reconcile.error}",
-                        file=sys.stderr,
-                    )
-                    _mark_failed(state, directory, reconcile_spec.name)
-                    return 1
-            else:
-                print(f"stage:  {reconcile_spec.name} [skipped]")
-
-            # L4.2 (review follow-up #31): recorded only now that the whole fix batch and
-            # its reconcile ran — ``fix_stage_count`` is predicted above, and a round line
-            # printed before the batch would outlive a mid-batch ``return 1`` above and
-            # overstate the stages the run actually completed.
-            _record_round(rounds, review_index, findings_count, fix_stage_count)
-
-        verdict_line = f"Review verdict: {verdict or 'ambiguous'}"
-        summary = "\n".join(
-            [
-                f"Task: {phase} {epic} {task} — {entry.title}",
-                f"Prompt: {prompt_path.relative_to(target.root)}",
-                verdict_line,
-            ]
+        pointer = _stage_evidence_pointer(
+            stage=name, directory=opened.directory, repo=opened.located.target,
+            entry=opened.preflight.entry, entries=opened.preflight.entries,
+            rel=prompted.rel, roadmap_dir=opened.preflight.roadmap_dir,
+            specs_dir=opened.preflight.specs_dir,
         )
-        # design §9.4: gates already approved are not re-asked, so a resume that reaches a
-        # run whose `approve-task-prompt` gate is recorded `approved` does not prompt again.
-        already_approved = any(
-            gate.name == GATE and gate.decision == "approved" for gate in state.gates
+        rec = run_stage(
+            _with_pointer(spec, pointer, delta),
+            repo_root=opened.located.target.root, toolkit_root=opened.request.aidt.root,
+            runs_root=opened.preflight.runs_root, state=opened.state,
+            logger=opened.logger, agents=opened.located.agents,
+            config=opened.preflight.resolved_config,
         )
-        if already_approved:
-            print(f"gate:   {GATE} [already approved]")
-            outcome = GateOutcome(GATE, True, "already approved")
-        elif require_approval:
-            outcome = decide(
-                GATE,
-                summary,
-                approve_all=approve_all,
-                skip=skip,
-                deny=deny,
-                gate_default=gate_default,
-            )
-        else:
-            # The prompt is verified by the reviewer above; the human gate is optional and
-            # off by default. Record the auto-decision so state still shows what happened.
-            outcome = GateOutcome(GATE, True, "optional (default)")
-        # H1.3 req 6: report the budget this loop actually ran under — the effective one
-        # for a `--resume` fix-cycle continuation, the resolved `max_revisions` for a fresh
-        # run and for `--from-prompt` (which never claims an extension it did not use), so a
-        # continuation's gate is distinguishable from the blocked run's by its `detail`.
+        print_stage(rec, repo_root=opened.located.target.root)
+        if rec.status != SUCCEEDED:
+            print(f"stage {name} failed: {rec.error}", file=sys.stderr)
+            _mark_failed(opened.state, opened.directory, name)
+            return _Stop(1)
+        loop.review_text = _read_out(rec) or ""
+        if not loop.review_text.strip():
+            message = empty_final_message_error(rec)
+            opened.logger.error(message)
+            print(f"{message}; stopping.", file=sys.stderr)
+            _mark_failed(opened.state, opened.directory, name)
+            return _Stop(1)
+    loop.verdict = parse_verdict(loop.review_text)
+    findings, problems = parse_review_findings(loop.review_text)
+    blocking, could_fix = partition_findings(findings)
+    if loop.verdict == APPROVE:
+        print(f"verdict: {loop.verdict}")
+    else:
+        print(f"verdict: {loop.verdict or 'ambiguous'} — {findings_summary(findings)}")
+    return _Reviewed(
+        name=name, verdict=loop.verdict, findings=findings, problems=problems,
+        findings_count=len(findings), blocking=blocking, could_fix=could_fix,
+        review_ran=review_ran,
+        # H1.3 req 2/3: a fix-cycle continuation's recorded round was already decided by
+        # the blocked run, so it contributes only its re-parsed fix batch.
+        replay_only=opened.continuation.fix_cycle and not review_ran,
+    )
+
+
+def _phase_round_guard(
+    prompted: _Prompted, loop: _Loop, reviewed: _Reviewed
+) -> _Stop | None:
+    """Refuse a resume whose recorded review would now end a run that went further (exit 4).
+
+    H1.2 req 4: a *skipped* review is the record of what this run decided. If its re-parsed
+    verdict is now an exit (approve, ``Blocked``, or the terminal budget) while the run
+    recorded later stages, the loop cannot be rebuilt from its records — the toolkit's
+    parsers changed between invocations. Fail closed, nothing written by this invocation,
+    rather than "finishing" a run that still holds a failed stage. A continuation replays
+    deliberately, so the guard does not apply to it.
+    """
+    if reviewed.review_ran or reviewed.replay_only:
+        return None
+    ends_run = reviewed.verdict in (APPROVE, VERDICT_BLOCKED) or (
+        loop.revisions >= prompted.opened.continuation.loop_max_revisions - 1
+    )
+    if not ends_run:
+        return None
+    later = _recorded_later_stage(
+        prompted.opened.state, prompt_stage_position(reviewed.name) or (0, 0, 0)
+    )
+    if later is None:
+        return None
+    print(
+        f"cannot resume: the recorded review `{reviewed.name}` now reads "
+        f"`{reviewed.verdict or 'ambiguous'}` and would end the run, but the run "
+        f"recorded `{later}` after it. The loop cannot be rebuilt faithfully from its "
+        "records; nothing was changed.",
+        file=sys.stderr,
+    )
+    return _Stop(EXIT_REFUSED)
+
+
+def _phase_round_classify(
+    prompted: _Prompted, loop: _Loop, reviewed: _Reviewed
+) -> _Stop | None:
+    """Stop when a finding's ``Kind:`` is a spec-gap or unclassified (exit 3, G1.1).
+
+    Classification is enforced here, in the prompt review only — the shared parser stays
+    optional because §8.3's code-review findings carry no ``Kind:``. Deliberately *before*
+    the M2/``Approve``/``Blocked``/terminal branches and the unparseable whole-review
+    fallback: a spec-gap wins over any verdict token, and an unclassified finding must never
+    reach the fixer even when the rest of the review parsed cleanly. A replayed recorded
+    round is exempt for the same reason the verdict branches are. The prompt stays
+    uncommitted, and the gate records the classification as its ``mechanism`` — a
+    non-``review-loop`` value, so W1's ``--resume`` refuses this block instead of offering a
+    fix cycle it cannot satisfy.
+    """
+    if reviewed.replay_only:
+        return None
+    classification = classification_stop(reviewed.findings)
+    if classification is None:
+        return None
+    opened = prompted.opened
+    mechanism, offending = classification
+    headline = _report_classification_stop(mechanism=mechanism, offending=offending)
+    _record_round(loop.rounds, loop.review_index, reviewed.findings_count, 0)
+    opened.logger.error(headline)
+    _record_review_outcome(
+        opened.state,
+        opened.logger,
+        verdict=loop.verdict,
+        revisions=loop.revisions,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=loop.rounds,
+        decision="denied",
+        mechanism=mechanism,
+    )
+    _mark_blocked(opened.state, opened.directory)
+    print(headline, file=sys.stderr)
+    for finding in offending:
+        print(_finding_text_block(finding), file=sys.stderr)
+    return _Stop(3)
+
+
+def _phase_round_contradiction(
+    prompted: _Prompted, loop: _Loop, reviewed: _Reviewed
+) -> _Stop | None:
+    """Stop when an ``Approve`` review also reports blocking findings (M2, exit 3).
+
+    ``Approve`` while reporting must-fix/should-fix findings is a self-contradicting review
+    — the mirror image of ``review``'s "requires changes but no findings could be extracted"
+    refusal. The evidence is not silently dropped and the verdict is not silently
+    overridden: the run stops so a human can decide which half of the report to trust.
+    Without this, E4.5b approved a prompt whose first finding made its central construction
+    requirement a ``TypeError`` (2026-11-04). X2.1 (design §8.1, §17 Z25) keeps the existing
+    substrings and appends the count of blocking findings whose verdict line was never read.
+    """
+    if not (reviewed.verdict == APPROVE and reviewed.blocking and not reviewed.replay_only):
+        return None
+    opened = prompted.opened
+    _record_round(loop.rounds, loop.review_index, reviewed.findings_count, 0)
+    unparsed = unparsed_resolution_count(reviewed.blocking)
+    unread = (
+        f"; {unparsed} carry no recognised {RESOLUTION_LABEL}: line, so their "
+        "verdicts were never read"
+    )
+    opened.logger.error(
+        f"task review approved but reported {len(reviewed.blocking)} blocking "
+        f"finding(s){unread}; failing closed."
+    )
+    _record_review_outcome(
+        opened.state,
+        opened.logger,
+        verdict=loop.verdict,
+        revisions=loop.revisions,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=loop.rounds,
+        decision="denied",
+        mechanism="review-loop",
+        unparsed_resolutions=unparsed,
+    )
+    _mark_blocked(opened.state, opened.directory)
+    print(
+        f"task review approved but reported {len(reviewed.blocking)} blocking "
+        f"finding(s) ({findings_summary(reviewed.blocking)}){unread}; a human must "
+        "settle it.",
+        file=sys.stderr,
+    )
+    print(loop.review_text, file=sys.stderr)
+    return _Stop(3)
+
+
+def _phase_round_verdict(
+    prompted: _Prompted, loop: _Loop, reviewed: _Reviewed
+) -> _Converged | _Stop | None:
+    """Resolve the round's verdict: converge on ``Approve``, else ``Blocked`` or the budget.
+
+    In that order: ``Approve`` converges (L4.2 records its round with no fix stage), a
+    ``Blocked`` verdict short-circuits before any fix stage — a material ambiguity only a
+    human can settle, so the prompt stays uncommitted and the run fails closed (design
+    §8.1/§8.3, L2.1) — and a residual ``Request changes`` once the budget is spent is the
+    terminal review: there is no further revision slot, so it fails closed rather than being
+    applied unreviewed. A replayed recorded round is exempt: its verdicts already decided
+    the blocked run.
+    """
+    opened = prompted.opened
+    if reviewed.replay_only:
+        return None
+    if reviewed.verdict == APPROVE:
+        _record_round(loop.rounds, loop.review_index, reviewed.findings_count, 0)
+        return _Converged()
+    if reviewed.verdict == VERDICT_BLOCKED:
+        # Before `revisions += 1`, so a Blocked review never spawns a fixer, with or
+        # without parsed findings.
+        _record_round(loop.rounds, loop.review_index, reviewed.findings_count, 0)
+        opened.logger.error("task review returned Blocked; failing closed.")
         _record_review_outcome(
-            state,
-            logger,
-            verdict=verdict,
-            revisions=revisions,
-            max_revisions=loop_max_revisions,
-            rounds=rounds,
-            decision=outcome.decision,
-            mechanism=outcome.mechanism,
+            opened.state,
+            opened.logger,
+            verdict=loop.verdict,
+            revisions=loop.revisions,
+            max_revisions=opened.continuation.loop_max_revisions,
+            rounds=loop.rounds,
+            decision="denied",
+            mechanism="review-loop",
         )
-        if not outcome.approved:
-            _mark_blocked(state, directory)
-            print(f"gate {GATE} denied ({outcome.mechanism}); stopping.", file=sys.stderr)
-            return 3
+        _mark_blocked(opened.state, opened.directory)
+        print(
+            "task review returned Blocked; a human must settle it.",
+            file=sys.stderr,
+        )
+        print(loop.review_text, file=sys.stderr)
+        return _Stop(3)
+    if loop.revisions >= opened.continuation.loop_max_revisions - 1:
+        _record_round(loop.rounds, loop.review_index, reviewed.findings_count, 0)
+        opened.logger.error(
+            "task review did not approve within the revision budget; run BLOCKED"
+        )
+        _record_review_outcome(
+            opened.state,
+            opened.logger,
+            verdict=loop.verdict,
+            revisions=loop.revisions,
+            max_revisions=opened.continuation.loop_max_revisions,
+            rounds=loop.rounds,
+            decision="denied",
+            mechanism="review-loop",
+        )
+        _mark_blocked(opened.state, opened.directory)
+        print(
+            "task review did not approve within the revision budget; failing closed.",
+            file=sys.stderr,
+        )
+        print(loop.review_text, file=sys.stderr)
+        return _Stop(3)
+    return None
 
-        # The author no longer commits: this is the single commit point for the authored
-        # (initial or reviewed) prompt, in the task worktree on the branch it already has
-        # checked out. Only the owned prompt path is committed.
-        if _commit_reviewed_prompt(target.root, rel, phase, task):
-            logger.info(f"reviewed prompt committed or unchanged: {rel}")
-        else:
-            logger.error(f"failed to commit reviewed prompt {rel}")
+
+def _phase_round_batch(
+    prompted: _Prompted, loop: _Loop, reviewed: _Reviewed
+) -> _Fix | _Stop:
+    """Append this round's fix batch and expand its fix and reconcile stages (E4.3, L3.4).
+
+    The baseline is captured *here*: after the verdict and its ``Blocked``/terminal exits,
+    before the fix stages run, so the next round's diff is exactly this fix batch's net
+    effect and not a cumulative diff across rounds (there is no per-round commit to diff
+    against). On a resume the prompt already carries this round's recorded fixes, so
+    capturing it now would fabricate a baseline — the brief degrades instead. A *skipped*
+    round's rebuilt batch must also account for every fix stage the run recorded for it: a
+    recorded name it cannot reproduce means the loop cannot be rebuilt faithfully, and
+    nothing has been written in this invocation, so the refusal leaves the run untouched.
+    """
+    opened = prompted.opened
+    loop.baseline_prompt = (
+        _capture_prompt(prompted.prompt_path) if reviewed.review_ran else None
+    )
+    loop.previous_review_text = loop.review_text
+    loop.revisions += 1
+    unparseable = not reviewed.findings or bool(reviewed.problems)
+    loop.fix_batches.append(
+        stage_registry.FixBatch(
+            review_text=loop.review_text,
+            blocking=reviewed.blocking,
+            could_fix=reviewed.could_fix,
+            unparseable=unparseable,
+        )
+    )
+    specs, briefs = _prompt_plan(
+        config=opened.preflight.resolved_config,
+        toolkit_root=opened.request.aidt.root,
+        target_root=opened.located.target.root,
+        phase=opened.request.phase,
+        epic=opened.request.epic,
+        task=opened.request.task,
+        rel=prompted.rel,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=loop.fix_batches,
+    )
+    # This batch's stages: everything the expansion put after this round's review and
+    # before the next one — its fix stages plus its single reconcile stage (L3.4).
+    ordered = list(specs)
+    next_review = f"task-review-{loop.review_index + 1}"
+    batch_specs = [
+        specs[stage_name]
+        for stage_name in ordered[ordered.index(reviewed.name) + 1 : ordered.index(next_review)]
+    ]
+    fix_specs = tuple(
+        spec for spec in batch_specs if spec.id != stage_registry.PROMPT_RECONCILE
+    )
+    (reconcile_spec,) = [
+        spec for spec in batch_specs if spec.id == stage_registry.PROMPT_RECONCILE
+    ]
+    if not reviewed.review_ran:
+        rebuilt_names = [spec.name for spec in fix_specs]
+        problem = _reconcile_recorded_fixes(
+            _recorded_fix_names(opened.state, loop.review_index), rebuilt_names
+        )
+        if problem is not None:
             print(
-                f"warning: could not commit the reviewed prompt ({rel}); "
-                "the branch is dirty",
+                f"cannot resume: {problem} for review round {loop.review_index} "
+                f"({reviewed.name}); the run's fix batch cannot be rebuilt from its recorded "
+                "review. Nothing was changed.",
                 file=sys.stderr,
             )
+            return _Stop(EXIT_REFUSED)
+    # L4.2: a fixing round's fix count comes from the expansion, so it cannot drift from
+    # the stages that actually run: the fallback is one stage, a parsed review one per
+    # blocking finding plus one combined could-fix stage.
+    return _Fix(
+        fix_specs=fix_specs,
+        reconcile_spec=reconcile_spec,
+        fix_stage_count=len(fix_specs),
+        briefs=briefs,
+        unparseable=unparseable,
+        problems=reviewed.problems,
+        blocking=reviewed.blocking,
+        could_fix=reviewed.could_fix,
+    )
 
-        # H1.2 req 3: a successful run clears the resume key, so a later `--resume` cannot
-        # continue past a run that already finished.
-        state.status = SUCCEEDED
-        state.resume = {"next_stage": None}
-        save(directory, state)
-        print("prompt workflow complete")
-        print(f"branch: {branch_name}")
-        print(f"prompt: {rel}")
-        return 0
-    finally:
-        run_lock.release()
+
+def _phase_round_fix(prompted: _Prompted, loop: _Loop, batch: _Fix) -> _Stop | None:
+    """Run this batch's fix stages, one per blocking finding plus one combined (E4.3).
+
+    An unparseable review falls back to the single whole-review stage the registry planned;
+    otherwise blocking findings are fixed one at a time so progress is visible per change,
+    and the non-blocking could-fix findings share a single stage, so they cost one
+    invocation instead of one each. The registry renders each stage's finding block into
+    ``extra`` from the same partition; this phase only reports the banner.
+    """
+    if batch.unparseable:
+        if batch.problems:
+            print(
+                f"         {len(batch.problems)} finding block(s) did not parse cleanly "
+                f"({batch.problems[0]}); reworking with the whole review instead"
+            )
+        for spec in batch.fix_specs:
+            if not execute_fix(prompted, spec):
+                return _Stop(1)
+        return None
+    steps: list[tuple[str, list[ParsedFinding]]] = [
+        ("finding", [finding]) for finding in batch.blocking
+    ]
+    if batch.could_fix:
+        steps.append(("combined", batch.could_fix))
+    total = len(steps)
+    for index, (spec, (kind, group)) in enumerate(
+        zip(batch.fix_specs, steps, strict=True), start=1
+    ):
+        prefix = f"fix {loop.revisions}.{index}/{total}:"
+        if kind == "finding":
+            banner = f"{prefix} {finding_title(group[0])} [{group[0].priority}]"
+        else:
+            noun = "finding" if len(group) == 1 else "findings"
+            banner = f"{prefix} {len(group)} could-fix {noun} combined"
+        if not execute_fix(prompted, spec, banner):
+            return _Stop(1)
+    return None
+
+
+def _phase_round_reconcile(
+    prompted: _Prompted, loop: _Loop, batch: _Fix
+) -> _Stop | None:
+    """Run this batch's single reconcile stage, briefed with the batch's net diff (L3.4).
+
+    One reconcile stage per fix batch, after the batch and before the next review: the
+    fixers work one finding at a time and prefer the smallest edit, so the batch can end
+    internally inconsistent. After L4.1 there is no final fix batch to reconcile — a review
+    is always the last stage for a non-approving prompt. Its name matches neither
+    ``task-review-N`` nor ``task-review-fixes-*``, so the L3.3 snapshot writer, the
+    ``_fix_round`` regex and the harness's ``fix_status`` branch all leave it alone. A
+    resume skips a reconcile that already succeeded, and renders the brief only when the
+    stage actually runs.
+    """
+    opened = prompted.opened
+    reconcile = batch.reconcile_spec
+    note_from(opened.selection, reconcile.name, request=opened.request, logger=opened.logger)
+    if not should_run(opened.selection, opened.state, reconcile.name):
+        print(f"stage:  {reconcile.name} [skipped]")
+        return None
+    reconcile_render = ""
+    if batch.briefs.get(reconcile.name) == stage_registry.BRIEF_RECONCILE:
+        reconcile_render = stage_registry.render_reconcile(
+            review=loop.review_text,
+            diff=_brief_diff(
+                index=loop.review_index,
+                baseline=loop.baseline_prompt,
+                # Captured here, before run_stage: this is the fix batch's net effect, not
+                # a diff polluted by the reconcile edit itself.
+                current=_capture_prompt(prompted.prompt_path),
+                rel=prompted.rel,
+                verb="reconcile",
+                brief_name="reconcile brief",
+            ),
+        )
+    pointer = _stage_evidence_pointer(
+        stage=reconcile.name,
+        directory=opened.directory,
+        repo=opened.located.target,
+        entry=opened.preflight.entry,
+        entries=opened.preflight.entries,
+        rel=prompted.rel,
+        roadmap_dir=opened.preflight.roadmap_dir,
+        specs_dir=opened.preflight.specs_dir,
+    )
+    rec_reconcile = run_stage(
+        _with_pointer(reconcile, pointer, reconcile_render),
+        repo_root=opened.located.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.preflight.runs_root,
+        state=opened.state,
+        logger=opened.logger,
+        agents=opened.located.agents,
+        config=opened.preflight.resolved_config,
+    )
+    print_stage(rec_reconcile, repo_root=opened.located.target.root)
+    if rec_reconcile.status != SUCCEEDED:
+        print(
+            f"stage {reconcile.name} failed: {rec_reconcile.error}",
+            file=sys.stderr,
+        )
+        _mark_failed(opened.state, opened.directory, reconcile.name)
+        return _Stop(1)
+    return None
+
+
+def _phase_post_loop(prompted: _Prompted, loop: _Loop) -> int:
+    """The once-per-run tail, after convergence only: gate, record, commit, succeed.
+
+    design §9.4: a gate already recorded ``approved`` is not re-asked, and the human gate is
+    optional and off by default — the prompt was verified by the reviewer above, so the
+    auto-decision is recorded anyway. The recorded outcome reports the budget this loop
+    actually ran under, so a fix-cycle continuation's gate is distinguishable from the
+    blocked run's by its ``detail`` (H1.3 req 6). A denied gate blocks the run (exit 3) and
+    commits nothing; otherwise the reviewed prompt is committed once, the resume key is
+    cleared and the run succeeds (H1.2 req 3).
+    """
+    opened = prompted.opened
+    request = opened.request
+    state = opened.state
+    logger = opened.logger
+    verdict_line = f"Review verdict: {loop.verdict or 'ambiguous'}"
+    summary = "\n".join(
+        [
+            f"Task: {request.phase} {request.epic} {request.task} — {opened.preflight.entry.title}",
+            f"Prompt: {prompted.prompt_path.relative_to(opened.located.target.root)}",
+            verdict_line,
+        ]
+    )
+    already_approved = any(
+        gate.name == GATE and gate.decision == "approved" for gate in state.gates
+    )
+    if already_approved:
+        print(f"gate:   {GATE} [already approved]")
+        outcome = GateOutcome(GATE, True, "already approved")
+    elif request.require_approval:
+        outcome = decide(
+            GATE,
+            summary,
+            approve_all=request.approve_all,
+            skip=set(request.skip_gates),
+            deny=set(request.deny_gates),
+            gate_default=request.gate_default,
+        )
+    else:
+        # The prompt is verified by the reviewer; the human gate is off by default. Record
+        # the auto-decision so state still shows what happened.
+        outcome = GateOutcome(GATE, True, "optional (default)")
+    _record_review_outcome(
+        state,
+        logger,
+        verdict=loop.verdict,
+        revisions=loop.revisions,
+        max_revisions=opened.continuation.loop_max_revisions,
+        rounds=loop.rounds,
+        decision=outcome.decision,
+        mechanism=outcome.mechanism,
+    )
+    if not outcome.approved:
+        _mark_blocked(state, opened.directory)
+        print(f"gate {GATE} denied ({outcome.mechanism}); stopping.", file=sys.stderr)
+        return 3
+
+    # The author no longer commits: this is the single commit point for the authored
+    # (initial or reviewed) prompt, in the task worktree on the branch it already has
+    # checked out. Only the owned prompt path is committed.
+    if _commit_reviewed_prompt(opened.located.target.root, prompted.rel, request.phase, request.task):
+        logger.info(f"reviewed prompt committed or unchanged: {prompted.rel}")
+    else:
+        logger.error(f"failed to commit reviewed prompt {prompted.rel}")
+        print(
+            f"warning: could not commit the reviewed prompt ({prompted.rel}); "
+            "the branch is dirty",
+            file=sys.stderr,
+        )
+    state.status = SUCCEEDED
+    state.resume = {"next_stage": None}
+    save(opened.directory, state)
+    print("prompt workflow complete")
+    print(f"branch: {opened.preflight.branch_name}")
+    print(f"prompt: {prompted.rel}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# The hoisted in-function helpers (06-M1.9 req 4)
+# --------------------------------------------------------------------------- #
+
+
+def note_from(
+    selection: _Selection, name: str, *, request: _Request, logger: RunLogger | NullLogger
+) -> None:
+    """Apply the ``--from`` override when the run reaches the named stage (H1.2 req 5).
+
+    ``--from`` is applied on *encounter* rather than from an up-front name list, so a
+    grammar-valid name absent from this run's plan (a fix index that round never had)
+    degrades as ``implement.py`` does: no position override, no crash. Hoisted from a
+    ``nonlocal`` closure, so the position it forces is threaded explicitly through
+    :class:`_Selection`.
+    """
+    if not request.dry_run and request.from_stage is not None and name == request.from_stage:
+        selection.forced_position = prompt_stage_position(name)
+        logger.info(f"--from {name}: re-running from {name}")
+
+
+def should_run(selection: _Selection, state: RunState, name: str) -> bool:
+    """Whether this invocation runs ``name``: a resume reuses what already succeeded.
+
+    A stage at or after a forcing position runs even when its record says ``succeeded``:
+    "completed stages are never re-run implicitly" (design §9.4) — both flags are the
+    explicit override. Everything else keeps its own skip decision, which is exactly
+    ``record is not succeeded``, so a stage that never ran or failed re-runs.
+    """
+    position = prompt_stage_position(name)
+    if position is not None:
+        for bound in (selection.resume_position, selection.forced_position):
+            if bound is not None and position >= bound:
+                return True
+    record = state.stage(name)
+    return not (record is not None and record.status == SUCCEEDED)
+
+
+def execute_fix(prompted: _Prompted, spec: StageSpec, banner: str = "") -> bool:
+    """Run one fix stage unless it already succeeded; return its success (H1.2 req 4).
+
+    The order is load-bearing: the ``--from``/resume decision first (a skipped stage
+    renders no banner and takes no snapshot), then the banner, then the L3.3 input snapshot,
+    then the L2.4 evidence pointer. A stage that does not succeed records ``FAILED`` through
+    :func:`_mark_failed`, so the caller only decides to return 1.
+    """
+    opened = prompted.opened
+    note_from(opened.selection, spec.name, request=opened.request, logger=opened.logger)
+    if not should_run(opened.selection, opened.state, spec.name):
+        print(f"stage:  {spec.name} [skipped]")
+        return True
+    if banner:
+        print(banner)
+    _snapshot_fix_stage(
+        stage=spec.name, directory=opened.directory, prompt_path=prompted.prompt_path
+    )
+    pointer = _stage_evidence_pointer(
+        stage=spec.name,
+        directory=opened.directory,
+        repo=opened.located.target,
+        entry=opened.preflight.entry,
+        entries=opened.preflight.entries,
+        rel=prompted.rel,
+        roadmap_dir=opened.preflight.roadmap_dir,
+        specs_dir=opened.preflight.specs_dir,
+    )
+    rec_fix = run_stage(
+        _with_pointer(spec, pointer),
+        repo_root=opened.located.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.preflight.runs_root,
+        state=opened.state,
+        logger=opened.logger,
+        agents=opened.located.agents,
+        config=opened.preflight.resolved_config,
+    )
+    print_stage(rec_fix, repo_root=opened.located.target.root)
+    if rec_fix.status != SUCCEEDED:
+        print(f"stage {spec.name} failed: {rec_fix.error}", file=sys.stderr)
+        _mark_failed(opened.state, opened.directory, spec.name)
+        return False
+    return True
