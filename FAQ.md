@@ -122,6 +122,14 @@ commit** stamp — read the stamp before trusting a claim.
   that), what a server's `exposure` does to reach, why Pi activates `codemode` behind your
   back, where `mcp.json` files come from, why `mcp_config:` / `--mcp-config` is not Pi's own
   flag, and what actually blocks MCP.
+- [Gates — approval gates, verification gates, and the gate commands in between](docs/faq/gates.md)
+  — the two kinds of gate that really exist (`gates[]` human decisions vs `gate_outcomes[]`
+  command observations), the switches that decide a human gate (`--yes`, `--skip-gates`,
+  `--deny-gates`, `--gate-default`, `AIDW_GATE_DEFAULT`) and every `mechanism` recorded in
+  `state.json`, how `aidw gate run <key> -- <command>` decides to cite instead of re-run (content
+  tree, `--ignore` scope, the two-writer `state.json` lock), the stages people call "gated" that
+  are not gates, and `mythical-forge`'s `## Gate commands` file as the worked example of a target
+  repo's contract.
 
 ---
 
