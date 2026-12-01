@@ -36,11 +36,18 @@ from pathlib import Path
 
 import yaml
 
-# ``load_target_config`` is the one target-config loader (``gates_heading`` is read from the
-# **target's** ``<repo_root>/aidw/config.yaml``, never the toolkit root — AGENTS.md "Two roots").
+# ``load_target_config`` is the one target-config loader and ``resolve_config_path`` the one
+# place ``<aidw_dir>/config.yaml`` is composed (``gates_heading`` is read from the
+# **target's** config, never the toolkit root — AGENTS.md "Two roots"; 07-C2.1's
+# ``aidw.config.yaml`` pointer can relocate it, so the file is never composed here).
 # ``aidw.target_config`` imports ``aidw.config``/``aidw.verification`` only, so there is no
 # cycle back into this module.
-from aidw.target_config import load_target_config
+from aidw.target_config import load_target_config, resolve_config_path
+
+# 07-C2.1 (design §17 Z35): the conventions channel is the one place that must follow the
+# pointer *internally* — its read has no caller-supplied directory, unlike the prompt
+# shadow tree. ``aidw.paths`` imports no ``aidw`` module, so this adds no cycle.
+from aidw.paths import resolve_aidw_dir
 
 _POSITIONAL = re.compile(r"\$(\d+)")
 # The capture group is the *inner* frontmatter text: :func:`strip_frontmatter` ignores it,
@@ -145,7 +152,10 @@ GATE_PROMPTS: frozenset[str] = frozenset(
 
 #: The D16 sources, relative to the **target** repo root and in D16 order: the root
 #: ``AGENTS.md`` first, then the optional ``aidw/conventions.md`` (EXTRACTION.md §3.4/§3.8).
-#: It is a fixed pair of paths, deliberately not a ``paths.*`` config entry (D16). Both
+#: It is a fixed pair of paths, deliberately not a ``paths.*`` config entry (D16); the
+#: second entry's ``aidw/`` prefix is resolved against the **resolved aidw directory** at
+#: read time (07-C2.1, design §17 Z35), so a relocating ``aidw.config.yaml`` pointer moves
+#: the file without changing this literal pair. Both
 #: stay here even though C1.1's default injection only appends the second: the sources list
 #: is the *channel*, and :func:`resolved_gate_block` needs the root ``AGENTS.md``'s
 #: gate-commands section (C1.2/C1.3 depend on it — the evidence bundle and the stage-prompt
@@ -240,14 +250,40 @@ AGENTS_MD_MARKER = "append_agents_md"
 CONVENTIONS_HEADER = "## Repo conventions ({source})"
 
 
+def _repo_relative_label(repo_root: Path, path: Path) -> str:
+    """``path`` as a repo-relative POSIX string, or its absolute form when outside.
+
+    The label is what the injected block and the evidence bundle name as the source of a
+    conventions file, so it has to follow the file: ``aidw/conventions.md`` at the default
+    location, ``<aidw_dir>/conventions.md`` when 07-C2.1's pointer relocated it.
+    """
+    try:
+        return path.relative_to(Path(repo_root).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def read_conventions_sources(repo_root: Path) -> tuple[tuple[str, str], ...]:
     """The target repo's convention files that carry content, in D16 order.
 
-    Reads ``<repo_root>/AGENTS.md`` then ``<repo_root>/aidw/conventions.md``
+    Reads ``<repo_root>/AGENTS.md`` then ``<aidw_dir>/conventions.md``
     (EXTRACTION.md §3.8, D16) and returns ``(relative source, text)`` pairs with each
     file's content **verbatim and whole**. Absence is never an error: a missing,
     unreadable or empty file is simply not returned, so "a repo with no conventions yet"
     (§3.4) contributes nothing rather than a placeholder or a raise.
+
+    ``<aidw_dir>`` is 07-C2.1's resolved directory (design §17 Z35): ``aidw/`` with no
+    pointer, the pointer's directory with one. ``conventions.md`` follows the pointer
+    because it belongs to the same **whole convention** as ``config.yaml`` and
+    ``prompts/``, and because it is where a repo's gate commands live (R10/R14) — leaving
+    it behind would split the very channel D16 keeps whole. ``CONVENTIONS_SOURCES`` stays
+    the literal two-source pair (no ``paths.*`` key, D16): its second entry is resolved
+    against the aidw directory here, at read time, never re-baselined.
+
+    A **bad pointer** degrades exactly like an absent file (the documented
+    never-fail-on-config contract): the directory it names holds no readable
+    ``conventions.md``, so the source contributes nothing. The pointer's refusal is the
+    config preflight's and ``aidw doctor``'s to report, never this channel's.
 
     This is the single conventions channel: the five-prompt injection
     (:func:`inject_repo_conventions`) and the prompt workflow's evidence bundle
@@ -260,10 +296,25 @@ def read_conventions_sources(repo_root: Path) -> tuple[tuple[str, str], ...]:
     breaks only after extraction (AGENTS.md "Two roots"). Pure — the source files are
     only read, never written or created.
     """
+    resolved_aidw_dir = resolve_aidw_dir(Path(repo_root))
+    aidw_dir = resolved_aidw_dir.usable_path()
     sources: list[tuple[str, str]] = []
     for relative in CONVENTIONS_SOURCES:
+        if relative == AGENTS_MD_SOURCE:
+            candidate = Path(repo_root) / relative
+            label = relative
+        elif aidw_dir is None:
+            # A malformed pointer resolves no usable directory (07-C2.1 req 3, Z35): the
+            # source contributes nothing, exactly as an absent file does, rather than
+            # reading the legacy `<target>/aidw/conventions.md`. `AidwDir.usable_path()`
+            # is the one expression of that rule; the pointer's refusal is the config
+            # preflight's and `aidw doctor`'s to report, never this channel's.
+            continue
+        else:
+            candidate = aidw_dir / Path(relative).name
+            label = _repo_relative_label(Path(repo_root), candidate)
         try:
-            text = (Path(repo_root) / relative).read_text(encoding="utf-8")
+            text = candidate.read_text(encoding="utf-8")
         # UnicodeDecodeError is a ValueError, not an OSError (issue #113): a
         # conventions file with non-UTF-8 bytes must degrade to "no conventions" like
         # an unreadable one, not crash every §3.8 stage and the evidence bundle. The
@@ -272,7 +323,7 @@ def read_conventions_sources(repo_root: Path) -> tuple[tuple[str, str], ...]:
         except (OSError, UnicodeDecodeError):
             continue
         if text.strip():
-            sources.append((relative, text))
+            sources.append((label, text))
     return tuple(sources)
 
 
@@ -285,11 +336,14 @@ def resolved_gate_block(repo_root: Path) -> str | None:
     section :func:`gates_section` extracts under a heading from :data:`GATES_HEADINGS` or the
     target's configured ``gates_heading``; the sections are joined verbatim in that order.
 
-    The ``gates_heading`` value is loaded from **this target's** ``<repo_root>/aidw/config.yaml``
-    (never the toolkit root — in a self-hosted run the two coincide, so a wrong-root read would
-    pass every test here and break only after extraction, AGENTS.md "Two roots"). A missing or
-    malformed config simply contributes no declared heading, so the bundle never fails on it
-    (L2.4 requirement 4).
+    The ``gates_heading`` value is loaded from **this target's** config — composed once by
+    :func:`aidw.target_config.resolve_config_path`, so the 07-C2.1 ``aidw.config.yaml``
+    pointer's ``<aidw_dir>/config.yaml`` is the same file the workflows read (never the
+    toolkit root — in a self-hosted run the two coincide, so a wrong-root read would pass
+    every test here and break only after extraction, AGENTS.md "Two roots"). A missing or
+    malformed config — and a bad pointer, whose refusal is the preflight's and ``aidw
+    doctor``'s to report — simply contributes no declared heading, so the bundle never
+    fails on it (L2.4 requirement 4).
 
     Returns ``None`` — deliberately **not** a sentinel string — when no source exists or none
     carries a recognised heading. The two consumers differ on purpose: the evidence bundle maps
@@ -297,7 +351,7 @@ def resolved_gate_block(repo_root: Path) -> str | None:
     leaves the text byte-identically unchanged (there is no stage prompt degrade note — that is
     a different consumer). Pure: the sources and the config are only read.
     """
-    declared = load_target_config(Path(repo_root) / "aidw" / "config.yaml")
+    declared = load_target_config(resolve_config_path(Path(repo_root)).path)
     extra_heading = declared.gates_heading
     blocks = [
         block

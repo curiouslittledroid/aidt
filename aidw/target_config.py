@@ -34,6 +34,13 @@ config:
   :func:`ensure_write_targets` (E3.7), which take a resolved config and a target root;
   the loader never stats a path.
 
+07-C2.1 adds **config discovery** (design §12.1/§17 Z35, ``docs/chain-contract.md`` §2.1):
+:func:`resolve_config_path` is the one place ``<aidw_dir>/config.yaml`` is composed — the
+``aidw_dir`` itself comes from :func:`aidw.paths.resolve_aidw_dir`, the optional
+``<target>/aidw.config.yaml`` pointer — and :func:`load_and_resolve` is the single
+load+resolve entry point. :func:`resolve_workflow_config` survives as the workflows' seam
+and delegates to it, so the shared preflight's refusal contract is unchanged.
+
 Validation is fail-closed: **unknown keys are errors at every object level**, wrong types
 name the offending field path, and a missing ``schema_version`` (when a config file
 exists) or a label entry without ``color``/``description`` is an error. Issues reuse
@@ -86,6 +93,21 @@ from packaging.version import InvalidVersion, Version
 # ``thinking`` override (E4.6) must accept exactly the levels an agent config accepts, and a
 # second literal tuple would let the two drift.
 from aidw.config import ERROR, THINKING_LEVELS, Issue, format_issues
+
+# 07-C2.1 (design §12.1/§17 Z35): the aidw-directory resolution is a **leaf** in
+# ``aidw.paths`` (that module imports no other ``aidw`` module), so importing it here does
+# not breach the layering this module's ``ConfigDefaults`` note protects. That rule is
+# about not deriving the ``repo:`` defaults from ``TargetRepo``'s dataclass, which would
+# collapse two deliberately separate homes into one; the pointer resolution is shared data,
+# not a default.
+from aidw.paths import (
+    AIDW_DIR_KEY,
+    PROVENANCE_ABSENT,
+    PROVENANCE_DEFAULT,
+    PROVENANCE_POINTER,
+    AidwDir,
+    resolve_aidw_dir,
+)
 
 # S1.1: ``normalise_ignore`` is the one rule for "a repo-relative path prefix" — the gate
 # CLI's ``--ignore`` scope, ``tree_identity``'s declared scope and a stage's ``when_paths``
@@ -1196,8 +1218,10 @@ class ConfigDefaults:
 
     ``aidw.paths.TargetRepo`` carries the same two ``repo:`` literals as frozen dataclass
     defaults. That is a second home *by design* until E4/E5 wire the resolved config
-    through: this module must not import ``aidw.paths`` (layering), so the equality is
-    pinned by the tests rather than derived from one shared constant.
+    through: this module deliberately does not import ``TargetRepo``/``ToolkitPaths``, so
+    the equality is pinned by the tests rather than derived from one shared constant. (The
+    one ``aidw.paths`` import this module does have is 07-C2.1's leaf pointer resolution,
+    :func:`aidw.paths.resolve_aidw_dir` — shared data, never a default value.)
 
     ``paths.agent_configs_dir`` and G1.3's ``paths.specs_dir`` are deliberately absent from
     the seeded block even though the fields exist (§3.4's ``paths:`` example does not name
@@ -1355,7 +1379,10 @@ def _workflow_value(workflow: WorkflowConfig, key: str) -> list[Any]:
 
 
 def resolve_config(
-    declared: TargetConfig, *, overrides: ConfigOverrides | None = None
+    declared: TargetConfig,
+    *,
+    overrides: ConfigOverrides | None = None,
+    agent_configs_dir_default: str | None = None,
 ) -> ResolvedConfig:
     """Merge toolkit defaults under ``declared``, recording each value's source (§3.4).
 
@@ -1363,6 +1390,15 @@ def resolve_config(
     declared > :data:`TOOLKIT_DEFAULTS` > *unset* (``value is None`` and ``source is
     None``). ``source`` is exactly ``override``/``config``/``default``; there is no
     fourth label.
+
+    ``agent_configs_dir_default`` is 07-C2.1's **additive** default for the one leaf a
+    *pointer* relocates: when a target repo's ``aidw.config.yaml`` names an ``aidw_dir``,
+    :func:`load_and_resolve` passes ``<aidw_dir>/agent-configs`` here and the leaf resolves
+    ``source == "default"`` — which is what makes :func:`validate_paths` and
+    :func:`agent_configs_override` see it with no signature change (design §17 Z35). A
+    declared ``paths.agent_configs_dir`` still wins (``config`` beats ``default``), and
+    ``None`` — the no-pointer case, and what every other caller passes — leaves the leaf
+    unset exactly as before (N1).
 
     Declared-ness, never value equality, decides ``config``: a config that explicitly sets
     ``max_revisions: 3`` resolves with ``source == "config"`` even though the default is
@@ -1402,12 +1438,18 @@ def resolve_config(
         )
 
     for name in PATH_FIELDS:
+        default_value = getattr(defaults.paths, name)
+        # 07-C2.1: the pointer's ``<aidw_dir>/agent-configs`` is a *default*, never a
+        # second code path — the merge labels it ``source == "default"`` and a declared
+        # value still beats it. Every other field keeps its toolkit default.
+        if name == "agent_configs_dir" and agent_configs_dir_default is not None:
+            default_value = agent_configs_dir_default
         merge.leaf(
             f"paths.{name}",
             declared_value=(
                 getattr(declared.paths, name) if declared.paths is not None else None
             ),
-            default_value=getattr(defaults.paths, name),
+            default_value=default_value,
         )
 
     declared_markers = (
@@ -1523,6 +1565,225 @@ def config_identity(resolved: ResolvedConfig) -> tuple[int | None, str]:
     return schema_version, f"{CONFIG_HASH_PREFIX}{digest}"
 
 
+# --------------------------------------------------------------------------- #
+# Config discovery: the aidw directory and the config path (07-C2.1, §17 Z35)
+# --------------------------------------------------------------------------- #
+
+#: The pointer's default ``agent-configs`` directory name (design §17 Z35): with a pointer
+#: the whole convention moves, so the agent-config override directory defaults to
+#: ``<aidw_dir>/agent-configs`` instead of staying unset (N1's unset rule is the
+#: **no-pointer** case only).
+AGENT_CONFIGS_DIRNAME = "agent-configs"
+
+
+@dataclass(frozen=True)
+class ConfigPath:
+    """Where the target config lives, which pointer decided it, and any refusal.
+
+    ``path`` is always populated so a caller can hand it to :func:`load_target_config`
+    (which treats a missing file as the valid defaults case); ``provenance`` is one of
+    :data:`aidw.paths.PROVENANCES` and is what ``aidw doctor`` renders. ``aidw_dir`` is
+    the whole resolution — the relocated prompts/``conventions.md``/``agent-configs``
+    live there too, so consumers read the same decision instead of re-deriving it.
+
+    ``issues`` is empty when the discovery succeeded. A non-empty tuple means a **bad
+    pointer** and the caller must refuse (exit 2) instead of reading ``path``: never a
+    fallback to the default location (design §17 Z35). They are ordinary
+    :class:`aidw.config.Issue` ``ERROR``s — there is no exception type for this.
+    """
+
+    path: Path
+    provenance: str
+    aidw_dir: AidwDir
+    issues: tuple[Issue, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        """True when discovery produced a path a caller may read."""
+        return not self.issues
+
+
+def _missing_pointer_config_message(
+    pointer: Path, config_path: Path, aidw_dir: Path
+) -> str:
+    """The one refusal for a pointer whose directory holds no ``config.yaml``.
+
+    Names **both** the pointer file and the missing path, and says what to create — the
+    same shape :func:`aidw.paths.resolve_aidw_dir` gives a missing directory, so the two
+    halves of a bad pointer read alike.
+    """
+    return (
+        f"`{AIDW_DIR_KEY}` in `{pointer}` names the aidw directory {aidw_dir}, whose "
+        f"config file {config_path} does not exist; a `config.yaml` is required in the "
+        "aidw directory a pointer names, or remove the pointer to use the default "
+        "location — there is no fallback (design §17 Z35)"
+    )
+
+
+def pointer_issues(aidw_dir: AidwDir) -> tuple[Issue, ...]:
+    """The pointer's own refusals as config ``ERROR``s (07-C2.1 req 3, design §17 Z35).
+
+    One place for the conversion every consumer of a pointer refusal needs —
+    :func:`resolve_config_path` for the config ladder and the commands that report a
+    resolution (``aidw prompts list``/``check``) — so a malformed pointer reads the same
+    way wherever it is refused. The ``source`` is the pointer file itself: it is the one
+    file the operator edits, and the loader's ``path.name`` convention applies to it.
+
+    ``AidwDir`` carries plain strings because :mod:`aidw.paths` imports no ``aidw``
+    module; this is the boundary that turns them into :class:`aidw.config.Issue`. Pure:
+    no I/O, no mutation, and an empty ``problems`` tuple yields no issues at all.
+    """
+    pointer = aidw_dir.pointer
+    source = pointer.name if pointer is not None else CONFIG_FILENAME
+    return tuple(Issue(ERROR, source, message) for message in aidw_dir.problems)
+
+
+def resolve_config_path(target_root: Path) -> ConfigPath:
+    """Resolve the target config's path and provenance (07-C2.1, design §17 Z35).
+
+    The **only** place ``<aidw_dir>/config.yaml`` is composed, so every consumer —
+    :func:`load_and_resolve` for the five workflows, :func:`aidw.prompts.resolved_gate_block`,
+    ``aidw tasks``, ``aidw config show`` and ``aidw doctor`` — reads the same file the
+    workflows read. Composing it anywhere else is how ``config show``/the gate heading/
+    doctor would silently disagree with the config a run actually used.
+
+    Three cases, exactly (``docs/chain-contract.md`` §2.1):
+
+    * ``pointer`` — ``<target>/aidw.config.yaml`` exists. ``path`` is
+      ``<aidw_dir>/config.yaml`` and the pointer's own refusals (unreadable, wrong shape,
+      unknown key, non-string ``aidw_dir``, missing directory) or a missing config file
+      are this call's ``issues``. A bad pointer is **never** rendered as ``absent``.
+    * ``default`` — no pointer and ``<target>/aidw/config.yaml`` exists.
+    * ``absent`` — no pointer and no ``<target>/aidw/config.yaml``: the §3.4 config-less
+      repo, which is valid and resolves the toolkit defaults.
+
+    Pure apart from reading the one pointer file and one existence check: no writes, no
+    process spawns, and it never raises for a bad pointer — the refusal is *returned*, so
+    ``aidw doctor`` can report it on its two target-side lines and the workflows can exit 2
+    through ``format_issues`` like every other config refusal.
+    """
+    aidw_dir = resolve_aidw_dir(Path(target_root))
+    config_path = aidw_dir.path / CONFIG_FILENAME
+
+    if aidw_dir.from_pointer:
+        provenance = PROVENANCE_POINTER
+    elif config_path.is_file():
+        provenance = PROVENANCE_DEFAULT
+    else:
+        provenance = PROVENANCE_ABSENT
+
+    pointer = aidw_dir.pointer
+    # Every refusal names the pointer file itself (:func:`pointer_issues`): it is the one
+    # file the operator edits, and the ``source`` is the loader's ``path.name`` convention.
+    issues = list(pointer_issues(aidw_dir))
+    source = pointer.name if pointer is not None else CONFIG_FILENAME
+    if (
+        not issues
+        and provenance == PROVENANCE_POINTER
+        and pointer is not None
+        and not config_path.is_file()
+    ):
+        issues.append(
+            Issue(
+                ERROR,
+                source,
+                _missing_pointer_config_message(pointer, config_path, aidw_dir.path),
+            )
+        )
+
+    return ConfigPath(
+        path=config_path, provenance=provenance, aidw_dir=aidw_dir, issues=tuple(issues)
+    )
+
+
+def _pointer_agent_configs_default(
+    target_root: Path, aidw_dir: AidwDir
+) -> str | None:
+    """The ``paths.agent_configs_dir`` default a pointer installs, or ``None`` (N1, Z35).
+
+    With no pointer the leaf stays **unset** (N1: a repo with no such folder never fails
+    the read-path check), which is also what keeps the config-less :class:`ResolvedConfig`
+    byte-identical — and ``config_hash`` stable — for every repo that has no pointer.
+
+    With a pointer the whole convention moved, so ``<aidw_dir>/agent-configs`` is the
+    default. It is returned as a **repo-relative** string when the directory lives under
+    ``target_root`` (the normal case) and as an absolute one otherwise, which is exactly
+    what ``_target_path`` resolves; values are never resolved to a second code path, they
+    are passed to :func:`resolve_config` as a ``source == "default"`` leaf so
+    :func:`validate_paths` and :func:`agent_configs_override` both see it.
+    """
+    if not aidw_dir.from_pointer or aidw_dir.problems:
+        return None
+    path = aidw_dir.path / AGENT_CONFIGS_DIRNAME
+    try:
+        return path.relative_to(Path(target_root).resolve()).as_posix()
+    except ValueError:
+        # An absolute `aidw_dir` outside the target tree: absolute wins, as for any path.
+        return str(path)
+
+
+def load_and_resolve(
+    target_root: Path,
+    *,
+    toolkit_version: str | None = None,
+    overrides: ConfigOverrides | None = None,
+) -> tuple[ResolvedConfig | None, list[Issue]]:
+    """Discover, load, fail-closed and resolve a target config (07-C2.1, E4.3).
+
+    The single load+resolve entry point. :func:`resolve_workflow_config` is the workflows'
+    seam and delegates here unchanged, so the five preflights keep exactly one refusal
+    order; ``aidw tasks``/``aidw config show`` call it with ``toolkit_version=None``
+    because they never ran the compatibility check and still must not.
+
+    The ladder, in order, every refusal an exit-2 config/usage error (design §14) before
+    any run record or worktree, ``--dry-run`` included:
+
+    1. :func:`resolve_config_path` — a **bad pointer** (missing directory or config file,
+       non-mapping, unknown key, non-string ``aidw_dir``) is returned as ``issues`` and
+       nothing is read. Never a fallback to ``<target>/aidw`` (Z35).
+    2. :func:`load_target_config` — the loader's validation ``ERROR``s (unknown keys,
+       wrong types, a missing ``schema_version`` in an existing file).
+    3. :func:`check_compatibility` — **only when** ``toolkit_version`` is passed, because
+       that refusal is the workflows' and ``cli``'s inspection commands never had it.
+    4. :func:`resolve_config`, with the pointer's ``<aidw_dir>/agent-configs`` installed as
+       the ``paths.agent_configs_dir`` **default** leaf when a pointer is present, so a
+       declared value still wins and the no-pointer resolution is untouched.
+
+    Returns ``(resolved, [])`` when the config is usable, or ``(None, issues)`` when the
+    caller must print :func:`aidw.config.format_issues` on stderr and stop with exit 2.
+    ``validate_paths`` is deliberately **not** part of this helper (it is ``aidw prompt``'s
+    third preflight): its read-paths need not exist in a review/fix/approve tree.
+
+    Pure apart from reading the pointer and config files; ``load_target_config`` treats a
+    missing ``<target>/aidw/config.yaml`` as an empty config, so a repo with neither a
+    pointer nor ``aidw/`` resolves the toolkit defaults byte-identically.
+    """
+    config_path = resolve_config_path(Path(target_root))
+    if config_path.issues:
+        return None, list(config_path.issues)
+
+    declared = load_target_config(config_path.path)
+    config_errors = [issue for issue in declared.issues if issue.level == ERROR]
+    if config_errors:
+        return None, config_errors
+
+    if toolkit_version is not None:
+        compatibility_issues = check_compatibility(
+            declared, toolkit_version=toolkit_version
+        )
+        if compatibility_issues:
+            return None, list(compatibility_issues)
+
+    resolved = resolve_config(
+        declared,
+        overrides=overrides,
+        agent_configs_dir_default=_pointer_agent_configs_default(
+            Path(target_root), config_path.aidw_dir
+        ),
+    )
+    return resolved, []
+
+
 def resolve_workflow_config(
     target_root: Path,
     *,
@@ -1531,12 +1792,17 @@ def resolve_workflow_config(
 ) -> tuple[ResolvedConfig | None, list[Issue]]:
     """Load, fail-closed and resolve a workflow's target config (E4.3, D10/§3.11).
 
-    Exactly the two refusals ``aidw prompt``'s ``run()`` preflight performs, shared so the
-    other workflows cannot drift from it: a config carrying validation ``ERROR`` issues,
-    and a :func:`check_compatibility` refusal (a ``schema_version`` newer than this toolkit
-    understands, or an unsatisfied ``requires_toolkit``). Both are usage/config errors
-    (exit 2, design §14) and both must happen before any run record or worktree, in every
-    mode including ``--dry-run``.
+    The workflows' seam, kept with its original name, signature and callers (the shared
+    preflight's ``RUNG_CONFIG``): exactly the two refusals ``aidw prompt``'s ``run()``
+    preflight performs, shared so the other workflows cannot drift from it — a config
+    carrying validation ``ERROR`` issues, and a :func:`check_compatibility` refusal (a
+    ``schema_version`` newer than this toolkit understands, or an unsatisfied
+    ``requires_toolkit``). Both are usage/config errors (exit 2, design §14) and both must
+    happen before any run record or worktree, in every mode including ``--dry-run``.
+
+    Since 07-C2.1 the primitive is :func:`load_and_resolve` and this function only passes
+    its mandatory ``toolkit_version``, so the discovery refusal (a bad ``aidw.config.yaml``
+    pointer) joins the same list and the two contracts cannot diverge.
 
     Returns ``(resolved, [])`` when the config is usable, or ``(None, issues)`` when the
     caller must print :func:`aidw.config.format_issues` on stderr and stop with exit 2.
@@ -1544,18 +1810,13 @@ def resolve_workflow_config(
     **not** part of this helper: its read-paths need not exist in a review/fix/approve
     tree, and a missing path surfaces fail-closed at the stage that first reads it.
 
-    Pure apart from reading the config file; ``load_target_config`` treats a missing
-    ``aidw/config.yaml`` as an empty config, so a repo with no ``aidw/`` folder resolves
-    the toolkit defaults.
+    Pure apart from reading the pointer and config files; ``load_target_config`` treats a
+    missing ``aidw/config.yaml`` as an empty config, so a repo with no ``aidw/`` folder
+    resolves the toolkit defaults.
     """
-    declared = load_target_config(target_root / "aidw" / "config.yaml")
-    config_errors = [issue for issue in declared.issues if issue.level == ERROR]
-    if config_errors:
-        return None, config_errors
-    compatibility_issues = check_compatibility(declared, toolkit_version=toolkit_version)
-    if compatibility_issues:
-        return None, list(compatibility_issues)
-    return resolve_config(declared, overrides=overrides), []
+    return load_and_resolve(
+        target_root, toolkit_version=toolkit_version, overrides=overrides
+    )
 
 
 # --------------------------------------------------------------------------- #

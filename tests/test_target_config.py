@@ -57,8 +57,14 @@ import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from aidw.config import ERROR
-from aidw.paths import TargetRepo, toolkit_root
+from aidw.config import ERROR, load_all
+from aidw.paths import (
+    PROVENANCE_ABSENT,
+    PROVENANCE_DEFAULT,
+    PROVENANCE_POINTER,
+    TargetRepo,
+    toolkit_root,
+)
 from aidw.target_config import (
     CONFIG_FILENAME,
     DEFAULT_MAX_REVISIONS,
@@ -68,6 +74,7 @@ from aidw.target_config import (
     SOURCES,
     ConfigDefaults,
     ConfigOverrides,
+    ConfigPath,
     LABEL_KEYS,
     GitHubConfig,
     LabelConfig,
@@ -88,8 +95,11 @@ from aidw.target_config import (
     config_identity,
     ensure_write_targets,
     format_issues,
+    load_and_resolve,
     load_target_config,
     resolve_config,
+    resolve_config_path,
+    resolve_workflow_config,
     validate_paths,
 )
 
@@ -1429,21 +1439,44 @@ def test_toolkit_defaults_equal_a_freshly_built_defaults_structure() -> None:
     )
 
 
+def _imported_names(source: str, module: str) -> set[str]:
+    """Every name an ``import``/``from ... import`` statement takes **from** ``module``."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and (node.module or "") == module:
+            names.update(alias.name for alias in node.names)
+    return names
+
+
 def test_the_two_repo_defaults_match_the_target_repo_dataclass() -> None:
     """Trap/second source of truth: ``TargetRepo``'s literals must stay equal.
 
     E3.4 seeds config defaults that duplicate ``aidw.paths.TargetRepo``'s frozen
     ``base_branch``/``branch_pattern`` defaults instead of collapsing them into one shared
-    constant — ``target_config`` must not import ``aidw.paths`` (layering), and rewiring
-    ``TargetRepo`` to the resolved config is E4/E5's. This test is what keeps the two
-    homes from drifting until then.
+    constant — the ``repo:`` defaults must never be *taken from* ``TargetRepo``, and
+    rewiring ``TargetRepo`` to the resolved config is E4/E5's. This test is what keeps the
+    two homes from drifting until then.
+
+    07-C2.1 re-baselines the import half of this pin **deliberately**: the module now takes
+    exactly one leaf from ``aidw.paths``, ``resolve_aidw_dir``, because
+    ``resolve_config_path`` must compose ``<aidw_dir>/config.yaml`` from the same pointer
+    decision every other consumer reads (design §17 Z35) and a second copy of that
+    resolution would let doctor and the workflows disagree. ``aidw.paths`` imports no
+    ``aidw`` module, so the direction is still a leaf. The rule this test exists for is
+    unchanged and is now pinned more precisely: no default value comes from ``aidw.paths``.
     """
     from aidw import target_config
 
-    assert not any(
-        module == "aidw.paths" or module.startswith("aidw.paths.")
-        for module in _imported_modules(inspect.getsource(target_config))
-    )
+    # The whole ``aidw.paths`` surface this module is allowed to know: the pointer
+    # resolution and its provenance vocabulary. No ``TargetRepo``/``ToolkitPaths``.
+    assert _imported_names(inspect.getsource(target_config), "aidw.paths") == {
+        "AIDW_DIR_KEY",
+        "PROVENANCE_ABSENT",
+        "PROVENANCE_DEFAULT",
+        "PROVENANCE_POINTER",
+        "AidwDir",
+        "resolve_aidw_dir",
+    }
     assert TargetRepo.base_branch == TOOLKIT_DEFAULTS.repo.base_branch
     assert TargetRepo.branch_pattern == TOOLKIT_DEFAULTS.repo.branch_pattern
 
@@ -3105,3 +3138,383 @@ def test_unset_schema_leaf_yields_none_even_in_a_resolved_config(
     config_schema_version, _ = config_identity(resolved)
 
     assert config_schema_version is None
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.1: config discovery through the optional `aidw_dir` pointer
+# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# ---------------------------------------------------------------------------
+
+#: Pinned seed/numRuns for the seeded property sweep at the end of this section.
+POINTER_PROPERTY_SEED = 20261209
+POINTER_PROPERTY_RUNS = 40
+
+
+def _pointer_target(tmp_path: Path, aidw_dir: str = "docs/aidw") -> Path:
+    """A target root with `aidw_dir: <aidw_dir>` in ``aidw.config.yaml`` and that dir."""
+    target = tmp_path / "target"
+    (target / "docs" / "aidw").mkdir(parents=True, exist_ok=True)
+    (target / "aidw.config.yaml").write_text(
+        f"aidw_dir: {aidw_dir}\n", encoding="utf-8"
+    )
+    return target
+
+
+def _write_relocated_config(target: Path, text: str = "schema_version: 1\n") -> Path:
+    path = target / "docs" / "aidw" / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_the_pointer_relocates_the_config_file_and_names_its_provenance(
+    tmp_path: Path,
+) -> None:
+    """Hand-calculated case: `<dir>/config.yaml` is loaded, with `pointer` provenance."""
+    target = _pointer_target(tmp_path)
+    relocated = _write_relocated_config(
+        target, "schema_version: 1\nmax_revisions: 5\n"
+    )
+    # A decoy at the default location must not be read.
+    decoy = target / "aidw" / "config.yaml"
+    decoy.parent.mkdir(parents=True)
+    decoy.write_text("schema_version: 1\nmax_revisions: 9\n", encoding="utf-8")
+
+    config_path = resolve_config_path(target)
+
+    assert isinstance(config_path, ConfigPath)
+    assert config_path.provenance == PROVENANCE_POINTER
+    assert config_path.path == relocated.resolve()
+    assert config_path.issues == ()
+    assert config_path.ok is True
+    assert config_path.aidw_dir.path == (target / "docs" / "aidw").resolve()
+
+    resolved, issues = load_and_resolve(target)
+
+    assert issues == []
+    assert resolved is not None
+    assert resolved["max_revisions"].value == 5
+    assert resolved["max_revisions"].source == SOURCE_CONFIG
+
+
+def test_no_pointer_reads_the_default_location_and_reports_default_provenance(
+    tmp_path: Path,
+) -> None:
+    """The pre-pointer layout: `<target>/aidw/config.yaml`, provenance `default`."""
+    target = tmp_path / "target"
+    config = target / "aidw" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("schema_version: 1\nmax_revisions: 5\n", encoding="utf-8")
+
+    config_path = resolve_config_path(target)
+
+    assert config_path.provenance == PROVENANCE_DEFAULT
+    assert config_path.path == config
+    assert config_path.aidw_dir.pointer is None
+    resolved, issues = load_and_resolve(target)
+    assert issues == []
+    assert resolved is not None and resolved["max_revisions"].value == 5
+
+
+def test_neither_pointer_nor_aidw_resolves_byte_identically(tmp_path: Path) -> None:
+    """Requirement 7: the config-less repo keeps its exact `ResolvedConfig` and hash."""
+    target = tmp_path / "target"
+    target.mkdir()
+
+    config_path = resolve_config_path(target)
+    resolved, issues = load_and_resolve(target)
+    baseline = resolve_config(TargetConfig())
+
+    assert config_path.provenance == PROVENANCE_ABSENT
+    assert config_path.issues == ()
+    assert issues == []
+    assert resolved is not None
+    # Byte-identical: same leaves, same values, same provenance, same fingerprint.
+    assert resolved.to_dict() == baseline.to_dict()
+    assert config_identity(resolved) == config_identity(baseline)
+    # And no pointer/provenance leaf was added to ResolvedConfig.
+    assert set(resolved.to_dict()) == set(baseline.to_dict())
+
+
+def test_the_pointer_defaults_agent_configs_dir_to_the_relocated_directory(
+    tmp_path: Path,
+) -> None:
+    """Requirement 5: a resolved `source == "default"` leaf, not a second code path."""
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(target)
+    relocated = target / "docs" / "aidw" / "agent-configs"
+    relocated.mkdir()
+
+    resolved, issues = load_and_resolve(target)
+
+    assert issues == []
+    entry = resolved["paths.agent_configs_dir"]
+    assert entry.value == "docs/aidw/agent-configs"
+    assert entry.source == SOURCE_DEFAULT
+    # Both consumers see it with no signature change: the pure derivation and the
+    # read-path check.
+    assert agent_configs_override(resolved, target) == relocated
+    _make_read_paths_exist(target)
+    assert validate_paths(resolved, target) == []
+
+
+def test_agent_configs_dir_stays_unset_without_a_pointer(tmp_path: Path) -> None:
+    """N1: the pointer default must not leak into the no-pointer resolution."""
+    target = tmp_path / "target"
+    (target / "aidw").mkdir(parents=True)
+    (target / "aidw" / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+
+    resolved, issues = load_and_resolve(target)
+
+    assert issues == []
+    entry = resolved["paths.agent_configs_dir"]
+    assert entry.value is None
+    assert entry.source is None
+    assert agent_configs_override(resolved, target) is None
+
+
+def test_a_declared_agent_configs_dir_beats_the_pointer_default(tmp_path: Path) -> None:
+    """`config` beats `default`: the injected default is never installed over a value."""
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(
+        target,
+        "schema_version: 1\npaths:\n  agent_configs_dir: shared/agents\n",
+    )
+
+    resolved, issues = load_and_resolve(target)
+
+    assert issues == []
+    entry = resolved["paths.agent_configs_dir"]
+    assert entry.value == "shared/agents"
+    assert entry.source == SOURCE_CONFIG
+
+
+def test_a_missing_pointer_agent_configs_dir_is_the_ordinary_read_path_error(
+    tmp_path: Path,
+) -> None:
+    """Requirement 5: a missing `<dir>/agent-configs/` fails; it never degrades."""
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(target)
+    _make_read_paths_exist(target)
+    missing = target / "docs" / "aidw" / "agent-configs"
+    assert not missing.exists()
+
+    resolved, issues = load_and_resolve(target)
+
+    assert issues == []
+    # The prompt workflow's check (`validate_paths`) names the field, the path and the
+    # provenance — a *set* read-path, exactly like a declared-but-missing directory.
+    path_issues = validate_paths(resolved, target)
+    assert len(path_issues) == 1, path_issues
+    assert path_issues[0].level == ERROR
+    assert "`paths.agent_configs_dir`" in path_issues[0].message
+    assert str(missing) in path_issues[0].message
+    assert "source: default" in path_issues[0].message
+
+    # ... and implement/review/fix/approve refuse through `load_all`, which is why the
+    # leaf must be resolved (an unset leaf would let both consumers skip it silently).
+    override = agent_configs_override(resolved, target)
+    assert override is not None
+    _agents, load_issues = load_all(toolkit_root(), target, override_dir=override)
+    assert [issue for issue in load_issues if issue.level == ERROR], load_issues
+    assert str(missing) in format_issues(load_issues)
+
+
+def test_an_empty_pointer_agent_configs_dir_equals_the_toolkit_defaults(
+    tmp_path: Path,
+) -> None:
+    """Empty is the documented "toolkit defaults" case — creating the dir is the remedy."""
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(target)
+    (target / "docs" / "aidw" / "agent-configs").mkdir()
+
+    resolved, issues = load_and_resolve(target)
+    override = agent_configs_override(resolved, target)
+    assert override is not None
+    agents, load_issues = load_all(toolkit_root(), target, override_dir=override)
+    toolkit_only, _ = load_all(toolkit_root(), target)
+
+    assert issues == []
+    assert [issue for issue in load_issues if issue.level == ERROR] == []
+    assert set(agents) == set(toolkit_only)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("aidw_dir: missing/dir\n", id="missing-directory"),
+        pytest.param("aidw_dir: docs/aidw\n", id="missing-config-file"),
+        pytest.param("aidw_dir: 7\n", id="non-string"),
+        pytest.param("bogus: 1\n", id="unknown-key"),
+        pytest.param("- not a mapping\n", id="non-mapping"),
+    ],
+)
+def test_a_bad_pointer_refuses_discovery_and_never_falls_back(
+    tmp_path: Path, text: str
+) -> None:
+    """Requirement 3: every bad pointer is `(None, issues)`, exit-2 shaped, no fallback."""
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "aidw").mkdir()
+    (target / "aidw" / "config.yaml").write_text(
+        "schema_version: 1\n", encoding="utf-8"
+    )
+    (target / "aidw.config.yaml").write_text(text, encoding="utf-8")
+
+    config_path = resolve_config_path(target)
+    resolved, issues = load_and_resolve(target, toolkit_version="1.7.0")
+
+    assert config_path.provenance == PROVENANCE_POINTER
+    assert config_path.issues, "a bad pointer must be a discovery refusal"
+    assert resolved is None
+    assert issues == list(config_path.issues)
+    assert all(issue.level == ERROR for issue in issues)
+    # The refusal names the pointer file (the file the operator edits) and the issue
+    # source is that file, so a reader never looks at the default location instead.
+    assert all(issue.source == "aidw.config.yaml" for issue in issues)
+    assert str(target / "aidw.config.yaml") in format_issues(issues)
+    # The decoy at the default location was not read: refusing is not falling back.
+    assert resolved is None
+
+
+def test_a_bad_pointer_names_both_the_pointer_and_the_missing_path(
+    tmp_path: Path,
+) -> None:
+    """The missing-path cases: both paths in the one message, on every consumer seam."""
+    target = _pointer_target(tmp_path)
+    # Named directory exists, its config file does not.
+    resolved, issues = load_and_resolve(target)
+    message = format_issues(issues)
+    assert resolved is None
+    assert str(target / "aidw.config.yaml") in message
+    assert str(target / "docs" / "aidw" / "config.yaml") in message
+
+    # Named directory does not exist at all.
+    missing_dir = tmp_path / "gone"
+    (target / "aidw.config.yaml").write_text(
+        f"aidw_dir: {missing_dir}\n", encoding="utf-8"
+    )
+    resolved, issues = load_and_resolve(target)
+    message = format_issues(issues)
+    assert resolved is None
+    assert str(target / "aidw.config.yaml") in message
+    assert str(missing_dir) in message
+
+
+def test_the_workflow_seam_delegates_to_the_primitive(tmp_path: Path) -> None:
+    """Requirement 2: `resolve_workflow_config` survives, unchanged, as the workflows' seam."""
+    from aidw import target_config
+    from aidw.workflows import preflight as preflight_workflow
+
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(target, "schema_version: 1\nmax_revisions: 7\n")
+
+    assert (
+        preflight_workflow.resolve_workflow_config
+        is target_config.resolve_workflow_config
+    )
+    from_seam, seam_issues = resolve_workflow_config(target, toolkit_version="1.7.0")
+    from_primitive, primitive_issues = load_and_resolve(
+        target, toolkit_version="1.7.0"
+    )
+
+    assert seam_issues == primitive_issues == []
+    assert from_seam is not None and from_primitive is not None
+    assert from_seam.to_dict() == from_primitive.to_dict()
+
+
+def test_the_compatibility_refusal_is_only_on_the_workflow_path(tmp_path: Path) -> None:
+    """`aidw tasks`/`config show` never ran `check_compatibility`, and still must not."""
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(
+        target, 'schema_version: 1\nrequires_toolkit: ">=99.0.0"\n'
+    )
+
+    # No toolkit version passed: the inspection path resolves, as it always did.
+    inspected, inspect_issues = load_and_resolve(target)
+    assert inspect_issues == []
+    assert inspected is not None
+
+    # The workflow seam passes it, so the refusal fires there.
+    refused, workflow_issues = resolve_workflow_config(target, toolkit_version="1.7.0")
+    assert refused is None
+    assert [issue.level for issue in workflow_issues] == [ERROR]
+    assert "requires_toolkit" in format_issues(workflow_issues)
+
+
+def test_resolve_config_path_is_pure_and_spawns_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery reads the pointer and stats one file: nothing written, nothing spawned."""
+    import subprocess
+
+    target = _pointer_target(tmp_path)
+    _write_relocated_config(target)
+    before = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+    pointer_before = (target / "aidw.config.yaml").read_bytes()
+
+    def _no_spawn(*_args, **_kwargs):  # noqa: ANN001 - the test's own signature
+        raise AssertionError("resolve_config_path must not spawn a process")
+
+    monkeypatch.setattr(subprocess, "run", _no_spawn)
+
+    first = resolve_config_path(target)
+    second = resolve_config_path(target)
+
+    assert first == second
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == before
+    assert (target / "aidw.config.yaml").read_bytes() == pointer_before
+
+
+def _random_pointer_text(rng: random.Random) -> str | None:
+    """A random pointer body (or no pointer at all) across the whole decision space."""
+    return rng.choice(
+        [
+            None,
+            "aidw_dir: docs/aidw\n",
+            "aidw_dir: ./docs/aidw\n",
+            "aidw_dir: missing/dir\n",
+            "aidw_dir: 7\n",
+            "aidw_dir: ''\n",
+            "bogus: true\n",
+            "- not a mapping\n",
+            "",
+        ]
+    )
+
+
+def test_config_discovery_property(tmp_path: Path) -> None:
+    """Seeded property sweep (pinned seed + numRuns) over pointer shapes.
+
+    Invariants for every generated shape: no exception; a refusal is ``(None, issues)``
+    with only ``ERROR`` issues and a resolved result is ``(resolved, [])``; the
+    ``paths.agent_configs_dir`` leaf is ``source == "default"`` exactly when a valid
+    pointer was present; and the no-pointer resolution is always byte-identical to
+    ``resolve_config(TargetConfig())``.
+    """
+    rng = random.Random(POINTER_PROPERTY_SEED)
+    baseline = resolve_config(TargetConfig()).to_dict()
+
+    for index in range(POINTER_PROPERTY_RUNS):
+        target = tmp_path / f"target-{index}"
+        (target / "docs" / "aidw").mkdir(parents=True)
+        (target / "docs" / "aidw" / "config.yaml").write_text(
+            "schema_version: 1\n", encoding="utf-8"
+        )
+        text = _random_pointer_text(rng)
+        if text is not None:
+            (target / "aidw.config.yaml").write_text(text, encoding="utf-8")
+
+        resolved, issues = load_and_resolve(target)
+
+        assert (resolved is None) == bool(issues)
+        assert all(issue.level == ERROR for issue in issues)
+        if resolved is None:
+            assert text is not None
+            continue
+        entry = resolved["paths.agent_configs_dir"]
+        if text == "aidw_dir: docs/aidw\n" or text == "aidw_dir: ./docs/aidw\n":
+            assert entry.source == SOURCE_DEFAULT
+            assert entry.value == "docs/aidw/agent-configs"
+        else:
+            assert entry.source is None
+            assert resolved.to_dict() == baseline

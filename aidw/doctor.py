@@ -34,6 +34,7 @@ from pathlib import Path
 from aidw import __version__, inventory, stage_registry, verification
 from aidw.layout import LayoutError, check_layout
 from aidw.paths import (
+    PROVENANCE_ABSENT,
     BareRepositoryError,
     RepoNotFoundError,
     TargetRepo,
@@ -50,11 +51,13 @@ from aidw.target_config import (
     ERROR,
     TOOLKIT_DEFAULTS,
     WRITE_TARGETS,
-    TargetConfig,
+    ConfigPath,
     check_compatibility,
     format_issues,
+    load_and_resolve,
     load_target_config,
     resolve_config,
+    resolve_config_path,
     validate_paths,
 )
 
@@ -70,20 +73,26 @@ OK = "OK"
 WARN = "WARN"
 FAIL = "FAIL"
 
-#: How the target-config check renders "no ``aidw/config.yaml``": §3.4's valid default
-#: case. Shared by the path and the schema-version column so the wording cannot drift.
-NO_TARGET_CONFIG = "none (defaults)"
+#: How the target-config check renders "no ``aidw/config.yaml`` at all": §3.4's valid
+#: config-less case. 07-C2.1 **replaces** the pre-pointer ``none (defaults)`` wording with
+#: ``aidw doctor``'s provenance vocabulary — the token alone, with no path, because there
+#: is no file to name (design §17 Z35, ``docs/chain-contract.md`` §2.1). Shared by the path
+#: and the schema-version column so the wording cannot drift.
+NO_TARGET_CONFIG = PROVENANCE_ABSENT
 
 
-def _config_source(declared: TargetConfig) -> str:
-    """The config path both target-side checks render, or the defaults sentinel.
+def _config_source(config_path: ConfigPath) -> str:
+    """The config path and provenance both target-side checks render (E8.3, 07-C2.1).
 
     Shared by ``target config`` and ``compat status`` (E8.3) so the two lines can never
-    disagree about which file the verdict was made against.
+    disagree about which file the verdict was made against. The provenance is the
+    ``pointer``/``default``/``absent`` vocabulary of design §17 Z35: a relocating
+    ``aidw.config.yaml`` pointer, the §3.4 default location, or no config at all — which
+    renders as the bare token, since a missing file has no path to name.
     """
-    if declared.source_path is None:
+    if config_path.provenance == PROVENANCE_ABSENT:
         return NO_TARGET_CONFIG
-    return str(declared.source_path.resolve())
+    return f"{config_path.path.resolve()} ({config_path.provenance})"
 
 
 _SYMBOL = {OK: "  ok  ", WARN: " warn ", FAIL: " fail "}
@@ -381,22 +390,33 @@ def _check_toolkit_version() -> Check:
 
 
 def _check_target_config(root: Path) -> Check:
-    """Report the target repo's ``aidw/config.yaml``: path, schema version, errors.
+    """Report the target repo's config: path, provenance, schema version, errors.
 
     EXTRACTION.md §3.4/§3.11 and roadmap E3.5: ``aidw doctor`` validates the target
-    config and reports per-value provenance. The config path is composed the way every
-    other consumer composes it (``root / "aidw" / "config.yaml"``) and loaded through
-    :func:`aidw.target_config.load_target_config`, so a missing file is the valid
-    defaults case — ``source_path is None`` and no issues — never a ``FAIL`` (§3.4: "a
-    target repo with no ``aidw/`` folder is valid").
+    config and reports per-value provenance. Since 07-C2.1 the path comes from
+    :func:`aidw.target_config.resolve_config_path` — the one place ``<aidw_dir>/config.yaml``
+    is composed — so doctor reads the same file the workflows read even when an
+    ``aidw.config.yaml`` pointer relocates it (design §17 Z35). The detail's first line
+    names the path and its provenance (``pointer``/``default``), or the bare ``absent``
+    token for §3.4's config-less repo.
+
+    A **bad pointer** is the discovery refusal 07-C2.1 requirement 3 defines: it is a
+    ``FAIL`` naming the pointer file and the missing path, never rendered as ``absent``
+    and never silently downgraded to the default location. A missing file at the
+    *default* location stays the valid defaults case — no issues from the loader, no
+    ``FAIL`` (§3.4: "a target repo with no ``aidw/`` folder is valid").
 
     The failure decision is the loader's ``ERROR`` issues unioned with
     :func:`aidw.target_config.validate_paths` (E3.7: a §3.4 read-path that does not
-    exist, named by the config *or* by a toolkit default). It never comes from the merged
-    output: ``resolve_config``'s contract is that callers refuse a broken config *before*
-    resolving, so the config is resolved exactly once, after the loader refusal, and the
-    same resolution feeds the path check and the schema-version line — the two cannot
-    disagree about what the config resolved to. The loader's messages already name the
+    exist, named by the config *or* by a toolkit default — under an ``aidw.config.yaml``
+    pointer that includes the ``<aidw_dir>/agent-configs/`` default). It never comes from
+    the merged output: ``resolve_config``'s contract is that callers refuse a broken
+    config *before* resolving, so discovery runs exactly once through
+    :func:`aidw.target_config.load_and_resolve` — the same primitive ``aidw tasks``,
+    ``aidw config show`` and the workflow preflight use — and the same resolution feeds the
+    path check and the schema-version line, so the two cannot disagree about what the
+    config resolved to. ``toolkit_version`` is deliberately not passed: the compatibility
+    verdict belongs to :func:`_check_compat` (E8.3). The loader's messages already name the
     full field path (``unknown key paths.foo``), and :func:`format_issues` is the same
     formatter ``aidw config show`` and the workflow preflights use, so the report names
     the field rather than paraphrasing it.
@@ -407,34 +427,35 @@ def _check_target_config(root: Path) -> Check:
     here as well would report the same incompatible ``schema_version``/``requires_toolkit``
     on two lines.
 
-    Read-only: one file read, one ``exists()`` per set read-path, nothing written (§3.1).
-    ``ensure_write_targets`` is deliberately **not** called here — doctor must never
-    create a directory a stage has not asked for.
+    Read-only: one pointer read, one config read, one ``exists()`` per set read-path,
+    nothing written (§3.1). ``ensure_write_targets`` is deliberately **not** called here —
+    doctor must never create a directory a stage has not asked for.
     """
-    config_path = root / "aidw" / "config.yaml"
-    declared = load_target_config(config_path)
+    config_path = resolve_config_path(root)
+    source = _config_source(config_path)
 
-    issues = [issue for issue in declared.issues if issue.level == ERROR]
+    # 07-C2.1: discovery (a bad pointer) then the loader's errors, through the one
+    # load+resolve entry point — so the FAIL decision stays a single one and a bad pointer
+    # names the pointer file and the missing path (`load_and_resolve` returns it).
+    resolved, issues = load_and_resolve(root)
+    if resolved is None or issues:
+        return Check("target config", FAIL, f"{source}\n{format_issues(list(issues))}")
 
-    source = _config_source(declared)
-    if issues:
-        return Check("target config", FAIL, f"{source}\n{format_issues(issues)}")
-
-    # E3.7: resolved exactly once, after the loader refusal above, and reused for both the
-    # read-path check and the schema-version line. The path issues join the same list so
-    # the FAIL/OK decision stays a single one (§3.4 "Configured read-paths must exist").
-    resolved = resolve_config(declared)
-    issues.extend(validate_paths(resolved, root))
-    if issues:
-        return Check("target config", FAIL, f"{source}\n{format_issues(issues)}")
+    # E3.7: the same resolved leaves the stages use, so `aidw prompt`'s read-path check
+    # and this one cannot disagree — the pointer-default `paths.agent_configs_dir`
+    # included. The path issues join the same FAIL decision (§3.4).
+    path_issues = validate_paths(resolved, root)
+    if path_issues:
+        return Check(
+            "target config", FAIL, f"{source}\n{format_issues(path_issues)}"
+        )
 
     # Resolved, not ``declared.schema_version`` (roadmap: "the resolved schema version"):
     # the two are equal today only because ``schema_version`` has no toolkit default.
     schema_version = resolved["schema_version"]
     # Review follow-up #78: an unset resolved ``schema_version`` only happens when there
-    # is no config file at all, so ``source`` is already the NO_TARGET_CONFIG sentinel;
-    # appending the suffix would render the sentinel twice ("none (defaults) — schema
-    # version none (defaults)"). Render it once.
+    # is no config file at all, so ``source`` is already the ``absent`` token; appending
+    # the suffix would render it twice ("absent — schema version absent"). Render it once.
     if not schema_version.is_set:
         return Check("target config", OK, source)
     return Check(
@@ -453,25 +474,42 @@ def _check_compat(root: Path) -> Check:
     out of :func:`_check_target_config`, not copied, so an incompatible config is one
     FAIL on one named line instead of two.
 
-    A missing ``aidw/config.yaml`` is §3.4's valid defaults case: the loader returns
-    ``source_path is None`` with no issues, so :func:`check_compatibility` returns
+    A missing config at the resolved location is §3.4's valid defaults case: the loader
+    returns ``source_path is None`` with no issues, so :func:`check_compatibility` returns
     ``[]`` and this check is ``OK``. That is why the file is **not** pre-tested with
     ``exists()``/``is_file()``: a pre-check would turn every config-less repo red. When
     the verdict is a refusal, the messages are surfaced through :func:`format_issues`
     verbatim — they already name ``schema_version``/``requires_toolkit`` and the reason.
 
+    07-C2.1: the file is discovered through :func:`resolve_config_path` (so an
+    ``aidw.config.yaml`` pointer's config is the one judged), and a **bad pointer** is a
+    ``FAIL`` carrying that same discovery refusal rather than a compatibility claim about
+    a config this check could not read. The two target-side lines therefore agree about
+    which file the verdict was made against (E8.3's invariant).
+
     Read-only: one file read, nothing written (§3.1). The toolkit version is passed in
     from :data:`aidw.__version__` (E1.6), never hardcoded, so the verdict cannot be
     claimed for a version other than the one this package ships.
     """
-    declared = load_target_config(root / "aidw" / "config.yaml")
+    config_path = resolve_config_path(root)
+    if config_path.issues:
+        # The same shape `target config` renders: the resolved source line, then the
+        # refusal. Both lines therefore name the same pointer/file and cannot disagree
+        # about which config the verdict was made against (E8.3's invariant).
+        return Check(
+            "compat status",
+            FAIL,
+            f"{_config_source(config_path)}\n"
+            f"{format_issues(list(config_path.issues))}",
+        )
+    declared = load_target_config(config_path.path)
     issues = check_compatibility(declared, toolkit_version=__version__)
     if issues:
         return Check("compat status", FAIL, format_issues(issues))
     return Check(
         "compat status",
         OK,
-        f"{_config_source(declared)} — toolkit {__version__} is compatible",
+        f"{_config_source(config_path)} — toolkit {__version__} is compatible",
     )
 
 
@@ -502,7 +540,7 @@ def _check_architecture_trigger(root: Path) -> Check:
     declared ``stages: []`` is a declaration the validator owns and an undeclared list
     leaves ``workflow.stages`` empty either way.
     """
-    declared = load_target_config(root / "aidw" / "config.yaml")
+    declared = load_target_config(resolve_config_path(root).path)
     workflow = declared.workflows.get("implement")
     entry = None
     if workflow is not None:
@@ -610,7 +648,7 @@ def _check_path_scope_write_target(root: Path) -> Check:
     way. The write target is the **resolved** ``paths.architecture_dir``
     (:func:`_path_scoped_write_target`), never the literal default.
     """
-    declared = load_target_config(root / "aidw" / "config.yaml")
+    declared = load_target_config(resolve_config_path(root).path)
     resolved = resolve_config(declared)
     warnings: list[str] = []
     for workflow_name in sorted(stage_registry.DEFAULTS):
@@ -671,12 +709,16 @@ def _check_gates_heading(root: Path) -> Check:
 
     The configured ``gates_heading`` is loaded from this ``root`` (the target, never the
     toolkit root) **before** deciding a heading is unrecognised, so a repo that declares its
-    heading is not warned. A missing/unreadable config and a missing/unreadable source both
-    degrade to "nothing to report": :func:`aidw.target_config.load_target_config` returns
-    an unset field for those, and :func:`aidw.prompts.read_conventions_sources` skips the
-    source. Read-only: one config load and the conventions reads, nothing written (§3.1).
+    heading is not warned. 07-C2.1: both halves follow the ``aidw.config.yaml`` pointer —
+    the config through :func:`aidw.target_config.resolve_config_path`, the sources through
+    :func:`aidw.prompts.read_conventions_sources`' own resolution — so this check inspects
+    the same files the workflows and the gate block read (design §17 Z35). A
+    missing/unreadable config and a missing/unreadable source both degrade to "nothing to
+    report": :func:`aidw.target_config.load_target_config` returns an unset field for those,
+    and :func:`aidw.prompts.read_conventions_sources` skips the source. Read-only: one
+    config load and the conventions reads, nothing written (§3.1).
     """
-    declared = load_target_config(root / "aidw" / "config.yaml")
+    declared = load_target_config(resolve_config_path(root).path)
     configured = declared.gates_heading
 
     findings: list[str] = []
@@ -718,7 +760,7 @@ def _check_specs_dir(root: Path) -> Check:
     nothing written (§3.1). A missing/unreadable config degrades to "nothing declared",
     which is how :func:`aidw.target_config.load_target_config` already reports it.
     """
-    declared = load_target_config(root / "aidw" / "config.yaml")
+    declared = load_target_config(resolve_config_path(root).path)
     value = declared.paths.specs_dir if declared.paths is not None else None
     remedy = (
         "declare `paths.specs_dir` in `aidw/config.yaml` naming the directory of "
