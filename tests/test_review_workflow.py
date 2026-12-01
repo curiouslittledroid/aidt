@@ -9,6 +9,8 @@ head``.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import threading
 from pathlib import Path
@@ -16,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from aidw import git, github, lock
+from aidw.config import Issue, WARNING
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.state import (
     PLANNED_RUN_DIR_TEXT,
@@ -46,6 +49,8 @@ Suggested fix: Validate against the session sandbox.
 
 BLOCKED_REVIEW = FINDINGS_REVIEW.replace("**Request changes**", "**Blocked**")
 APPROVED_REVIEW = "No findings.\n\n## Verdict\n\n**Approve** — looks correct.\n"
+AMBIGUOUS_REVIEW = FINDINGS_REVIEW.split("## Verdict", 1)[0]
+NO_FINDINGS_REQUEST_CHANGES = "## Verdict\n\n**Request changes**\n"
 
 
 def _roots(repo: Path) -> dict:
@@ -72,12 +77,19 @@ class _FakeStages:
     fake replaces ``run_stage`` wholesale and the check would never run.
     """
 
-    def __init__(self, review_text: str, *, honour_verify: bool = False) -> None:
+    def __init__(
+        self,
+        review_text: str,
+        *,
+        honour_verify: bool = False,
+        fail_name: str | None = None,
+    ) -> None:
         self.names: list[str] = []
         self.repo_roots: list[Path] = []
         self.specs: list = []
         self.review_text = review_text
         self.honour_verify = honour_verify
+        self.fail_name = fail_name
 
     def __call__(self, spec, **kwargs):
         self.names.append(spec.name)
@@ -104,7 +116,9 @@ class _FakeStages:
                 encoding="utf-8",
             )
         status, error = SUCCEEDED, None
-        if self.honour_verify and spec.verify is not None:
+        if spec.name == self.fail_name:
+            status, error = FAILED, "test failure"
+        elif self.honour_verify and spec.verify is not None:
             verification = spec.verify()
             if verification:
                 status = FAILED
@@ -160,6 +174,101 @@ def _patch(
 def _no_run_state(repo: Path) -> None:
     runs_root = _runs_root(repo)
     assert not runs_root.exists() or list(runs_root.iterdir()) == []
+
+
+def test_review_driver_contract_and_phase_shape() -> None:
+    """Z23(a): the public seam and the six named phase budgets are preserved."""
+    signature = inspect.signature(review_workflow.run)
+    assert str(signature) == (
+        "(*, pr: 'int', repo: 'TargetRepo', aidt: 'ToolkitPaths', "
+        "workspace: 'WorkspacePaths', approve_all: 'bool' = False, "
+        "strict: 'bool' = False, dry_run: 'bool' = False, "
+        "force_model: 'bool' = False, stream: 'bool' = False) -> 'int'"
+    )
+    assert list(signature.parameters) == [
+        "pr",
+        "repo",
+        "aidt",
+        "workspace",
+        "approve_all",
+        "strict",
+        "dry_run",
+        "force_model",
+        "stream",
+    ]
+    assert [
+        parameter.kind for parameter in signature.parameters.values()
+    ] == [inspect.Parameter.KEYWORD_ONLY] * 9
+    assert signature.parameters["approve_all"].default is False
+    assert signature.return_annotation == "int"
+    assert (review_workflow.R1, review_workflow.R2) == (
+        "code-review",
+        "review-findings-to-github",
+    )
+    assert review_workflow.MANIFEST_REL == "artifacts/review-manifest.json"
+    assert review_workflow.PR_FOLLOWUPS == "followups_published"
+
+    source = ast.parse(Path(review_workflow.__file__).read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in ast.walk(source)
+        if isinstance(node, ast.FunctionDef)
+    }
+    phases = (
+        "_phase_preflight",
+        "_phase_lock",
+        "_phase_plan",
+        "_phase_dry_run",
+        "_phase_review",
+        "_phase_publish",
+    )
+    assert all(ast.get_docstring(functions[name]) for name in phases)
+    assert functions["run"].end_lineno - functions["run"].lineno + 1 <= 60
+    assert all(
+        functions[name].end_lineno - functions[name].lineno + 1 <= 80
+        for name in phases
+    )
+
+    # The monkeypatch seams are module globals, not qualified runner/config accesses.
+    assert "run_stage" in review_workflow.__dict__
+    assert "load_all" in review_workflow.__dict__
+
+
+def test_force_model_filters_author_warning_at_both_preflight_rungs(
+    worktree_repo, monkeypatch
+) -> None:
+    """E4.6: --force-model must affect control-root and PR-head reload warnings."""
+    _patch(monkeypatch)
+    calls: list[Path] = []
+
+    def _load_all(aidt, repo, **_kwargs):
+        calls.append(repo)
+        return {}, [Issue(WARNING, "agents", "reviewer != author")]
+
+    _patch_load_all(monkeypatch, _load_all)
+    stages = _FakeStages(APPROVED_REVIEW)
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert (
+        review_workflow.run(
+            pr=7, **_roots(worktree_repo.control), strict=True
+        )
+        == 2
+    )
+    assert calls == [worktree_repo.control]
+    calls.clear()
+
+    assert (
+        review_workflow.run(
+            pr=7,
+            **_roots(worktree_repo.control),
+            strict=True,
+            force_model=True,
+        )
+        == 0
+    )
+    assert calls == [worktree_repo.control, worktree_repo.task]
+    assert stages.names == ["code-review"]
 
 
 # --------------------------------------------------------------------------- #
@@ -463,6 +572,60 @@ def test_preflight_missing_pr(worktree_repo, monkeypatch) -> None:
     assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 2
 
 
+def test_missing_gh_is_refused_before_lock_or_run_state(worktree_repo, monkeypatch) -> None:
+    _patch(monkeypatch, gh=False)
+    monkeypatch.setattr(review_workflow, "run_stage", _FakeStages(APPROVED_REVIEW))
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 4
+    _no_run_state(worktree_repo.control)
+
+
+def test_ambiguous_verdict_blocks_without_publishing(worktree_repo, monkeypatch) -> None:
+    _patch(monkeypatch)
+    stages = _FakeStages(AMBIGUOUS_REVIEW)
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 3
+    assert stages.names == ["code-review"]
+    directory = next(_runs_root(worktree_repo.control).iterdir())
+    recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "blocked"
+    assert review_workflow.PR_FOLLOWUPS not in recorded["pr"]
+
+
+def test_request_changes_without_parsed_findings_blocks(worktree_repo, monkeypatch) -> None:
+    _patch(monkeypatch)
+    stages = _FakeStages(NO_FINDINGS_REQUEST_CHANGES)
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 3
+    assert stages.names == ["code-review"]
+    directory = next(_runs_root(worktree_repo.control).iterdir())
+    recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "blocked"
+    assert review_workflow.PR_FOLLOWUPS not in recorded["pr"]
+
+
+@pytest.mark.parametrize(
+    ("review_text", "fail_name"),
+    [(APPROVED_REVIEW, "code-review"), (FINDINGS_REVIEW, "review-findings-to-github")],
+)
+def test_core_stage_failure_is_failed_without_followup_marker(
+    worktree_repo, monkeypatch, review_text: str, fail_name: str
+) -> None:
+    _patch(monkeypatch)
+    stages = _FakeStages(review_text, fail_name=fail_name)
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 1
+    directory = next(_runs_root(worktree_repo.control).iterdir())
+    recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "failed"
+    assert review_workflow.PR_FOLLOWUPS not in recorded["pr"]
+    with lock.acquire(_roots(worktree_repo.control)["workspace"].state_root, worktree_repo.task):
+        pass
+
+
 # --------------------------------------------------------------------------- #
 # One run per worktree (E2.7, EXTRACTION.md §3.2/§3.10)
 # --------------------------------------------------------------------------- #
@@ -528,7 +691,16 @@ def test_two_concurrent_review_runs_from_one_worktree_are_refused(
     assert "another aidw run is already active" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("review_text", "expected"), [(APPROVED_REVIEW, 0), (BLOCKED_REVIEW, 3)])
+@pytest.mark.parametrize(
+    ("review_text", "expected"),
+    [
+        (APPROVED_REVIEW, 0),
+        (BLOCKED_REVIEW, 3),
+        (AMBIGUOUS_REVIEW, 3),
+        (NO_FINDINGS_REQUEST_CHANGES, 3),
+        ("", 1),
+    ],
+)
 def test_the_lock_is_released_on_every_exit_path(
     worktree_repo, monkeypatch, review_text: str, expected: int
 ) -> None:
