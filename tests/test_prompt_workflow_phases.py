@@ -37,8 +37,9 @@ from __future__ import annotations
 import ast
 import inspect
 import random
-from dataclasses import FrozenInstanceError, fields, is_dataclass
+from dataclasses import FrozenInstanceError, dataclass, fields, is_dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -673,3 +674,108 @@ def test_property_a_round_stop_is_carried_out_unchanged_and_nothing_after_it_run
             loop.verdict,
             loop.review_text,
         ) == (0, 0, [], [], None, None, None, "")
+
+
+# --------------------------------------------------------------------------- #
+# The round-batch phase's stored value object (review follow-up PR #198, finding F1)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _HashableFinding:
+    """A stand-in for ``ParsedFinding`` at an untyped seam: hashable, so the batch's own
+    value semantics (hash/equality) can be asserted through the real phase. ``ParsedFinding``
+    is itself unhashable (plain ``@dataclass``), which is exactly why the batch's *fields*
+    must not add a second, fixable hashability break on top."""
+
+
+def test_the_round_batch_phase_stores_a_tuple_held_hashable_fixbatch(
+    monkeypatch, tmp_path
+) -> None:
+    """Regression (PR #198, F1): the round-batch phase coerces the review's lists to tuples.
+
+    ``stage_registry.FixBatch`` is a frozen value object declaring
+    ``tuple[ParsedFinding, ...]`` fields; the refactor passed ``_Reviewed``'s lists straight
+    through, so a loop-produced batch was unhashable and compared unequal to the identical
+    tuple-held batch. The phase must store the coerced form, and the expansion must see
+    exactly the batch the loop recorded.
+    """
+    finding = _HashableFinding()
+    reviewed = prompt_workflow._Reviewed(
+        name="task-review-1",
+        verdict="Rework",
+        findings=[finding],  # type: ignore[list-item]
+        problems=[],
+        findings_count=1,
+        blocking=[finding],  # type: ignore[list-item]
+        could_fix=[finding],  # type: ignore[list-item]
+        review_ran=True,
+        replay_only=False,
+    )
+    loop = prompt_workflow._Loop()
+    # The review phase increments the index first (a fresh loop is round 1), so a round in
+    # flight carries review_index=1 and its review stage is ``task-review-1``.
+    loop.review_index = 1
+    loop.review_text = "review body"
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("the prompt", encoding="utf-8")
+
+    fix_spec = SimpleNamespace(id="P2-fix", name="task-review-fixes-1-1")
+    reconcile_spec = SimpleNamespace(
+        id=prompt_workflow.stage_registry.PROMPT_RECONCILE,
+        name="task-review-reconcile-1",
+    )
+    specs = {
+        "task-prompt": SimpleNamespace(id="P1", name="task-prompt"),
+        reviewed.name: SimpleNamespace(id="P2", name="task-review-1"),
+        fix_spec.name: fix_spec,
+        reconcile_spec.name: reconcile_spec,
+        "task-review-2": SimpleNamespace(id="P2", name="task-review-2"),
+    }
+    seen_rounds: list[list[Any]] = []
+
+    def _fake_prompt_plan(**kwargs: Any) -> tuple[dict[str, Any], dict[str, str]]:
+        seen_rounds.append(kwargs["rounds"])
+        return specs, {}
+
+    monkeypatch.setattr(prompt_workflow, "_prompt_plan", _fake_prompt_plan)
+    opened = SimpleNamespace(
+        preflight=SimpleNamespace(resolved_config=None),
+        request=SimpleNamespace(
+            aidt=SimpleNamespace(root="/toolkit"),
+            phase="03",
+            epic="E4",
+            task="E4.1",
+        ),
+        continuation=SimpleNamespace(loop_max_revisions=3),
+        located=SimpleNamespace(target=SimpleNamespace(root="/target")),
+    )
+    prompted = SimpleNamespace(
+        prompt_path=prompt_path,
+        rel="03-E4/E4.1/prompt.md",
+        opened=opened,
+    )
+
+    result = prompt_workflow._phase_round_batch(
+        prompted, loop, reviewed  # type: ignore[arg-type]
+    )
+
+    assert isinstance(result, prompt_workflow._Fix)
+    assert (result.fix_specs, result.reconcile_spec) == ((fix_spec,), reconcile_spec)
+    assert loop.revisions == 1
+    (batch,) = loop.fix_batches
+    # The stored batch holds tuples, not the review's lists…
+    assert isinstance(batch.blocking, tuple)
+    assert isinstance(batch.could_fix, tuple)
+    # …so it hashes (a list-held batch raises TypeError) and equals — rather than merely
+    # resembling — the identical tuple-held batch.
+    expected = prompt_workflow.stage_registry.FixBatch(
+        review_text="review body",
+        blocking=(finding,),
+        could_fix=(finding,),
+        unparseable=False,
+    )
+    assert batch == expected
+    assert hash(batch) == hash(expected)
+    # The expansion saw exactly the batch the loop stored, not a second copy.
+    assert seen_rounds == [[batch]]

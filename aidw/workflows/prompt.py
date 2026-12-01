@@ -3828,8 +3828,11 @@ def _phase_round_batch(
     loop.fix_batches.append(
         stage_registry.FixBatch(
             review_text=loop.review_text,
-            blocking=reviewed.blocking,
-            could_fix=reviewed.could_fix,
+            # ``FixBatch`` is a frozen value object whose fields are declared as tuples
+            # (``stage_registry``): coerce the review's lists here or the stored batch is
+            # unhashable and compares unequal to the same tuple-held batch (PR #198, F1).
+            blocking=tuple(reviewed.blocking),
+            could_fix=tuple(reviewed.could_fix),
             unparseable=unparseable,
         )
     )
