@@ -3,7 +3,7 @@
 **Branch:** `06-M1.9`
 **Date:** 2026-12-01
 **Spec:** `design.md` §8.1, `design.md` §4, `design.md` §17 row Z23; roadmap `docs/tasks/06 - Orchestrator decomposition.md` M1.9
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#196](https://github.com/curiouslittledroid/aidt/pull/196)
 
 ## Summary
 
