@@ -1,0 +1,397 @@
+# Chain contract (`aidw run`)
+
+**Status:** design of record for phase 07 (`docs/tasks/07 - Configurable chains.md`). The layer
+this document specifies is built by tasks C2.1–C7.1 of that phase; until C7.1 deletes
+`aidw/workflows/run.py`, the three historical chains (`task-to-pr`, `review-and-fix`,
+`prompt-to-fix`) remain the compatibility path and are evidence for nothing stated here.
+**Companion documents:** `design.md` §8.6 states the three invariants a chain layer must
+preserve and points here; `docs/target-repo-config.md` owns every config key's type, default
+and provenance; `docs/workflow-stages.md` owns the stages a `workflow` step runs. This document
+owns the execution contract that sits between them: what a step is, what a token resolves to,
+what is recorded, and what exit code a stop produces.
+
+**AIDT ships steps; a target repo defines its chains.** No chain ships with the toolkit. The
+vocabulary below is closed: a step type, token form or exit code that is not here does not
+exist, and a repo cannot declare a new one. Adding one is a change to this document, and per
+the phase file a later task amends this document in its own PR rather than inventing a synonym
+or a second spelling.
+
+---
+
+## 1. Vocabulary
+
+| Term | Meaning |
+|---|---|
+| **step** | One element of a chain: a whole workflow run, a human approval checkpoint, or a repo-owned executable. |
+| **chain** | An ordered list of steps declared in `<aidw_dir>/config.yaml` under `chains:`. No chain ships with AIDT. |
+| **`workflow` step** | Runs one of the five workflows — registry names `prompt`, `implement`, `review`, `fix`, `approve` (the last is the `aidw approve-followups` command) — one whole workflow run, with that workflow's own preflight, gates, state, resumability and worktree lock. |
+| **`gate` step** | A standalone human approval checkpoint (`aidw/gates.py`), **not** a verification command. |
+| **`script` step** | A repo-owned executable invoked out-of-process. Not memoized. |
+| **token** | An atomic, typed reference (`$input.<name>`, `<step>.output.<key>`, or a built-in such as `task_worktree`). Never an expression. |
+| **precondition** | A declared token a step requires; unmet is `fail` (exit 4) by default, or `end` (exit 0). |
+| **chain record** | `<state root>/<repo-slug>/chains/<chain-run-id>/chain.json` — per-step status, exit code, produced run id, resolved args. |
+
+**Step types are hardcoded in AIDT.** A repo cannot declare a type: there is no plugin
+registry, no in-process extension point and no way to name a fourth kind of step. The escape
+hatch for behaviour the three types do not cover is a `script` step and nothing else. The
+reason is the one `design.md` §12.1 gives for config generally: a vocabulary that a repo can
+extend is a vocabulary that can no longer be validated, recorded or resumed by the toolkit.
+
+**The word "gate" means three different things in this repository**, and the contract keeps
+them apart: a `gate` **step** is a human approval checkpoint a chain declares (this document,
+§7.1); the four **workflow gates** (`approve-task-prompt`, `approve-implementation-pr`,
+`approve-fix-pr`, `approve-followups`) are checkpoints inside existing workflows (§7.2–§7.3);
+and `aidw gate run <key> -- <command>` is whole-repo verification inside a workflow, which is
+**not** a step type at all (§12).
+
+## 2. Where a chain is declared
+
+### 2.1 Config discovery
+
+A chain lives in the target repo's tracked config, never in the toolkit:
+
+| Case | Resolved config | Resolved prompt / agent-config directories |
+|---|---|---|
+| `<target>/aidw.config.yaml` declares `aidw_dir: <dir>` | `<target>/<dir>/config.yaml` | `<target>/<dir>/prompts/`, `<target>/<dir>/agent-configs/` |
+| no pointer, `<target>/aidw/config.yaml` exists | `<target>/aidw/config.yaml` | `<target>/aidw/prompts/`, `<target>/aidw/agent-configs/` |
+| neither | none — pure toolkit defaults | toolkit `prompts/`, toolkit `agent-configs/` |
+
+The pointer is the **whole convention**, not just the config file: config, prompt overrides
+and the agent-config override directory move together, because a half-relocated convention
+reintroduces the "shadow prompts inside the package" problem the pointer exists to avoid. A
+pointer naming a directory or a config file that does not exist is an error naming both the
+pointer file and the missing path — never a fallback to the default location. `--repo`,
+`$AIDW_REPO` and the cwd walk-up are unchanged. `aidw doctor` prints the resolved config path
+and its provenance (`pointer`, `default` or `absent`), which is what makes a surprising
+resolution debuggable. The key's type, default and refusal messages belong to
+`docs/target-repo-config.md`; the relocation is task C2.1.
+
+### 2.2 Schema version and the `chains:` gate
+
+A file declaring `chains:` must declare `schema_version: 2`. That is a legibility gate, not a
+safety gate — unknown keys are already errors at every object level, so a v1 toolkit refuses a
+`chains:` file either way — and it exists so a file can never claim v1 compatibility while
+depending on v2 semantics. The rules:
+
+- `SUPPORTED_SCHEMA_VERSION` is `2` and the compatibility refusal stays a **greater-than**
+  comparison, so a `schema_version: 1` file **without** `chains:` loads exactly as today and a
+  `schema_version: 3` file is refused with the existing message.
+- A file declaring `chains:` without `schema_version: 2` is refused with **one** error naming
+  the key, the declared version and the required one.
+- `aidw doctor` reports the mismatch; the bump itself is task C2.2 and its version table is
+  `docs/target-repo-config.md`'s.
+
+## 3. Step types
+
+Every chain is an ordered list of steps; each step declares exactly one of `workflow`, `gate`
+or `script`. A step declares an `id` that is unique within its chain, and the two step types
+that run something out-of-process declare a `cwd` drawn from `control_worktree`,
+`task_worktree` and `pr_worktree`. Steps run in declared order, one at a time: a chain holds no
+worktree lock of its own, and each `workflow` step keeps acquiring and releasing the one it
+already acquires.
+
+### 3.1 `workflow` step
+
+**Execution model.** `workflow: <name>` names one of the five workflows and must resolve in
+`aidw.stage_registry.DEFAULTS`; the registry's names are `prompt`, `implement`, `review`, `fix`
+and `approve`, so `approve` — the behaviour behind the `aidw approve-followups` command — is the
+key a chain declares, not the command spelling. `args:` supplies that workflow's keyword
+arguments, validated against its `run()` signature (§4.2). The step is exactly one workflow run: the workflow keeps
+its own preflight, plan, gates, run state, `--resume` behaviour and per-worktree run lock, and
+the chain adds no worktree lock and no stage of its own.
+
+**Record.** One `chain.json` row (§8) carrying the step `id`, `type: workflow`, the declared
+workflow, the resolved `args`, the step's status, its exit code and — when it produced one —
+the workflow `run_id`, so a `state.json` under `runs/` can be found from the chain record. The
+workflow's own record stays the authority for everything inside the run; the chain record
+stores only what identifies it.
+
+**Failure semantics.** A non-zero exit stops the chain and is returned **unchanged** (§10), so
+a step's `1`/`2`/`3`/`4` keep the meaning `design.md` §14 gives them. A step whose `args`
+cannot be resolved stops the chain at exit 4 with a message naming the step, the token and the
+reason — never a partially-argumented invocation.
+
+### 3.2 `gate` step
+
+**Execution model.** A standalone human approval checkpoint: the step calls `gates.decide` with
+the chain's own `approve_all`/`skip`/`deny`/`gate_default` context, prints the same
+`gate:   <name> [<mechanism>]` line a workflow prints, and pauses. Gate names are the chain's
+own; the four workflow gates are **not** addressable here (§7.1). Under `--dry-run` the
+checkpoint is printed and no prompt is shown.
+
+**Record.** A `GateRecord` on the step's `chain.json` row (name, approved, mechanism, detail)
+and the step's status, so a denied checkpoint is evidence rather than an exit code alone.
+
+**Failure semantics.** A denial stops the chain at **exit 3** (blocked, needs a human) and
+records the denial. A non-interactive session fails closed exactly as `gates.decide` already
+does — there is no human present, so there is no approval — and `--yes`/`--skip-gates` remain
+the only ways through.
+
+### 3.3 `script` step
+
+**Execution model.** `run:` is a declared **argv list**, never a shell string: the toolkit
+`subprocess`-invokes it directly and `shlex`-joins it only for display, so there is no shell
+quoting, no injection surface and no dependence on the operator's shell. `cwd` is resolved from
+`control_worktree`/`task_worktree`/`pr_worktree`. The environment is an **allowlist**, never a
+passthrough — `AIDW_REPO_ROOT`, `AIDW_STATE_DIR`, `AIDW_SCRIPTS_DIR`, `AIDW_RUN_ID`, plus the
+pairs the step declares — because `AGENTS.md`'s no-secrets rule applies to a repo-owned
+executable exactly as it applies to an agent. `stdout` and `stderr` are captured under the
+chain record's directory. A `script` step is a setup/extension hook, not a verification step
+(§12).
+
+**Record.** The step's `chain.json` row plus the declared `artifacts: {<name>: <relpath>}`,
+resolved against `cwd` and exposed to later steps as typed `path` tokens
+(`<step>.output.<name>`), and the captured output files under the chain run directory.
+
+**Failure semantics.** A non-zero exit stops the chain with that code, unchanged. A declared
+artifact that does not exist afterwards is **unmet** for the step that requires it — never a
+silent empty path — and a token naming an artifact the step did not declare is an unknown key
+(exit 2, fail closed). `--dry-run` prints the argv, the `cwd` and the environment additions and
+spawns nothing.
+
+### 3.4 What a step type is not
+
+There is no verification step type, no "approve the PR" step type and no per-repo step type.
+A repo that needs a component AIDT does not model — initialising a codebase index is the
+motivating case — wires it in as a `script` step. A repo that needs a *different workflow* gets
+no new type: the five workflow entry points are code, `workflows:` in the config can override
+their stages and may not author a sixth (`docs/target-repo-config.md`), and a new workflow is a
+toolkit change.
+
+## 4. Chain inputs and `--set`
+
+### 4.1 Typed inputs
+
+A chain declares `inputs:` — a map of `name` to `{type, default}` — with `type` drawn from
+`string`, `int`, `bool` and `path`; `default`, when present, is type-checked against the
+declared type. An input with no `default` is **required**. Every other key is refused at every
+level with one issue on its dotted path (`chains.<chain>.inputs.<name>`).
+
+`--set k=v` is the **only** input channel: positional arguments are not accepted, and there are
+no per-input flags (that is how `run` grew fourteen options). A chain invocation refuses at
+**exit 2**, before any chain record exists, on an unknown input name, a value that does not
+parse as the declared type, or a missing required input, naming the chain, the input, the value
+and the expected type. `bool` accepts `true`/`false`/`yes`/`no`/`1`/`0` and refuses anything
+else; a `path` input resolves against the control worktree and must exist.
+
+### 4.2 `args:` are validated against the workflow signature
+
+Every `args:` key on a `workflow` step is checked against that workflow's `run()` keyword
+parameters (via `inspect.signature`) at load time. An unknown key that the workflow does not
+accept is one exit-2 issue naming the step, the key and the accepted set — so a workflow
+signature change is caught **before** a chain runs instead of raising `TypeError` mid-chain.
+The accepted-key table is derivable in tests without importing a workflow module into the config
+layer, and the extraction lives in one function so a workflow adding a parameter is a one-line
+test update.
+
+## 5. Tokens
+
+### 5.1 The three forms
+
+| Form | Names | Type |
+|---|---|---|
+| `$input.<name>` | a chain input declared in `inputs:` (§4.1) | the input's declared type |
+| `<step>.output.<key>` | a named output of an **earlier** step (§5.3) | the producer's declared type (an artifact is a `path`) |
+| built-in (§5.4) | a value the toolkit resolves from repo state | fixed per built-in |
+
+The `$input` family and the `<step>.output` family are the whole set; a built-in is a bare name
+in that vocabulary, never a namespaced call.
+
+### 5.2 Resolution rules
+
+- **Typed.** Every token has exactly one of the four types (`string`, `int`, `bool`, `path`). A
+  value whose type does not match its destination — a workflow argument, a declared input, a
+  precondition — is an exit-2 issue naming the token, the value and the expected type. Nothing
+  is coerced implicitly.
+- **Atomic.** The token is the whole value. A literal with a token embedded in it —
+  `docs/$input.task/output.md`, `"<upload.output.dir>/x"` — is not a token; it is refused.
+- **Earlier steps only.** A token may name only a step declared **before** the referring step
+  in the same chain. A forward reference or a self-reference is an exit-2 issue on the step's
+  dotted path. This is what keeps a chain acyclic and its record resumable.
+- **Never an expression.** There is no arithmetic, comparison, concatenation, conditional,
+  default operator, function call, environment lookup or shell expansion. `$input.n + 1`,
+  `${step}.output.key`, `<step>.output.key|default('x')`, `$(…)`, `env.HOME` and `*` are all
+  unknown tokens, refused at exit 2. A value a step needs conditionally is a precondition
+  (§6) — `on_unmet` is the only conditional the contract has.
+
+Resolution happens **before** a step is dispatched, so an unresolvable token is a preflight
+refusal, not a half-run step. `--dry-run` resolves nothing that needs the network: those tokens
+render as `unknown (dry-run)`.
+
+### 5.3 `<step>.output.<key>`
+
+The only output keys the contract fixes today are a `script` step's declared `artifacts:`
+(§3.3). A `workflow` step's output keys are added to this section when the engine defines them;
+until then a token naming a `workflow` step's output is an unknown key and is refused at exit
+2 rather than guessed. A key the named step did not produce is unmet (§6), never `null` and
+never an empty string.
+
+### 5.4 Built-in tokens
+
+| Token | Type | Resolves to | Unmet when |
+|---|---|---|---|
+| `task_worktree` | `path` | The task branch's worktree; the branch is derived from `repo.branch_pattern` exactly as the workflows derive it. | The worktree is absent — exit 4, printing the same copy-pasteable `git worktree add` command the chains print today. |
+| `pr_worktree` | `path` | The PR head's local worktree. Costs one `gh pr view`. | The PR head has no local worktree — exit 4. |
+| `pr_number` | `int` | The newest `implement` run's recorded `pr.number` for the branch — never a second `gh` query. | No recorded `implement` run carries a PR number. |
+| `task_prompt` | `path` | The task prompt file, read inside the **task worktree** (never the control worktree), matching today's `prompt_root = repo.root if dry_run else worktree`. | The prompt file does not exist. |
+| `review_followups` | `bool` | The decision-I2 predicate over every `review` run of the PR: whether **any** of them recorded `followups_published: true`. | No review run is recorded for the PR. |
+
+A built-in is resolved from repo state and earlier chain steps, not from a step the chain
+declares, and no built-in is writable. Under `--dry-run` the network-dependent built-ins
+(`pr_worktree`, `pr_number`) resolve to `unknown (dry-run)` and no `gh` call is made.
+
+## 6. Preconditions and `on_unmet`
+
+A step's `requires:` is a list of declared tokens (chain inputs, earlier steps' outputs, or
+built-ins). Each entry carries `on_unmet:` of:
+
+| Value | Effect |
+|---|---|
+| `fail` (the default) | The step does not run and the chain stops at **exit 4** (preflight/safety refusal), naming the step, the token and why it is unmet. |
+| `end` | The chain ends **early by design at exit 0** and records why — the "there is nothing to do" outcome, not a failure. |
+
+Every precondition is re-evaluated on **every** attempt: a resumed chain does not assume a
+worktree or an artifact that was there when the failed step ran is still there, so a vanished
+precondition stops the chain again rather than being taken on trust. A `requires:` entry that
+names an unknown token or an `on_unmet` outside `{fail, end}` is an exit-2 issue on
+`chains.<chain>.steps[i].requires[j]`.
+
+## 7. Gates and authority
+
+### 7.1 A `gate` step is a human checkpoint
+
+A `gate` step (§3.2) is the chain's own approval checkpoint, declared by the repo. It is not a
+workflow gate, it cannot stand in for one, and it is not a verification command: approval of a
+`gate` step records a decision and nothing else. A denial is exit 3. The four workflow gates are
+reachable only through the `workflow` step that owns them, and only through the per-step policy
+below.
+
+### 7.2 Per-step gate policy
+
+A `workflow` step may declare `gates: {<name>: approve|deny|ask}` for the four workflow gates
+`approve-task-prompt`, `approve-implementation-pr`, `approve-fix-pr` and `approve-followups`
+(any other name is an exit-2 issue). The policy is compiled at the call site into the
+`approve_all`/`skip_gates`/`deny_gates` sets those workflows already accept, so no workflow's
+signature or gate logic changes and `gates.decide`'s `deny` > `approve_all` > `skip` priority is
+preserved rather than reimplemented. `deny` and `ask` are accepted for any of the four. A
+step's `gates` never widens what **another** step may approve: the policy is per step, and the
+chain cannot accumulate approvals.
+
+### 7.3 The protected-gate rule
+
+**Only `approve-followups` is approvable by config.** `approve: approve-followups` is accepted
+unconditionally and reproduces today's decision-I1 behaviour, including the
+`chain:  auto-approving …` line. `approve` for `approve-implementation-pr`, `approve-fix-pr` or
+`approve-task-prompt` is refused **at load** (exit 2) unless the config sets
+`allow_unattended_gates: true`, and then produces one `aidw doctor` WARN naming the chain and
+the gate. That is the whole exception: the flag never makes any *other* gate approvable, it
+licenses exactly those three, and it is the reason the toolkit can still promise that a chain
+cannot publish a PR or push to one unattended by default. The flag's position in the config
+tree and its entry in the field inventory are `docs/target-repo-config.md`'s; the predicate
+itself is one function shared by the loader and `aidw doctor`, so the warning and the refusal
+cannot drift. `deny` still wins over an approval: `--deny-gates approve-followups` continues to
+refuse the auto-approval.
+
+## 8. The chain record
+
+A chain run creates `<state root>/<repo-slug>/chains/<chain-run-id>/chain.json` **before** its
+first step, under the state root `design.md` §9.1 defines — machine-local and never committed.
+The record carries, at a schema version from day one:
+
+- the chain name, the chain run id and the resolved inputs;
+- one row per step with the step `id`, its `type`, its status
+  (`planned`/`running`/`succeeded`/`failed`/`skipped`), timing, exit code, the workflow
+  `run_id` the step produced (when any), the resolved `args`, and the gate decision or skip
+  reason where a step recorded one;
+- the attempt history: a resumed chain **appends** to the record rather than replacing it, so
+  the failed attempt stays visible and the record shows what a resumed run actually ran with.
+
+The row is updated after each step **under the state lock**, so a killed process leaves an
+accurate record; a `running` row left behind by a killed process is **not** treated as success —
+`--resume` re-runs it. `--dry-run` writes no chain record and creates no directory. Nothing
+reads the chain record to derive run state that `runs/` already owns: `state.json` stays the
+authority inside a step, and the chain record stores only what identifies and resumes the chain.
+
+## 9. `--resume` and `--from <step-id>`
+
+- `aidw run <chain> --resume` resumes at the **first step whose recorded status is not
+  `succeeded`**, re-running that step from its beginning. It fails closed at **exit 2** when
+  there is no chain record to resume, or when the record's chain or resolved inputs do not
+  match the invocation.
+- `aidw run <chain> --from <step-id>` starts at the named step and refuses an unknown step id
+  at exit 2 — before any step runs.
+- **`--resume` and `--from` are never forwarded into a workflow.** A chain `--from` takes a
+  **step id**; a workflow `--from` takes a **stage runtime name**. They are different namespaces and the pair
+  must never be passed through: a resumed or `--from`-started chain step begins a **fresh**
+  workflow run. Stage-level recovery inside a step remains `aidw <workflow> --resume` /
+  `--from <stage>`, and this layer must not shadow it.
+- Every precondition is re-evaluated on every attempt (§6), so a worktree that vanished since
+  the failure stops the chain again rather than being assumed good.
+- Locks need no stale handling: `aidw/lock.py` uses `flock`, which the kernel releases when a
+  holder dies.
+
+The operator story is therefore: chain `--resume` redoes the failed step; chain `--from
+<next-step>` continues past it; and stage-level recovery inside a step is the workflow's own
+`--resume`.
+
+## 10. Exit codes
+
+| Code | Raised by | Meaning |
+|---|---|---|
+| **0** | every step `succeeded` | The chain completed. |
+| **0** | an unmet precondition whose `on_unmet` is `end` | The chain ended early by design; nothing was there to do. |
+| **n ≠ 0** | a `workflow` or `script` step that exited `n` | **Passed through unchanged**: the chain returns the first non-zero step exit as its own. A `workflow` step's `1`/`2`/`3`/`4` keep `design.md` §14's meaning, and a `script` step's arbitrary code is returned as it is. |
+| **3** | a denied `gate` step | The chain is blocked and needs a human. |
+| **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
+| **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain/inputs do not match. |
+
+`--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
+invents one, and a step's own code is never rewritten.
+
+## 11. CLI surface
+
+```text
+aidw run --list [--json]
+aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
+```
+
+- `--list` prints every configured chain with its declared inputs, each input's type and
+  whether it is required, in a stable order, and exits 0. `--list --json` emits the same
+  content as one JSON object. This output is the discoverability replacement for the three
+  chains that used to appear in `--help`, so it is complete, not best-effort.
+- `<chain>` is a declared chain name. Positional arguments are not accepted; `--set` is the only
+  input channel (§4.1).
+- `--dry-run` prints the ordered plan — step id, type, workflow, resolved arguments or
+  `unknown (dry-run)` for anything needing the network — spawns nothing, writes no chain record
+  and exits 0.
+
+`design.md` §14 carries this usage line as the CLI reference; the individual flags' help text
+and refusal messages belong to the tasks that implement them (C3.3, C6.1).
+
+## 12. The memoization boundary
+
+- A **`script` step is never memoized.** It runs every time the chain reaches it, its output is
+  not cached, and it is never consulted for verification. The motivating case is a setup step —
+  initialising a codebase index — which is why memoization is out of scope rather than
+  deferred behaviour a repo could come to depend on.
+- **Verification gates remain inside workflows.** `aidw gate run <key> -- <command>` (one
+  whole-repo verification per content tree, cited by a later stage instead of re-run) keeps its
+  existing home and its existing reuse rule; it is deliberately **not** a step type and cannot
+  be declared as one. A chain that wants verification runs a `workflow` step whose stages
+  perform it, so the evidence, the ignore scope and the `reused:` citation stay where they are
+  recorded.
+- Re-running a chain re-runs its steps. The only way a step is not re-run is `--resume`
+  skipping the steps the record already marks `succeeded` (§9).
+
+---
+
+## Related documents
+
+- `design.md` §8.6 — the chain layer's pointer and the three invariants: I1 (exactly one gate a
+  chain approves), I2 (a review that published nothing ends the chain at exit 0), H3.3 (exactly
+  one roadmap tick per cycle).
+- `docs/target-repo-config.md` — every key named here: its type, default, provenance, the
+  `chains:` block's shape and the `schema_version` table.
+- `docs/workflow-stages.md` — every stage a `workflow` step runs, with agent, prompt, arguments,
+  conditions and gates.
+- `design.md` §6 (gates), §9 (run state and locks), §13 (git/GitHub safety), §14 (exit codes).

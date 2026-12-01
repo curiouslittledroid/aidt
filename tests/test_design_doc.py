@@ -8,7 +8,9 @@ repair — design §13).
 
 from __future__ import annotations
 
+import random
 import re
+from typing import NamedTuple
 
 from aidw.paths import toolkit_root
 
@@ -454,27 +456,186 @@ def test_section_83_review_locates_the_pr_head_worktree() -> None:
     assert "PR-head worktree" in k1
 
 
+# --------------------------------------------------------------------------- #
+# The chain contract (07-C1.1): the design's pointer, its invariants, and the
+# decision rows that must cite the contract's own sections
+# --------------------------------------------------------------------------- #
+
+#: The chain contract document, relative to the toolkit root. It is *named* in the design and
+#: here, never added as a ``Located at:`` doc ref in a task prompt the preflight scans — that
+#: is what the C1.1 roadmap entry's citation trap (a) is about.
+CHAIN_CONTRACT_REL = "docs/chain-contract.md"
+
+
+class _ChainDecision(NamedTuple):
+    """One C1.1 decision: the topic, the phrase that identifies its row, its contract section."""
+
+    topic: str
+    evidence: str
+    section: str
+
+
+#: One entry per decision the C1.1 Notes enumerate (~nine; the count is deliberately the
+#: contract's own topics, not a floor). ``evidence`` is the phrase that must appear in exactly
+#: one ``07-C1.1`` row; ``section`` is the contract-document heading that row must name. Rows
+#: are matched by **task id + evidence**, never by a hardcoded ``Z`` number
+#: (``aidw/conventions.md`` forbids reusing or renumbering an id).
+CHAIN_DECISIONS: tuple[_ChainDecision, ...] = (
+    _ChainDecision("step types and their hardcoding", "three hardcoded step types", "§3 Step types"),
+    _ChainDecision("chain record and resume semantics", "chain.json", "§8 The chain record"),
+    _ChainDecision(
+        "typed inputs and `--set`", "`--set` is their only channel", "§4 Chain inputs and `--set`"
+    ),
+    _ChainDecision("tokens and the no-expressions rule", "never an expression", "§5 Tokens"),
+    _ChainDecision(
+        "`args:` against the workflow signature",
+        "inspect.signature",
+        "§4.2 `args:` are validated against the workflow signature",
+    ),
+    _ChainDecision(
+        "precondition `on_unmet`", "on_unmet", "§6 Preconditions and `on_unmet`"
+    ),
+    _ChainDecision(
+        "per-step gate policy and the protected gate",
+        "allow_unattended_gates",
+        "§7.2 Per-step gate policy",
+    ),
+    _ChainDecision(
+        "config discovery via the pointer", "aidw.config.yaml", "§2.1 Config discovery"
+    ),
+    _ChainDecision(
+        "schema v2 and its `chains:` gate",
+        "SUPPORTED_SCHEMA_VERSION",
+        "§2.2 Schema version and the `chains:` gate",
+    ),
+)
+
+#: The contract's own required content (the C1.1 ``Done when`` list), as phrases the document
+#: must carry. The contract is the deliverable, so its content is asserted, not assumed.
+CHAIN_CONTRACT_REQUIRED: tuple[tuple[str, str], ...] = (
+    ("the three step types are hardcoded", "Step types are hardcoded in AIDT"),
+    ("`workflow` step", "`workflow` step"),
+    ("`gate` step", "`gate` step"),
+    ("`script` step", "`script` step"),
+    ("`script` is never memoized", "never memoized"),
+    ("token: chain inputs", "$input.<name>"),
+    ("token: earlier step output", "<step>.output.<key>"),
+    ("token: a built-in", "task_worktree"),
+    ("tokens are never expressions", "Never an expression"),
+    ("exit: a step's non-zero is passed through", "Passed through unchanged"),
+    ("exit: unmet precondition is 4", "`on_unmet: fail`"),
+    ("exit: a denied gate step is 3", "a denied `gate` step"),
+    ("exit: `on_unmet: end` is 0", "`on_unmet` is `end`"),
+    ("exit: usage/config is 2", "**2**"),
+    ("`--resume`/`--from` are never forwarded", "never forwarded into a workflow"),
+    ("the gate-authority rule", "allow_unattended_gates: true"),
+    ("verification gates stay inside workflows", "Verification gates remain inside workflows"),
+    ("the chain-record path", "chains/<chain-run-id>/chain.json"),
+)
+
+#: Seeded property sweep over the decision rows: pinned ``seed`` + ``numRuns`` (pytest only, no
+#: ``hypothesis`` — AGENTS.md "Tests" — so the sample *is* the seed and there is no shrinking).
+#: ``numRuns = CHAIN_CONTRACT_NUM_RUNS = len(CHAIN_DECISIONS) * len(_CHAIN_ROW_MUTATIONS)``.
+CHAIN_CONTRACT_PROPERTY_SEED = 20261207
+_CHAIN_ROW_MUTATIONS = ("contract-filename", "task-id")
+CHAIN_CONTRACT_NUM_RUNS = len(CHAIN_DECISIONS) * len(_CHAIN_ROW_MUTATIONS)
+
+
+def _chain_contract() -> str:
+    path = toolkit_root() / CHAIN_CONTRACT_REL
+    assert path.is_file(), f"{CHAIN_CONTRACT_REL} is missing"
+    return path.read_text(encoding="utf-8")
+
+
 def _section_86_block(design: str) -> str:
-    """The §8.6 ``aidw run`` block: its heading up to the §9 separator."""
-    start = design.index("### 8.6 `aidw run <workflow>` (orchestrator)")
+    """The §8.6 chain-layer block: its heading up to the §9 separator."""
+    start = design.index("### 8.6 `aidw run` (the chain layer)")
     end = design.index("\n---\n", start)
     return design[start:end]
 
 
-def test_section_86_chain_ends_gracefully_when_review_published_nothing() -> None:
-    """§8.6 and §17 I2 must state the graceful end, not only the auto-approval.
+def _section_14_block(design: str) -> str:
+    """The §14 CLI reference block, up to §15."""
+    start = design.index("## 14. CLI reference")
+    end = design.index("## 15. Testing strategy", start)
+    return design[start:end]
 
-    The trigger: an ``Approve`` review published no follow-ups, yet ``prompt-to-fix`` ran
-    ``fix``, whose entry stage failed closed on a missing review-follow-up parent issue —
-    a red run for a review that had approved. Decision I2 ends the chain at exit 0; this
-    pins the design wording (and the recorded marker it reads) to that behaviour.
+
+def _c1_1_rows(design: str) -> list[str]:
+    """Every §17 decision row that cites this task, phase-qualified."""
+    decisions = _section(design, "## 17. Resolved decisions", "## 18. Risks")
+    return [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line) and "07-C1.1" in line
+    ]
+
+
+def _rows_for(rows: list[str], decision: _ChainDecision) -> list[str]:
+    """The rows that record one decision: the contract filename, the task id and its evidence.
+
+    Matching on all three is what keeps the lookup off a ``Z`` number *and* off a bare ``C1.1``
+    — the phase-01 conventions task legitimately uses the same unqualified task id (§17 Z15).
+    """
+    return [
+        row
+        for row in rows
+        if CHAIN_CONTRACT_REL in row and "07-C1.1" in row and decision.evidence in row
+    ]
+
+
+def test_section_86_is_a_pointer_to_the_chain_contract() -> None:
+    """07-C1.1: §8.6 points at the contract and no longer walks through the hardcoded chains.
+
+    The old block was the walkthrough the phase inverts (`task-to-pr`/`review-and-fix`/
+    `prompt-to-fix`, the `followups_published` read and the `chain complete.` line). Shrinking
+    it is only honest if the replacement names the document that *is* the contract, so the
+    pointer and the removal are pinned together.
+    """
+    block = " ".join(_section_86_block(_design_md()).split())
+
+    # The pointer, and the two documents' split of ownership.
+    assert CHAIN_CONTRACT_REL in block
+    assert "docs/target-repo-config.md" in block
+    # The old hardcoded-chain prose is gone, not merely shortened.
+    assert "followups_published" not in block
+    assert "chain complete." not in block
+    assert "runs `prompt` then `implement`" not in block
+    assert "`aidw run prompt-to-fix <phase> <epic> <task>" not in block
+    # The chain layer still adds no bookkeeping of its own.
+    assert "chain holds no" in block and "worktree lock" in block
+
+
+def test_section_86_keeps_the_i1_i2_and_h33_invariants() -> None:
+    """07-C1.1: the three invariants survive the shrink, hand-checked from I1/I2/H3.3.
+
+    Each was bought with a live failure, so shrinking §8.6 must not lose the constraint a
+    later chain definition could otherwise re-decide: exactly one gate approved per chain
+    (`approve-followups`), a nothing-published review ending the chain at exit 0, and exactly
+    one roadmap tick per cycle.
+    """
+    block = " ".join(_section_86_block(_design_md()).split())
+
+    # I1: exactly one approvable gate, named, with the widening lever and the deny precedence.
+    assert "I1" in block and "exactly one gate a chain approves" in block
+    assert "`approve-followups`" in block
+    assert "--deny-gates approve-followups" in block
+    assert "allow_unattended_gates: true" in block
+    # I2: the graceful end, at exit 0.
+    assert "I2" in block and "ends the chain at exit 0" in block
+    # H3.3: the once-per-cycle tick, as the H3.1 `already` no-op rather than a second claim.
+    assert "H3.3" in block and "exactly one roadmap tick per cycle" in block
+    assert "`already` no-op" in block
+    assert 'state.pr["roadmap_ticked"]' in block
+
+
+def test_section_17_i2_row_keeps_the_graceful_end() -> None:
+    """The §17 I2 row half of the pre-C1.1 §8.6 test stays valid: the marker is recorded.
+
+    §8.6 no longer restates the mechanism (that is the contract's job), so the recorded state
+    key and the failure it closes are pinned where the decision itself lives.
     """
     design = _design_md()
-
-    block = _section_86_block(design)
-    assert "followups_published" in block
-    assert "chain complete." in block
-    assert "exit 0" in block
 
     rows = [line for line in design.splitlines() if line.startswith("| I2 |")]
     assert len(rows) == 1, f"expected exactly one §17 I2 row, found {len(rows)}"
@@ -482,6 +643,155 @@ def test_section_86_chain_ends_gracefully_when_review_published_nothing() -> Non
     assert "exit 0" in i2
     assert "followups_published" in i2
     assert "No review-follow-up parent issue found" in i2
+
+
+def test_section_14_documents_the_config_driven_run_surface() -> None:
+    """07-C1.1: §14's `aidw run` line is the phase exit criteria's surface, not the old one.
+
+    The three hardcoded chain names were the CLI; the config-driven shape is `--list`, `<chain>`
+    with typed `--set` inputs, and the chain-level `--resume`/`--from <step-id>`/`--dry-run`.
+    """
+    section = _section_14_block(_design_md())
+
+    assert "aidw run       --list [--json]" in section
+    assert "| <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]" in section
+    # The superseded surface is gone from the CLI reference.
+    for retired in ("task-to-pr <phase> <epic> <task>", "review-and-fix --pr <n>"):
+        assert retired not in section, retired
+    # The exit-code list is untouched: it still reconciles with the contract's table.
+    assert "Exit codes: `0` success/approved, `1` stage or gate failure, `2` usage/config error," in section
+    assert "`3` workflow blocked (needs human), `4` preflight/safety refusal." in section
+
+
+def test_the_chain_contract_document_covers_every_required_item() -> None:
+    """07-C1.1's `Done when`: the contract states every item requirement 1 enumerates.
+
+    The document is the deliverable, so its content is an executable contract too: a phrase
+    list (three step types, the token families, the exit-code paths, the resume rule, the
+    gate-authority rule, the memoization boundary) that a rewrite cannot quietly drop.
+    """
+    contract = _chain_contract()
+
+    assert contract.lstrip().startswith("# Chain contract (`aidw run`)")
+    missing = [
+        item for item, phrase in CHAIN_CONTRACT_REQUIRED if phrase not in contract
+    ]
+    assert missing == [], f"{CHAIN_CONTRACT_REL} no longer states: {missing}"
+
+
+def test_each_chain_step_type_has_execution_record_and_failure_contract() -> None:
+    """The C1.1 contract must describe all three observable parts of every step type.
+
+    The broad vocabulary pin above prevents whole requirements disappearing, while these
+    section-scoped checks prevent a rewrite from leaving a type name present but dropping its
+    execution, record, or failure semantics.
+    """
+    contract = _chain_contract()
+    sections = (
+        ("### 3.1 `workflow` step", "### 3.2 `gate` step"),
+        ("### 3.2 `gate` step", "### 3.3 `script` step"),
+        ("### 3.3 `script` step", "### 3.4 What a step type is not"),
+    )
+    for start_heading, end_heading in sections:
+        start = contract.index(start_heading)
+        end = contract.index(end_heading, start)
+        block = contract[start:end]
+        for label in ("**Execution model.**", "**Record.**", "**Failure semantics.**"):
+            assert label in block, (start_heading, label)
+
+
+def test_each_c1_1_decision_has_exactly_one_row_naming_its_contract_section() -> None:
+    """07-C1.1: one §17 row per decision, each naming the document and its own section.
+
+    Matched by task id + the contract filename + the decision's evidence, never by a hardcoded
+    ``Z`` number (``aidw/conventions.md`` forbids reusing or renumbering an id, and ``C1.1``
+    alone collides with phase 01's §17 Z15).
+    """
+    design = _design_md()
+    rows = _c1_1_rows(design)
+
+    matched: list[str] = []
+    for decision in CHAIN_DECISIONS:
+        found = _rows_for(rows, decision)
+        assert len(found) == 1, (
+            f"expected exactly one 07-C1.1 row for {decision.topic!r}, found {len(found)}"
+        )
+        row = found[0]
+        assert decision.section in row, (decision.topic, decision.section)
+        assert re.search(rf"{re.escape(CHAIN_CONTRACT_REL)}`? §\d", row), decision.topic
+        matched.append(row)
+
+    # One row per decision: no topic shares a row, and no row answers two topics.
+    assert len(matched) == len(CHAIN_DECISIONS)
+    assert len(set(matched)) == len(CHAIN_DECISIONS)
+
+    # Every row is a distinct §17 id, appended and never reused.
+    decisions = _section(design, "## 17. Resolved decisions", "## 18. Risks")
+    ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
+    duplicates = sorted({identifier for identifier in ids if ids.count(identifier) > 1})
+    assert duplicates == [], f"reused §17 decision ids: {duplicates}"
+
+
+def test_every_cited_contract_section_resolves_to_a_heading() -> None:
+    """07-C1.1: a row's contract citation is not allowed to dangle.
+
+    Fail-closed cross-reference: each pinned section number must exist as a heading in the
+    contract document, so renaming or renumbering a contract section fails here instead of
+    leaving §17 pointing at a section that no longer says what the row claims.
+    """
+    contract = _chain_contract()
+    headings = {
+        match.group(1): match.group(2).strip()
+        for match in re.finditer(r"^#{2,3} (\d+(?:\.\d+)?)\.? (.*)$", contract, re.M)
+    }
+
+    for decision in CHAIN_DECISIONS:
+        number = re.search(r"§(\d+(?:\.\d+)?)", decision.section)
+        assert number, decision.section
+        assert number.group(1) in headings, (
+            f"{decision.topic}: {CHAIN_CONTRACT_REL} has no section {number.group(1)}"
+        )
+        # The row's title fragment is the heading's title, so the citation names the section
+        # and not merely a number that happens to exist. Backticks are stripped on both sides
+        # because a heading titles a config key as ``\`chains:\``` and a row cites it the same.
+        title = decision.section.split(" ", 1)[1]
+        heading = headings[number.group(1)]
+        assert title.replace("`", "") in heading.replace("`", ""), (
+            decision.topic,
+            title,
+            heading,
+        )
+
+
+def test_property_every_lost_contract_citation_is_detected() -> None:
+    """Sweep over the decision rows (``seed``, ``numRuns = CHAIN_CONTRACT_NUM_RUNS``).
+
+    For every decision, the shipped rows yield exactly one match; the same rows with the
+    contract filename — or the task id — removed yield none. That makes the one-row pin
+    non-vacuous in both directions: it is the row's content that satisfies it, not a matcher
+    that accepts anything.
+    """
+    rng = random.Random(CHAIN_CONTRACT_PROPERTY_SEED)
+    rows = _c1_1_rows(_design_md())
+    assert CHAIN_CONTRACT_NUM_RUNS == len(CHAIN_DECISIONS) * len(_CHAIN_ROW_MUTATIONS)
+
+    for decision in CHAIN_DECISIONS:
+        shipped = _rows_for(rows, decision)
+        assert len(shipped) == 1, decision.topic
+        row = shipped[0]
+
+        # The seed fixes the sweep order, so a failure reproduces exactly; the sample is the
+        # seed (no hypothesis), so there is no shrinking to hide behind.
+        mutations = list(_CHAIN_ROW_MUTATIONS)
+        rng.shuffle(mutations)
+        for mutation in mutations:
+            if mutation == "contract-filename":
+                mutated = row.replace(CHAIN_CONTRACT_REL, "another-document.md")
+            else:
+                mutated = row.replace("07-C1.1", "some-other-task")
+            # The mutation is applied to *this* decision's row only; the rest stay as shipped.
+            candidate = [mutated if other is row else other for other in rows]
+            assert _rows_for(candidate, decision) == [], (decision.topic, mutation)
 
 
 def _section_84_block(design: str) -> str:
@@ -763,6 +1073,7 @@ def test_contract_links_are_existing_cross_references() -> None:
         "docs/releasing.md",
         "docs/schema/aidw-config.schema.json",
         "docs/migration/EXTRACTION.md",
+        CHAIN_CONTRACT_REL,
     )
     for relative in linked:
         assert relative in design
