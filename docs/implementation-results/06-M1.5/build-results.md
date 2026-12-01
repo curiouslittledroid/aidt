@@ -3,7 +3,7 @@
 **Branch:** `06-M1.5`
 **Date:** 2026-12-01
 **Spec:** design.md §8.5 (the `aidw approve-followups` contract), design.md §4 (architecture and the plan → render → run → record data flow), design.md §17 Z23 (the authorising decomposition decision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #192 — https://github.com/curiouslittledroid/aidt/pull/192
 
 ## Summary
 
