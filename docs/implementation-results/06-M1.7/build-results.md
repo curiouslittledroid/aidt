@@ -3,7 +3,7 @@
 **Branch:** `06-M1.7`
 **Date:** 2026-12-01
 **Spec:** design.md §8.2 (`aidw implement <task-prompt-path> [--pr <n>]` — the I1→I9→I7→◇→I6 pipeline, worktree-locate preflight (K1), `--parallel` group dispatch, `--dry-run` creates-no-run (W1.2/Z14), the carried `when=` tokens, the I2-verdict gate (Z10), the byte-exact roadmap tick, the I6 commit/PR contract), design.md §4 (architecture — module map, workflow/shared-module layering and the plan → render → run → record data flow), design.md §17 Z23 (the authorising decomposition decision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #194 — https://github.com/curiouslittledroid/aidt/pull/194
 
 ## Summary
 
