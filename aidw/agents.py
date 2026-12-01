@@ -59,14 +59,22 @@ def prompt_template_dirs(
     agent: AgentConfig,
     target_root: Path,
     explicit_path: Path | None,
+    *,
+    aidw_dir: Path | None = None,
 ) -> list[Path]:
     """Return Pi's ordered ``--prompt-template`` roots for one stage (§3.6, D14, E4.2).
 
     The order is the empirically verified one recorded above: target override root (when
-    ``<target>/aidw/prompts/`` exists) → the agent config's toolkit roots → the declared
-    explicit prompt path, when the stage has one. The target root is omitted — not passed
-    as a non-existent path — when the repo has no ``aidw/prompts/`` directory; a
-    present-but-empty directory is still passed, because Pi accepts it silently.
+    the aidw directory's ``prompts/`` exists) → the agent config's toolkit roots → the
+    declared explicit prompt path, when the stage has one. That root is omitted — not
+    passed as a non-existent path — when the directory does not exist; a present-but-empty
+    directory is still passed, because Pi accepts it silently.
+
+    ``aidw_dir`` is 07-C2.1's additive keyword-only directory (design §17 Z35): the
+    resolved aidw directory, so a repo whose ``aidw.config.yaml`` pointer relocated its
+    convention gets its relocated override root and Pi's ``/``-command expansion agrees
+    with :func:`aidw.runner.resolve_prompt`. ``None`` keeps today's ``<target>/aidw/``
+    location, so every positional caller is unchanged.
 
     This is Pi's ``/``-command expansion, a separate mechanism from AIDW's own rendering
     (design §7.3, D2): the *resolved* prompt file still goes to Pi on stdin, and this
@@ -74,7 +82,8 @@ def prompt_template_dirs(
     file the stage rendered.
     """
     dirs: list[Path] = []
-    override_dir = Path(target_root) / "aidw" / "prompts"
+    base = Path(aidw_dir) if aidw_dir is not None else Path(target_root) / "aidw"
+    override_dir = base / "prompts"
     if override_dir.is_dir():
         dirs.append(override_dir)
     dirs.extend(agent.prompt_templates)

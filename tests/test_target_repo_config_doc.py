@@ -944,3 +944,100 @@ def test_each_example_loads_with_no_error_issues(tmp_path: Path, name: str):
 
     assert [issue for issue in declared.issues if issue.level == ERROR] == []
     assert declared.source_path is not None
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.1: the `aidw.config.yaml` pointer (design §12.1/§17 Z35,
+# docs/chain-contract.md §2.1) — documented here, and not a config key
+# ---------------------------------------------------------------------------
+
+POINTER_HEADING = "## The `aidw.config.yaml` pointer"
+
+
+def _pointer_section() -> str:
+    """The pointer's section: its table, its rules, and its refusal wording."""
+    return _section(_doc(), POINTER_HEADING, level=2)
+
+
+def test_the_doc_documents_the_pointer_key_type_default_and_refusal() -> None:
+    """Design §17 Z35: type, default and refusal wording are the document's to state."""
+    from aidw.paths import AIDW_DIR_KEY, AIDW_POINTER_FILENAME
+
+    section = _pointer_section()
+    rows = _field_rows(section)
+
+    assert AIDW_DIR_KEY == "aidw_dir"
+    assert f"`{AIDW_DIR_KEY}`" in section
+    assert AIDW_POINTER_FILENAME in section
+    assert AIDW_DIR_KEY in rows, sorted(rows)
+    type_cell, default_cell, effect_cell = rows[AIDW_DIR_KEY]
+    # Type: a repo-relative string, absolute wins (the `_target_path` rule).
+    assert "string" in type_cell
+    assert "repo-relative" in type_cell
+    assert "absolute" in type_cell
+    # Default: unset — no pointer means the §3.4 `<target>/aidw/` layout.
+    assert "unset" in default_cell
+    assert "aidw/" in default_cell
+    # Effect: the whole convention, not just the config file.
+    for member in ("config.yaml", "prompts/", "agent-configs/", "conventions.md"):
+        assert member in effect_cell, member
+
+
+def test_the_pointer_note_states_the_no_fallback_refusal_and_the_provenance_tokens() -> None:
+    """The refusal and the doctor vocabulary are stated, not implied."""
+    section = _pointer_section()
+    flat = " ".join(section.split())
+
+    # Requirement 3 / Z35: one error naming both the pointer file and the missing path.
+    assert "no fallback" in flat.lower()
+    assert "pointer file" in flat
+    assert "missing path" in flat
+    # ... and the shape refusals design §12.1 owns.
+    assert "unknown key" in flat
+    assert "non-string" in flat
+    # Requirement 6: doctor's provenance vocabulary.
+    for token in ("`pointer`", "`default`", "`absent`"):
+        assert token in flat, token
+
+
+def test_the_pointer_note_states_that_conventions_follow_aidw_dir() -> None:
+    """Requirement 4/8: `conventions.md` is part of the relocated convention."""
+    section = _pointer_section()
+    flat = " ".join(section.split())
+
+    assert "`conventions.md` follows `aidw_dir`" in flat
+    # The channel stays the fixed two-source pair, with no `paths.*` key (D16).
+    assert "`paths.*` key" in flat
+    assert "D16" in flat
+    assert "AGENTS.md" in section
+
+
+def test_the_pointer_default_for_agent_configs_is_documented_against_the_unset_pin() -> None:
+    """The pointer *default* is not a `config.yaml` default: the leaf's cell stays unset."""
+    rows = _inventory_rows()
+    section = _pointer_section()
+    flat = " ".join(section.split())
+
+    assert rows["agent_configs_dir"][1] == EXPECTED_DEFAULTS["agent_configs_dir"] == "unset"
+    # The pointer's `<aidw_dir>/agent-configs/` default is stated where the pointer is.
+    assert "<aidw_dir>/agent-configs/" in flat
+    assert "source `default`" in flat
+    assert "unset" in flat
+
+
+def test_the_pointer_key_is_not_a_config_key(tmp_path: Path) -> None:
+    """Discovery, not configuration: `aidw_dir` inside `config.yaml` stays an unknown key."""
+    from aidw.paths import AIDW_DIR_KEY
+
+    assert AIDW_DIR_KEY not in TOP_LEVEL_KEYS
+    assert AIDW_DIR_KEY not in PATH_FIELDS
+    assert AIDW_DIR_KEY not in _inventory_rows()
+
+    path = tmp_path / "aidw" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("schema_version: 1\naidw_dir: docs/aidw\n", encoding="utf-8")
+
+    declared = load_target_config(path)
+
+    errors = [issue.message for issue in declared.issues if issue.level == ERROR]
+    assert any(f"unknown key `{AIDW_DIR_KEY}`" in message for message in errors), errors

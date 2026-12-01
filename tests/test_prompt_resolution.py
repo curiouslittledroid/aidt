@@ -31,7 +31,7 @@ from aidw.log import RunLogger
 from aidw.paths import toolkit_root
 from aidw.prompts import render_prompt_file
 from aidw.prompts import inject_repo_conventions, render_prompt_file
-from aidw.runner import StageSpec, resolve_prompt, run_stage
+from aidw.runner import StageSpec, plan_stages, resolve_prompt, run_stage
 from aidw.state import create_run, run_dir
 
 #: The committed fixture target repo (EXTRACTION.md §3.12) and its one committed override.
@@ -385,3 +385,183 @@ def test_fixture_override_end_to_end_renders_the_override(
     ]
     # The winning position — the first root — is the fixture override's directory.
     assert roots[0] == str(FIXTURE_OVERRIDE.parent)
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.1: the prompt-shadow directory follows the `aidw_dir` pointer
+# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# ---------------------------------------------------------------------------
+
+
+def _pointer_target(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A fake toolkit + target whose convention (and prompt shadow) moved by pointer.
+
+    Returns ``(toolkit, target, aidw_dir)`` where ``<target>/aidw.config.yaml`` declares
+    ``aidw_dir: docs/aidw`` and the relocated directory exists.
+    """
+    toolkit, target = _tree(tmp_path)
+    aidw_dir = target / "docs" / "aidw"
+    aidw_dir.mkdir(parents=True)
+    (target / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    return toolkit, target, aidw_dir
+
+
+def test_a_pointer_shadow_wins_over_the_toolkit_default(tmp_path: Path) -> None:
+    """Hand-calculated case: `<dir>/prompts/<name>` is the D14 level-2 shadow."""
+    toolkit, target, aidw_dir = _pointer_target(tmp_path)
+    shadow = _write_prompt(aidw_dir / "prompts" / "code-review.md", "POINTER SHADOW")
+    default = _write_prompt(toolkit / "prompts" / "code-review.md", "TOOLKIT DEFAULT")
+
+    assert (
+        resolve_prompt(toolkit, target, "code-review", aidw_dir=aidw_dir)
+        == shadow.resolve()
+    )
+    # The default still applies when no relocation exists for the same call shape.
+    assert (
+        resolve_prompt(toolkit, target, "code-review") == default.resolve()
+    ), "without the resolved directory the pre-pointer <target>/aidw/ location is searched"
+
+
+def test_a_bad_pointer_does_not_fall_back_to_the_legacy_shadow(tmp_path: Path) -> None:
+    """A malformed pointer resolves **no** shadow — never ``<target>/aidw/prompts/``.
+
+    07-C2.1 req 3 (Z35, ``AidwDir.usable_path``): ``problems`` marks ``path`` unusable, so
+    the directory the runner threads must not be the legacy default. Wrong, the level-2
+    shadow silently reappears for a repo that never opted into the old layout — exactly
+    the no-fallback rule the pointer exists to keep.
+    """
+    toolkit, target = _tree(tmp_path)
+    legacy = _write_prompt(target / "aidw" / "prompts" / "code-review.md", "LEGACY SHADOW")
+    default = _write_prompt(toolkit / "prompts" / "code-review.md", "TOOLKIT DEFAULT")
+    # A pointer that is present but unusable: an unknown key is a refusal, not advice.
+    (target / "aidw.config.yaml").write_text("unknown: true\n", encoding="utf-8")
+
+    threaded = runner_mod._resolved_aidw_dir(target)
+    assert (
+        resolve_prompt(toolkit, target, "code-review", aidw_dir=threaded)
+        == default.resolve()
+    ), f"a malformed pointer must not shadow from the legacy location {legacy}"
+
+
+def test_the_no_pointer_shadow_is_unchanged(tmp_path: Path) -> None:
+    """Requirement 4's additive rule: no pointer, no relocation, today's behaviour."""
+    toolkit, target = _tree(tmp_path)
+    shadow = _write_prompt(target / "aidw" / "prompts" / "code-review.md", "LEGACY SHADOW")
+    _write_prompt(toolkit / "prompts" / "code-review.md", "TOOLKIT DEFAULT")
+
+    assert resolve_prompt(toolkit, target, "code-review") == shadow.resolve()
+    # Passing the resolved (default) directory is equivalent, not a second location.
+    assert (
+        resolve_prompt(toolkit, target, "code-review", aidw_dir=target / "aidw")
+        == shadow.resolve()
+    )
+
+
+def test_the_runner_plan_resolves_the_relocated_shadow(tmp_path: Path) -> None:
+    """The runner's own callers thread the directory: `plan_stages` sees the shadow.
+
+    The real toolkit supplies the registry prompts (nothing here spawns ``pi``); only the
+    target's convention is relocated, so a plan that ignored the pointer would resolve
+    ``impliment-task.md`` to the toolkit default and fail this assertion.
+    """
+    from aidw.target_config import TargetConfig, resolve_config
+
+    target = tmp_path / "target"
+    aidw_dir = target / "docs" / "aidw"
+    (aidw_dir / "prompts").mkdir(parents=True)
+    (target / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    shadow = _write_prompt(
+        aidw_dir / "prompts" / "impliment-task.md", "RELOCATED IMPLEMENT PROMPT"
+    )
+
+    specs = plan_stages(
+        "implement",
+        config=resolve_config(TargetConfig()),
+        toolkit_root=toolkit_root(),
+        target_root=target,
+        prompt_rel="docs/task-prompts/00-C2.1-prompt.md",
+        branch="00-C2.1",
+        task_id="00 C2.1",
+        base_branch="main",
+        roadmap_file="docs/tasks/07 - Configurable chains.md",
+        checkbox_id="07-C2.1",
+    )
+
+    implement_specs = [spec for spec in specs if spec.name == "impliment-task"]
+    assert implement_specs, [spec.name for spec in specs]
+    assert implement_specs[0].prompt == shadow.resolve()
+
+
+def test_prompt_template_roots_follow_the_pointer(tmp_path: Path) -> None:
+    """Pi's `/`-command roots agree with the resolver: `<dir>/prompts` comes first."""
+    from aidw.agents import prompt_template_dirs
+    from aidw.config import load_agent
+
+    toolkit, target, aidw_dir = _pointer_target(tmp_path)
+    shadow_dir = aidw_dir / "prompts"
+    shadow_dir.mkdir()
+    agent = load_agent(toolkit_root() / "agent-configs" / "code-reviewer.yaml", toolkit_root(), target)
+
+    roots = prompt_template_dirs(agent, target, None, aidw_dir=aidw_dir)
+
+    assert roots[0] == shadow_dir
+    # Without the resolved directory the pre-pointer location is used, and it does not
+    # exist here, so the relocated root is not silently passed as a second guess.
+    assert shadow_dir not in prompt_template_dirs(agent, target, None)
+
+
+def test_the_inventory_reports_the_relocated_override_tree(tmp_path: Path) -> None:
+    """Requirement 4: `check_resolved` reads `<aidw_dir>/prompts/` and labels it so.
+
+    The real toolkit supplies the required prompts (no process is spawned); only the
+    target's override tree is relocated, so a report that ignored the pointer would show
+    ``prompts/code-review.md (toolkit default)`` instead.
+    """
+    from aidw import inventory
+
+    target = tmp_path / "target"
+    aidw_dir = target / "docs" / "aidw"
+    shadow_dir = aidw_dir / "prompts"
+    shadow_dir.mkdir(parents=True)
+    (target / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    shadow = _write_prompt(shadow_dir / "code-review.md", "RELOCATED INVENTORY SHADOW")
+
+    report = inventory.check_resolved(toolkit_root(), target, aidw_dir=aidw_dir)
+
+    resolved = {prompt.name: prompt for prompt in report.prompts}
+    shadowed = resolved["code-review.md"]
+    assert report.issues == ()
+    assert shadowed.origin == inventory.ORIGIN_TARGET
+    assert shadowed.path == shadow.resolve()
+    assert shadowed.display == "docs/aidw/prompts/code-review.md"
+    # Untouched names still resolve to the toolkit default, labelled as such.
+    assert resolved["test.md"].origin == inventory.ORIGIN_TOOLKIT
+    assert resolved["test.md"].display == "prompts/test.md"
+    # And the override-tree sweep follows it too.
+    assert inventory.prompts_label(target, shadow_dir) == "docs/aidw/prompts"
+
+
+def test_prompts_list_reports_the_relocated_override_tree(tmp_path: Path, monkeypatch) -> None:
+    """`aidw prompts list` prints the resolved aidw directory's override tree."""
+    import subprocess
+
+    from typer.testing import CliRunner
+
+    from aidw.cli import app
+
+    target = tmp_path / "target"
+    aidw_dir = target / "docs" / "aidw"
+    shadow_dir = aidw_dir / "prompts"
+    shadow_dir.mkdir(parents=True)
+    _write_prompt(shadow_dir / "code-review.md", "RELOCATED CLI SHADOW")
+    (target / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(target)], check=True)
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AIDW_REPO", str(target))
+
+    result = CliRunner().invoke(app, ["--repo", str(target), "prompts", "list"])
+    assert result.exit_code == 0, result.output
+    # The report names the relocated tree, at both the resolved-prompt line and the
+    # whole-override-tree listing.
+    assert "code-review.md -> docs/aidw/prompts/code-review.md (repo override)" in result.stdout
+    assert "docs/aidw/prompts/code-review.md (shadows a required prompt)" in result.stdout

@@ -17,9 +17,11 @@
 
 ```
 <target>/
-├── aidw/
+├── aidw.config.yaml         # optional: pointer relocating the aidw directory (C2.1)
+├── aidw/                    # the aidw directory (or <aidw_dir>, when the pointer names one)
 │   ├── config.yaml          # required if the folder exists
 │   ├── conventions.md       # optional: repo stack rules injected into prompts (D16)
+│   ├── agent-configs/       # optional: agent-config override directory by id (E4.6)
 │   └── prompts/             # optional: repo prompt overrides, by filename (D4/D14)
 │       └── update-traceability.md
 ├── AGENTS.md                # existing project system prompt (already loaded by Pi)
@@ -30,11 +32,13 @@
   describes. It is not run state — state lives under the state root, outside every worktree
   (D18/§3.10).
 - `config.yaml` is **required if the folder exists**: an `aidw/` folder without one is not a
-  supported layout. A target repo with **no `aidw/` folder** is valid and gets the toolkit's
-  pure defaults — that is the case `aidw doctor` reports as `none (defaults)` and that
-  `resolve_config` turns into the full default layout. The loader only ever sees the *file* path,
-  so it cannot tell those two apart; keep the invariant by not creating `aidw/` until you have a
-  `config.yaml`.
+  supported layout. A target repo with **no `aidw/` folder** — or no config at all — is valid
+  and gets the toolkit's pure defaults: that is the case `aidw doctor` reports as `absent` and
+  that `resolve_config` turns into the full default layout. The loader only ever sees the *file* path, so it cannot
+  tell the two apart; keep the invariant by not creating `aidw/` until you have a `config.yaml`.
+- `<target>/aidw.config.yaml` is an **optional pointer** that relocates the whole convention
+  (the next section). It is not part of `config.yaml` and not a key the loader accepts: it is
+  discovery, resolved before the config file is opened.
 - `conventions.md` is optional repo-stack material (gates, package manager, placement rules)
   injected into the `task-prompt`, `impliment-task`, `test`, `record-implementation-results` and
   `update-traceability` prompts (§3.8/D16; `update-traceability` added by W1.1, design §17 Z13).
@@ -47,6 +51,68 @@
 - `prompts/` is optional and holds prompt overrides **by filename** — the second step of the
   prompt-resolution order below. Nothing in it is a config key either.
 - `AGENTS.md` at the repo root is read by Pi itself; `aidw/` config does not replace it.
+
+## The `aidw.config.yaml` pointer
+
+A repo whose `aidw/` directory cannot hold its configuration — this toolkit's own repo, where
+`aidw/` is Python code and would ship `config.yaml` in the wheel, or a monorepo that keeps its
+config elsewhere — relocates the **whole convention** with one optional file at the target root.
+
+At the target root, in `aidw.config.yaml`:
+
+```
+aidw_dir: docs/aidw
+```
+
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `aidw_dir` | string, a repo-relative directory (an absolute path wins) | unset — no pointer means `<target>/aidw/` | The directory holding this repo's tracked convention. It relocates **all four** members together: `<aidw_dir>/config.yaml` becomes the target config, `<aidw_dir>/prompts/` the prompt-shadow directory, `<aidw_dir>/conventions.md` the repo-conventions source, and `<aidw_dir>/agent-configs/` the default for `paths.agent_configs_dir`. A pointer that names no existing directory, or a directory with no `config.yaml`, is an error naming **both** the pointer file and the missing path; an unreadable or malformed pointer, an unknown key and a non-string `aidw_dir` are errors too. |
+
+- **One key only.** The pointer can never grow into a second config: unknown keys are errors,
+  and a pointer file that declares no `aidw_dir` is an error rather than a silent no-op.
+- **No fallback, ever.** A bad pointer is refused instead of silently running
+  `<target>/aidw/config.yaml`: a fallback would run a different config than the repo declared.
+  The workflow preflight refuses it at **exit 2** before any run state, and every target-side
+  inspection command refuses it with its own config-error exit (`aidw tasks`, `aidw config show`,
+  `aidw prompts list`/`check`) rather than reporting or checking the legacy location.
+  `AidwDir.usable_path()` is the one statement of "this directory may be used" — a malformed
+  pointer resolves no usable directory — and `aidw.target_config.pointer_issues` is the one
+  conversion of a refusal into the `config.yaml`-shaped `ERROR`s every consumer prints. A
+  mapping's value is resolved exactly like any other path — repo-relative, with an absolute path
+  winning (`aidw.target_config._target_path`).
+- **The whole convention moves**, because a half-relocated convention reintroduces the
+  "shadow prompts inside the package" problem the pointer exists to avoid. With a pointer but no
+  `paths.agent_configs_dir` declaration, that leaf resolves to `<aidw_dir>/agent-configs/` with
+  source `default` — so it is a **set** read-path (see "Configured paths must exist"): the
+  directory must exist, exactly as a declared one must, and an *empty* `<aidw_dir>/agent-configs/`
+  is the "toolkit defaults" case. With **no** pointer the leaf stays `unset` (§3.4, decision N1),
+  so a repo with no such folder never fails the read-path check.
+- **`conventions.md` follows `aidw_dir`.** It is the same tracked convention, and it is where a
+  repo's gate commands live, so the D16 channel and the resolved gate block read the relocated
+  file. The channel stays a fixed two-source pair (`AGENTS.md` at the target root, then the aidw
+  directory's `conventions.md`) with **no** `paths.*` key — D16 — and an absent file stays the
+  normal "no conventions yet" state. A **malformed** pointer contributes nothing either: the
+  channel never reads the legacy `<target>/aidw/conventions.md`, which would be exactly the
+  silent fallback the rule above forbids.
+- **Discovery is additive.** `--repo`, `$AIDW_REPO` and the cwd walk-up are unchanged: the pointer
+  is read from the resolved target root, after it is resolved.
+- **`aidw doctor` prints the resolution** on both target-side lines (`target config` and
+  `compat status`): the config path with its provenance — `pointer` for `<aidw_dir>/config.yaml`,
+  `default` for `<target>/aidw/config.yaml` — or the bare token `absent` when the repo has no
+  config at all. A bad pointer is a `FAIL` naming the pointer file and the missing path, never
+  rendered as `absent`. `aidw config show` keeps its own `config file:` wording (`(target repo)`
+  or `(defaults)`) and only its *read* follows the pointer.
+- **No-pointer repos are untouched.** A repo with neither a pointer nor `aidw/` resolves the
+  toolkit defaults byte-identically to before this key existed — same resolved leaves, same
+  `config_hash`.
+
+Implemented in **C2.1** (design §12.1/§17 Z35, `docs/chain-contract.md` §2.1):
+`aidw.paths.resolve_aidw_dir` resolves the directory and `AidwDir.usable_path()` states whether a
+malformed pointer leaves it unusable; `aidw.target_config.resolve_config_path` composes
+`<aidw_dir>/config.yaml` (the only place that path is composed); `pointer_issues` is the one
+conversion of a pointer refusal into config `ERROR`s; and `load_and_resolve` is the single
+load+resolve entry point the workflow preflight delegates to and `aidw tasks`/`aidw config show`
+read through.
 
 ## Field inventory
 
@@ -101,7 +167,7 @@ existence validation is a separate pass (`aidw.target_config.validate_paths` /
 | `implementation_results_dir` | string | `docs/implementation-results` | Where the record stage writes `<branch>/build-results.md`. A read-path. |
 | `build_results_template` | string | `docs/implementation-results/TEMPLATE.md` | The template the record stage fills in to produce the results document. When it is missing the record stage stops and reports it instead of inventing a structure. A read-path. |
 | `architecture_dir` | string | `docs/architecture` | Where the `update-architecture` stage reads and writes the architecture documents. A **write-target**: it may legitimately be absent and is created on demand. |
-| `agent_configs_dir` | string | unset | A target-repo directory of agent configs (`*.yaml`) that **shadow the toolkit's `agent-configs/` by `id`** for every workflow of that repo (D12 "override agent config globally", E4.6). A **read-path** when named, so the directory must exist. Un-overridden toolkit ids still load, a brand-new id loads as an additional agent (a legal `agent:` target), and an empty directory equals the toolkit defaults. When unset the toolkit's own `agent-configs/` is used. |
+| `agent_configs_dir` | string | unset | A target-repo directory of agent configs (`*.yaml`) that **shadow the toolkit's `agent-configs/` by `id`** for every workflow of that repo (D12 "override agent config globally", E4.6). A **read-path** when named, so the directory must exist. Un-overridden toolkit ids still load, a brand-new id loads as an additional agent (a legal `agent:` target), and an empty directory equals the toolkit defaults. When unset the toolkit's own `agent-configs/` is used — except when an `aidw.config.yaml` pointer is present, which makes `<aidw_dir>/agent-configs/` this leaf's **default** (source `default`); a declared value still wins. |
 | `specs_dir` | string | unset | A target-repo directory of numbered spec documents — `Design <number> - <title>.md`, one design per file — that the `Design N` citation channel resolves against (G1.3, design §8.1). The scan is **flat** (no recursion), the filename's number and the citation's number are compared canonically as dotted integers (`Design 04` ≡ `Design 4 - …`; `Design 20` never matches `Design 20.1 - …`), and a citation resolves only when exactly one candidate exists — zero or several is a gap naming the directory, never a guess. `Design 11 §5.3` checks section `5.3` inside that one document, and a bare `Design 11` asks only that the document exist and hold content. When unset, `Design N` keeps its original meaning: section `N` of a root `design.md`. **Neither a read-path nor a write-target** (see "Configured paths must exist"): absence is valid, and `aidw doctor` reports a missing, non-directory or document-less `specs_dir` — and none declared with no root `design.md` — as an advisory `WARN`, never a failure. |
 
 ### `workflows:` — stage and workflow overrides
@@ -352,7 +418,8 @@ legible when it does not.
   is an error naming the field **and** the path, reported by `aidw doctor` and by the preflight
   of the stage that first needs it. (§3.4's own paragraph lists three of these; E3.7's roadmap
   entry makes `implementation_results_dir` the fourth and E4.6 adds `agent_configs_dir`, which
-  is unset by default so it is only checked when a repo names it.)
+  is unset by default so it is only checked when a repo names it — or when an
+  `aidw.config.yaml` pointer gives it the `<aidw_dir>/agent-configs/` default.)
 - **Write-targets** are outputs of a stage and may legitimately be absent: `paths.architecture_dir`
   today, and any repo-added stage's directory. They are created on demand and required only when
   a stage that writes there is enabled.

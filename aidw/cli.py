@@ -35,6 +35,7 @@ from aidw.gates import GateDefault
 from aidw.layout import LayoutError, check_layout
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import (
+    PROVENANCE_ABSENT,
     RUN_ID_ENV_VAR,
     STAGE_ENV_VAR,
     STATE_DIR_ENV_VAR,
@@ -42,6 +43,7 @@ from aidw.paths import (
     TargetRepo,
     ToolkitPaths,
     WorkspacePaths,
+    resolve_aidw_dir,
 )
 from aidw.roadmap import (
     filter_tasks,
@@ -61,8 +63,9 @@ from aidw.report import (
 from aidw.runner import StageSpec, resolve_prompt, run_stage
 from aidw.target_config import (
     ResolvedValue,
-    load_target_config,
-    resolve_config,
+    load_and_resolve,
+    pointer_issues,
+    resolve_config_path,
 )
 from aidw.workflows import approve as approve_workflow
 from aidw.workflows import fix as fix_workflow
@@ -933,12 +936,18 @@ def tasks(
     # — ``paths.roadmap_dir`` plus ``paths.roadmap_glob``. Loaded and resolved here exactly
     # like ``config show`` so a broken config fails closed (stderr + EXIT_STAGE_FAILURE, no
     # listing) instead of silently listing the wrong or an empty roadmap (E3.2/E3.3).
-    declared = load_target_config(repo.root / "aidw" / "config.yaml")
-    config_errors = [issue for issue in declared.issues if issue.level == ERROR]
-    if config_errors:
-        typer.echo(format_issues(config_errors), err=True)
+    # 07-C2.1: the config path comes from the one discovery resolution, so an
+    # ``aidw.config.yaml`` pointer's ``<aidw_dir>/config.yaml`` is the file this listing
+    # resolves — never a second composition of ``<target>/aidw/config.yaml``. A bad
+    # pointer is refused like a broken config (fail closed, no fallback).
+    # 07-C2.1: one load+resolve, through the same entry point the workflows use, so a
+    # pointer repo's `<aidw_dir>/config.yaml` is the file this listing reads and the
+    # resolved leaves are the ones the workflows run. A bad pointer or a broken config is
+    # refused like every other config error, never resolved partially.
+    resolved, config_issues = load_and_resolve(repo.root, toolkit_version=None)
+    if resolved is None:
+        typer.echo(format_issues(list(config_issues)), err=True)
         raise typer.Exit(EXIT_STAGE_FAILURE)
-    resolved = resolve_config(declared)
     # ``repo.root / value``: pathlib lets an absolute value win, which is the same rule
     # every other §3.4 read-path resolves by (``target_config._target_path``). Deliberately
     # no ``validate_paths`` here: this command only needs the roadmap location, so it must
@@ -1676,15 +1685,28 @@ def prompts(
         raise typer.Exit(EXIT_USAGE)
 
     target, aidt, _workspace = _roots()
+    # 07-C2.1: the override tree follows the same resolved aidw directory the stage
+    # runner reads its prompts from, so an ``aidw.config.yaml`` pointer relocates the
+    # report and the run together — never one without the other.
+    resolved_aidw_dir = resolve_aidw_dir(target.root)
+    if resolved_aidw_dir.problems:
+        # 07-C2.1 req 3 (Z35): a malformed pointer resolves no override tree. Refuse with
+        # the pointer's own message instead of silently reporting — or checking — the
+        # legacy `<target>/aidw/prompts/`, which would name a directory this repo does not
+        # use. Same fail-closed shape `tasks`/`config show` give a bad pointer.
+        typer.echo(format_issues(list(pointer_issues(resolved_aidw_dir))), err=True)
+        raise typer.Exit(EXIT_STAGE_FAILURE)
+    aidw_dir = resolved_aidw_dir.path
     toolkit_prompts = inventory.prompts_dir(aidt.root)
-    target_prompts = inventory.resolved_prompts_dir(target.root)
+    target_prompts = inventory.resolved_prompts_dir(target.root, aidw_dir=aidw_dir)
+    target_prompts_label = inventory.prompts_label(target.root, target_prompts)
 
     if action == "list":
         files = inventory.list_files(aidt.root)
         if not files:
             typer.echo("no prompts found", err=True)
             raise typer.Exit(EXIT_USAGE)
-        resolved = inventory.check_resolved(aidt.root, target.root)
+        resolved = inventory.check_resolved(aidt.root, target.root, aidw_dir=aidw_dir)
 
         typer.echo(f"toolkit defaults ({toolkit_prompts}):")
         for rel in files:
@@ -1705,7 +1727,7 @@ def prompts(
             for prompt in resolved.prompts
             if prompt.origin == inventory.ORIGIN_TARGET
         }
-        overrides = inventory.target_prompt_files(target.root)
+        overrides = inventory.target_prompt_files(target.root, aidw_dir=aidw_dir)
         if not overrides:
             typer.echo("  none")
         for path in overrides:
@@ -1719,13 +1741,13 @@ def prompts(
                 if path.parent == target_prompts and path.name in shadowed
                 else ""
             )
-            typer.echo(f"  {'/'.join(inventory.TARGET_PROMPTS_SUBDIR)}/{rel}{marker}")
+            typer.echo(f"  {target_prompts_label}/{rel}{marker}")
         return
 
     # check: the two halves run independently — a failure in either is reported under
     # its own heading, so a missing default never hides a target-side sentinel violation.
     default_issues = inventory.check_defaults(aidt.root)
-    resolved = inventory.check_resolved(aidt.root, target.root)
+    resolved = inventory.check_resolved(aidt.root, target.root, aidw_dir=aidw_dir)
     resolved_issues = list(resolved.issues)
 
     typer.echo(f"prompts check — toolkit defaults ({toolkit_prompts}):")
@@ -1810,25 +1832,33 @@ def config(
 
     # Loaded, not merely detected: per-value provenance is impossible without parsing
     # the file, and a broken config must surface here instead of displaying as "none".
-    config_path = target.root / "aidw" / "config.yaml"
-    declared = load_target_config(config_path)
-    config_errors = [issue for issue in declared.issues if issue.level == ERROR]
-    if config_errors:
-        # Fail closed (E3.2 Requirement 6): a broken or partial config is never silently
-        # resolved to defaults. Nothing below this point runs, so no resolved output is
-        # emitted — for ``--json`` that means empty stdout, as on the wrong-target
-        # refusal below.
-        typer.echo(format_issues(config_errors), err=True)
+    discovered = resolve_config_path(target.root)
+    if discovered.issues:
+        # 07-C2.1: a bad ``aidw.config.yaml`` pointer is refused exactly like a broken
+        # config — stderr, exit 1, no resolved output — never a silent fallback.
+        typer.echo(format_issues(list(discovered.issues)), err=True)
+        raise typer.Exit(EXIT_STAGE_FAILURE)
+    config_path = discovered.path
+    # Fail closed (E3.2 Requirement 6): a broken or partial config is never silently
+    # resolved to defaults. Nothing below this point runs, so no resolved output is
+    # emitted — for ``--json`` that means empty stdout, as on the wrong-target refusal.
+    #
+    # 07-C2.1: through `load_and_resolve`, not `resolve_config(declared)` — the pointer's
+    # `<aidw_dir>/agent-configs` default exists only as the `source == "default"` leaf
+    # that helper installs, so resolving directly would display
+    # `paths.agent_configs_dir: unset` in a pointer repo and disagree with the workflows.
+    resolved, config_issues = load_and_resolve(target.root, toolkit_version=None)
+    if resolved is None:
+        typer.echo(format_issues(list(config_issues)), err=True)
         raise typer.Exit(EXIT_STAGE_FAILURE)
 
-    resolved = resolve_config(declared)
     config_value: Optional[str]
-    if declared.source_path is not None:
-        config_value = str(declared.source_path.resolve())
-        config_source = "target repo"
-    else:
+    if discovered.provenance == PROVENANCE_ABSENT:
         config_value = None
         config_source = "defaults"
+    else:
+        config_value = str(config_path.resolve())
+        config_source = "target repo"
 
     if json_output:
         payload = {

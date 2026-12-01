@@ -37,6 +37,7 @@ from aidw.doctor import (
     NO_TARGET_CONFIG,
     OK,
     WARN,
+    _check_architecture_trigger,
     _check_compat,
     _check_dependencies,
     _check_gates_heading,
@@ -1021,11 +1022,14 @@ def test_missing_target_config_reports_defaults(
     check = _named(collect_checks(explicit=control), "target config")
 
     assert check.status == OK
-    # Review follow-up #78: the OK detail renders the sentinel exactly once — the
-    # schema-version suffix is dropped when the resolved schema version is unset,
-    # instead of doubling it to "none (defaults) — schema version none (defaults)".
-    assert check.detail == NO_TARGET_CONFIG
-    assert check.detail.count("none (defaults)") == 1
+    # Review follow-up #78 kept, re-baselined once by 07-C2.1: the OK detail renders the
+    # sentinel exactly once — the schema-version suffix is dropped when the resolved schema
+    # version is unset, instead of doubling it ("absent — schema version absent"). The
+    # sentinel is now the `absent` provenance token (design §17 Z35), alone, with no path,
+    # because §3.4's config-less repo has no file to name.
+    assert check.detail == NO_TARGET_CONFIG == "absent"
+    assert check.detail.count("absent") == 1
+    assert str(control) not in check.detail
     # The value the check renders comes from an *unset* resolved leaf, not a FAIL.
     declared = load_target_config(config_path)
     assert declared.source_path is None
@@ -1807,3 +1811,257 @@ def test_the_path_scope_check_degrades_on_a_broken_config(tmp_path: Path) -> Non
     check = _path_scope_check(tmp_path, "schema_version: 1\nworkflows: [not, a, map]\n")
 
     assert check.status == OK
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.1: config discovery through the `aidw_dir` pointer, and the provenance line
+# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# ---------------------------------------------------------------------------
+
+
+def _pointer_target(
+    tmp_path: Path, *, config_text: str = "schema_version: 1\n"
+) -> tuple[Path, Path]:
+    """The supported layout, with the target's convention relocated by a pointer.
+
+    ``control/aidw.config.yaml`` declares ``aidw_dir: docs/aidw``; the config, the
+    conventions file and the pointer-default ``agent-configs/`` directory live there. The
+    §3.4 read-paths are the committed ones ``_make_supported`` already provides, so
+    ``target config`` validates cleanly.
+    """
+    bare, control = _make_supported(tmp_path)
+    (control / "aidw.config.yaml").write_text(
+        "aidw_dir: docs/aidw\n", encoding="utf-8"
+    )
+    relocated = control / "docs" / "aidw"
+    relocated.mkdir(parents=True, exist_ok=True)
+    (relocated / "config.yaml").write_text(config_text, encoding="utf-8")
+    # The pointer makes `paths.agent_configs_dir` a *set* read-path (Z35/N1's split), so
+    # the directory must exist for `target config` to be OK.
+    (relocated / "agent-configs").mkdir()
+    return bare, control
+
+
+def test_c21_target_config_renders_the_pointer_provenance(tmp_path: Path) -> None:
+    """`pointer` names `<dir>/config.yaml`, and the schema version is the relocated one."""
+    _bare, control = _pointer_target(tmp_path, config_text="schema_version: 1\n")
+    # A decoy at the default location must not be read (it declares a newer schema).
+    _write_target_config(control, "schema_version: 2\n")
+
+    check = _check_target_config(control)
+
+    assert check.status == OK, check.detail
+    assert str((control / "docs" / "aidw" / "config.yaml").resolve()) in check.detail
+    assert "(pointer)" in check.detail
+    assert "schema version 1 (config)" in check.detail
+    assert str(control / "aidw" / "config.yaml") not in check.detail
+
+
+def test_c21_default_provenance_names_the_default_location(tmp_path: Path) -> None:
+    """No pointer: `default` names `<target>/aidw/config.yaml`, on both target-side lines."""
+    _bare, control = _make_supported(tmp_path)
+    config_path = _write_target_config(control, "schema_version: 1\n")
+
+    target = _named(collect_checks(explicit=control), "target config")
+    compat = _named(collect_checks(explicit=control), "compat status")
+    expected = f"{config_path.resolve()} (default)"
+
+    assert target.status == OK, target.detail
+    assert target.detail.startswith(expected)
+    assert compat.status == OK, compat.detail
+    assert compat.detail.startswith(expected)
+    assert "(pointer)" not in target.detail + compat.detail
+
+
+def test_c21_absent_provenance_is_the_token_alone_on_both_lines(
+    tmp_path: Path,
+) -> None:
+    """`absent` is rendered as the bare token — no path — by the one shared source."""
+    _bare, control = _make_supported(tmp_path)
+
+    checks = collect_checks(explicit=control)
+    target = _named(checks, "target config")
+    compat = _named(checks, "compat status")
+
+    assert target.status == OK
+    assert target.detail == NO_TARGET_CONFIG == "absent"
+    assert compat.status == OK
+    assert compat.detail == f"absent — toolkit {__version__} is compatible"
+    assert str(control) not in target.detail + compat.detail
+
+
+def test_c21_a_missing_pointer_directory_fails_both_target_side_lines(
+    tmp_path: Path,
+) -> None:
+    """A bad pointer is a FAIL naming the pointer file + missing path, never `absent`."""
+    _bare, control = _make_supported(tmp_path)
+    missing = control / "docs" / "aidw"
+    (control / "aidw.config.yaml").write_text(
+        "aidw_dir: docs/aidw\n", encoding="utf-8"
+    )
+    # A decoy at the default location must not rescue the refusal, and must not be judged.
+    _write_target_config(control, "schema_version: 1\n")
+
+    checks = collect_checks(explicit=control)
+    target = _named(checks, "target config")
+    compat = _named(checks, "compat status")
+
+    assert target.status == FAIL
+    assert compat.status == FAIL
+    for check in (target, compat):
+        assert str(control / "aidw.config.yaml") in check.detail
+        assert str(missing.resolve()) in check.detail
+        assert check.detail.strip() != "absent"
+    # The two lines agree about the file they could not read (E8.3's invariant).
+    assert target.detail == compat.detail
+    assert run_doctor(explicit=control) == 1
+
+
+def test_c21_a_pointer_whose_config_is_missing_fails_naming_both_paths(
+    tmp_path: Path,
+) -> None:
+    """The other half of requirement 3: `<dir>` exists, its `config.yaml` does not."""
+    _bare, control = _make_supported(tmp_path)
+    (control / "aidw.config.yaml").write_text(
+        "aidw_dir: docs/aidw\n", encoding="utf-8"
+    )
+    (control / "docs" / "aidw").mkdir(parents=True)
+
+    target = _named(collect_checks(explicit=control), "target config")
+
+    assert target.status == FAIL
+    assert str(control / "aidw.config.yaml") in target.detail
+    assert str(control / "docs" / "aidw" / "config.yaml") in target.detail
+    assert run_doctor(explicit=control) == 1
+
+
+def test_c21_gates_heading_reads_the_relocated_config_and_conventions(
+    tmp_path: Path,
+) -> None:
+    """Both halves follow the pointer: `<dir>/config.yaml` and `<dir>/conventions.md`."""
+    _bare, control = _pointer_target(
+        tmp_path, config_text='schema_version: 1\ngates_heading: "## Gate Commands"\n'
+    )
+    (control / "docs" / "aidw" / "conventions.md").write_text(
+        "# Conventions\n\n## Gate Commands\n\ncommands here\n", encoding="utf-8"
+    )
+
+    check = _check_gates_heading(control)
+
+    assert check.status == OK, check.detail
+    assert "unrecognised" not in check.detail
+    # The relocated conventions file really is the one inspected: drop the declared
+    # heading and the same text becomes an unrecognised heading.
+    (control / "docs" / "aidw" / "config.yaml").write_text(
+        "schema_version: 1\n", encoding="utf-8"
+    )
+
+    warn = _check_gates_heading(control)
+
+    assert warn.status == WARN
+    assert "docs/aidw/conventions.md" in warn.detail
+    assert "## Gate Commands" in warn.detail
+
+
+def test_c21_architecture_trigger_reads_the_relocated_config(tmp_path: Path) -> None:
+    """A declared `I4` stage in `<dir>/config.yaml` drives the architecture verdict."""
+    _bare, control = _pointer_target(
+        tmp_path,
+        config_text=(
+            "schema_version: 1\n"
+            "workflows:\n"
+            "  implement:\n"
+            "    stages:\n"
+            "      - id: I4\n"
+            "        when_paths: []\n"
+        ),
+    )
+
+    check = _check_architecture_trigger(control)
+
+    assert check.status == WARN
+    assert "when_paths: []" in check.detail
+
+
+def test_c21_path_scoped_trigger_reads_the_relocated_config(tmp_path: Path) -> None:
+    """A declared self-defeating `when_paths` in `<dir>/config.yaml` drives the WARN."""
+    _bare, control = _pointer_target(
+        tmp_path,
+        config_text=(
+            "schema_version: 1\n"
+            "workflows:\n"
+            "  implement:\n"
+            "    stages:\n"
+            "      - id: I4\n"
+            "        when_paths: [docs/architecture]\n"
+        ),
+    )
+
+    check = _check_path_scope_write_target(control)
+
+    assert check.status == WARN
+    assert "write target" in check.detail
+
+
+def test_c21_specs_dir_reads_the_relocated_config(tmp_path: Path) -> None:
+    """A declared `paths.specs_dir` in `<dir>/config.yaml` drives the specs verdict."""
+    _bare, control = _pointer_target(
+        tmp_path, config_text="schema_version: 1\npaths:\n  specs_dir: docs/specs\n"
+    )
+    specs = control / "docs" / "specs"
+    specs.mkdir(parents=True)
+    (specs / "Design 04 - Chains.md").write_text(
+        "# Design 04\n\ncontent\n", encoding="utf-8"
+    )
+
+    check = _check_specs_dir(control)
+
+    assert check.status == OK, check.detail
+    assert str(specs.resolve()) in check.detail
+
+    # A declared but missing directory in the relocated config is the WARN, named at the
+    # relocated path — proof the default location's config was not the one read.
+    (control / "docs" / "aidw" / "config.yaml").write_text(
+        "schema_version: 1\npaths:\n  specs_dir: docs/gone\n", encoding="utf-8"
+    )
+
+    warn = _check_specs_dir(control)
+
+    assert warn.status == WARN
+    assert str(control / "docs" / "gone") in warn.detail
+
+
+def test_c21_a_pointer_repo_passes_doctor(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """End to end: the relocated layout is a healthy target, not a tolerated one."""
+    _bare, control = _pointer_target(tmp_path)
+
+    checks = collect_checks(explicit=control)
+
+    assert not [item for item in checks if item.status == FAIL], [
+        (item.name, item.detail) for item in checks if item.status == FAIL
+    ]
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c21_a_missing_pointer_default_agent_configs_dir_fails_the_read_path_check(
+    tmp_path: Path,
+) -> None:
+    """Doctor agrees with `aidw prompt`'s preflight: the pointer default must exist.
+
+    With a pointer, `paths.agent_configs_dir` resolves `source == "default"` to
+    `<aidw_dir>/agent-configs/` (design §17 Z35 / N1's split), so its absence is the
+    ordinary read-path failure — not the no-pointer "unset, never checked" case.
+    """
+    _bare, control = _pointer_target(tmp_path)
+    missing = control / "docs" / "aidw" / "agent-configs"
+    missing.rmdir()
+
+    check = _check_target_config(control)
+
+    assert check.status == FAIL
+    assert "`paths.agent_configs_dir`" in check.detail
+    assert str(missing) in check.detail
+    assert "source: default" in check.detail
+    assert run_doctor(explicit=control) == 1

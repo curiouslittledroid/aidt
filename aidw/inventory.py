@@ -108,11 +108,16 @@ class ResolvedPrompt:
     name: str
     path: Path
     origin: str
+    #: The override tree's repo-relative label, so ``display`` names the directory the file
+    #: really came from: ``aidw/prompts`` at the default location, ``<aidw_dir>/prompts``
+    #: when 07-C2.1's ``aidw.config.yaml`` pointer relocated the convention (design §17
+    #: Z35). Defaulted to the pre-pointer literal so a positional construction is unchanged.
+    target_label: str = "/".join(TARGET_PROMPTS_SUBDIR)
 
     @property
     def display(self) -> str:
         if self.origin == ORIGIN_TARGET:
-            return f"{'/'.join(TARGET_PROMPTS_SUBDIR)}/{self.name}"
+            return f"{self.target_label}/{self.name}"
         return f"{'/'.join(PROMPTS_SUBDIR)}/{self.name}"
 
     @property
@@ -132,9 +137,33 @@ def prompts_dir(toolkit_root: Path) -> Path:
     return toolkit_root.joinpath(*PROMPTS_SUBDIR)
 
 
-def resolved_prompts_dir(target_root: Path) -> Path:
-    """``<target>/aidw/prompts/`` — the §3.6 override tree (may not exist)."""
+def resolved_prompts_dir(
+    target_root: Path, *, aidw_dir: Path | None = None
+) -> Path:
+    """``<aidw_dir>/prompts/`` — the §3.6 override tree (may not exist).
+
+    ``aidw_dir`` is 07-C2.1's resolved aidw directory (design §17 Z35): the caller passes
+    it so an ``aidw.config.yaml`` pointer relocates the shadow tree, and ``None`` keeps the
+    pre-pointer ``<target>/aidw/prompts/`` location for every positional caller.
+    """
+    if aidw_dir is not None:
+        return Path(aidw_dir) / PROMPTS_SUBDIR[0]
     return target_root.joinpath(*TARGET_PROMPTS_SUBDIR)
+
+
+def prompts_label(target_root: Path, prompts_root: Path) -> str:
+    """``prompts_root`` as a repo-relative label, for the override-tree reporting.
+
+    ``aidw/prompts`` at the default location, ``<aidw_dir>/prompts`` under a pointer, and
+    the absolute path when the directory sits outside the target tree — the same
+    repo-relative rule the conventions channel applies to its relocated source.
+    """
+    try:
+        return Path(prompts_root).resolve().relative_to(
+            Path(target_root).resolve()
+        ).as_posix()
+    except ValueError:
+        return str(prompts_root)
 
 
 def list_files(toolkit_root: Path) -> list[str]:
@@ -149,14 +178,18 @@ def list_files(toolkit_root: Path) -> list[str]:
     )
 
 
-def target_prompt_files(target_root: Path) -> list[Path]:
-    """Every ``.md`` under ``<target>/aidw/prompts/``, sorted.
+def target_prompt_files(
+    target_root: Path, *, aidw_dir: Path | None = None
+) -> list[Path]:
+    """Every ``.md`` under ``<aidw_dir>/prompts/``, sorted.
 
     The whole override tree is swept — not just the names that shadow a required prompt —
     because a repo-added or explicitly-declared prompt file lives there too, and a
     ``.pi/prompts`` reference in it fails exactly the same way at Pi invocation time.
+    ``aidw_dir`` is 07-C2.1's additive resolved directory (see
+    :func:`resolved_prompts_dir`).
     """
-    root = resolved_prompts_dir(target_root)
+    root = resolved_prompts_dir(target_root, aidw_dir=aidw_dir)
     if not root.is_dir():
         return []
     return sorted(
@@ -230,7 +263,9 @@ def check_defaults(toolkit_root: Path) -> list[Issue]:
     return issues
 
 
-def check_resolved(toolkit_root: Path, target_root: Path) -> ResolvedInventory:
+def check_resolved(
+    toolkit_root: Path, target_root: Path, *, aidw_dir: Path | None = None
+) -> ResolvedInventory:
     """Resolve every required prompt for ``target_root`` and sweep its overrides.
 
     Per name in :data:`REQUIRED_PROMPTS`, the file is resolved by
@@ -251,21 +286,24 @@ def check_resolved(toolkit_root: Path, target_root: Path) -> ResolvedInventory:
     """
     issues: list[Issue] = []
     prompts: list[ResolvedPrompt] = []
-    root = resolved_prompts_dir(target_root)
+    root = resolved_prompts_dir(target_root, aidw_dir=aidw_dir)
+    label = prompts_label(target_root, root)
 
     for name in REQUIRED_PROMPTS:
         try:
-            path = resolve_prompt(toolkit_root, target_root, name)
+            path = resolve_prompt(toolkit_root, target_root, name, aidw_dir=aidw_dir)
         except FileNotFoundError as exc:
             # The resolver's message lists both searched locations (§3.6's two levels).
-            issues.append(Issue(ERROR, f"{'/'.join(TARGET_PROMPTS_SUBDIR)}/{name}", str(exc)))
+            issues.append(Issue(ERROR, f"{label}/{name}", str(exc)))
             continue
         origin = ORIGIN_TARGET if path == (root / name).resolve() else ORIGIN_TOOLKIT
-        prompts.append(ResolvedPrompt(name=name, path=path, origin=origin))
+        prompts.append(
+            ResolvedPrompt(name=name, path=path, origin=origin, target_label=label)
+        )
 
-    for path in target_prompt_files(target_root):
+    for path in target_prompt_files(target_root, aidw_dir=aidw_dir):
         # The label is target-relative, mirroring the toolkit half's prompts-relative one.
-        rel = f"{'/'.join(TARGET_PROMPTS_SUBDIR)}/{path.relative_to(root).as_posix()}"
+        rel = f"{label}/{path.relative_to(root).as_posix()}"
         text = _read_text(path)
         if text is None:
             continue

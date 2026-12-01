@@ -31,10 +31,12 @@ from aidw.pi import PiResult, execute, write_meta
 # only, and ``ResolvedConfig`` is already imported below (E6.1).
 from aidw.github import serialize_github_config
 from aidw.paths import (
+    AIDW_POINTER_FILENAME,
     REVIEW_FOLLOWUP_CONFIG_ENV_VAR,
     RUN_ID_ENV_VAR,
     SCRIPTS_DIR_ENV_VAR,
     STAGE_ENV_VAR,
+    resolve_aidw_dir,
 )
 from aidw.progress import ProgressIndicator, resolve_enabled
 from aidw.prompts import inject_gate_block, inject_repo_conventions, render_prompt_file
@@ -126,11 +128,36 @@ DEFAULT_PROGRESS: bool | None = None
 #: lock; only the short record/save sections are held.
 _STATE_LOCK = threading.Lock()
 
+
+def _resolved_aidw_dir(target_root: Path) -> Path:
+    """The aidw directory ``target_root``'s optional pointer resolves to (07-C2.1).
+
+    :func:`resolve_prompt` and :func:`aidw.agents.prompt_template_dirs` stay leaves that
+    receive the directory as plain data — the resolver must not read ``aidw.config.yaml``
+    itself (E4.1's ``target_config -> runner -> workflows`` cycle trap) — so the callers
+    in this module resolve it here, once, and pass it down. ``aidw.paths.resolve_aidw_dir``
+    imports no ``aidw`` module, so this adds no cycle. The degrade path (a directory that
+    holds no shadow prompt) is the resolver's normal miss, and the config preflight refuses
+    a bad pointer before any stage is planned — but the degrade must never be the **legacy**
+    location. 07-C2.1 req 3 (Z35): a malformed pointer resolves no usable directory, so the
+    pointer **file** is returned; as a path component it can never yield
+    ``<that>/prompts/<name>.md``, so every shadow lookup misses by construction instead of
+    silently reading ``<target>/aidw/prompts/``.
+    """
+    resolved = resolve_aidw_dir(Path(target_root))
+    usable = resolved.usable_path()
+    if usable is not None:
+        return usable
+    return resolved.pointer or (Path(target_root) / AIDW_POINTER_FILENAME)
+
+
 def resolve_prompt(
     toolkit_root: Path,
     target_root: Path,
     name: str,
     explicit_path: str | None = None,
+    *,
+    aidw_dir: Path | None = None,
 ) -> Path:
     """Resolve one stage's prompt file by §3.4's four-level precedence (D14, E4.2).
 
@@ -139,7 +166,10 @@ def resolve_prompt(
     1. the stage config's declared ``prompt:`` path (``explicit_path``), resolved against
        the target root when relative (``aidw/prompts/update-traceability.md`` is the
        §3.4 example) and used as-is when absolute;
-    2. a same-named file in ``<target>/aidw/prompts/`` — filename shadowing (D14);
+    2. a same-named file in ``<aidw_dir>/prompts/`` — filename shadowing (D14). Since
+       07-C2.1 the shadow directory is the resolved aidw directory (design §17 Z35): the
+       caller passes it as ``aidw_dir``, and the default ``None`` keeps the pre-pointer
+       ``<target>/aidw/`` location for every call site that has no pointer to thread;
     3. the toolkit default ``<toolkit>/prompts/`` (D4);
     4. failure. It never returns ``None`` and never skips a required prompt silently:
        a declared-but-missing path does **not** fall through to levels 2–3.
@@ -151,8 +181,12 @@ def resolve_prompt(
     and performs nothing but ``Path`` existence checks. The caller unpacks the stage
     config and passes the declared ``prompt:`` value as a plain string, which is what
     keeps ``aidw.target_config`` free of a ``target_config -> runner -> workflows`` cycle
-    (E4.1's trap).
+    (E4.1's trap). ``aidw_dir`` is 07-C2.1's additive keyword-only directory: the resolved
+    aidw directory arrives as plain data (never read here), and ``None`` preserves the
+    frozen ``(toolkit_root, target_root, name, explicit_path)`` contract exactly, so every
+    positional caller — and ``aidw exec``'s four-argument resolver spy — is unchanged.
     """
+    shadow_dir = Path(aidw_dir) if aidw_dir is not None else target_root / "aidw"
     filename = name if name.endswith(".md") else f"{name}.md"
 
     if explicit_path is not None:
@@ -168,7 +202,7 @@ def resolve_prompt(
         )
 
     searched = (
-        target_root / "aidw" / "prompts" / filename,
+        shadow_dir / "prompts" / filename,
         toolkit_root / "prompts" / filename,
     )
     for candidate in searched:
@@ -229,6 +263,7 @@ def declared_stage_issues(
     known = {item.id: item for item in (*definition.stages, *definition.post_loop)}
     source = f"workflows.{workflow}.stages"
     known_agents = ", ".join(sorted(agents)) or "(none configured)"
+    aidw_dir = _resolved_aidw_dir(target_root)
     issues: list[Issue] = []
     for entry in stages:
         if not isinstance(entry, Mapping):
@@ -246,6 +281,7 @@ def declared_stage_issues(
                 target_root,
                 name=prompt_name,
                 explicit_path=declared,
+                aidw_dir=aidw_dir,
             )
         except FileNotFoundError as exc:
             issues.append(
@@ -408,11 +444,16 @@ def plan_stages(
     planned = stage_registry.expand(
         workflow, include_post_loop=include_post_loop, **expand_fields
     )
+    # 07-C2.1: the resolved aidw directory, so the prompt shadow tree follows an
+    # ``aidw.config.yaml`` pointer. Resolved once per plan, never inside the resolver.
+    aidw_dir = _resolved_aidw_dir(target_root)
     declared = _declared_stage_list(workflow, config)
     if declared is None:
         # No repo-declared list: the registry defaults plan unchanged, byte for byte.
         return [
-            _spec_from_planned(stage, workflow, None, toolkit_root, target_root)
+            _spec_from_planned(
+                stage, workflow, None, toolkit_root, target_root, aidw_dir=aidw_dir
+            )
             for stage in planned
         ]
 
@@ -470,6 +511,7 @@ def plan_stages(
                 entry,
                 toolkit_root,
                 target_root,
+                aidw_dir=aidw_dir,
             )
             # Declared post-loop entries render after the loop, in declared order.
             (post_loop_specs if is_post_loop else specs).append(spec)
@@ -484,12 +526,19 @@ def plan_stages(
         else:
             specs.append(
                 _repo_added_spec(
-                    workflow, stage_id, entry, toolkit_root, target_root
+                    workflow,
+                    stage_id,
+                    entry,
+                    toolkit_root,
+                    target_root,
+                    aidw_dir=aidw_dir,
                 )
             )
 
     specs.extend(
-        _spec_from_planned(stage, workflow, None, toolkit_root, target_root)
+        _spec_from_planned(
+            stage, workflow, None, toolkit_root, target_root, aidw_dir=aidw_dir
+        )
         for stage in loop_stages
     )
     specs.extend(post_loop_specs)
@@ -583,6 +632,8 @@ def _spec_from_planned(
     entry: Mapping[str, Any] | None,
     toolkit_root: Path,
     target_root: Path,
+    *,
+    aidw_dir: Path | None = None,
 ) -> StageSpec:
     """One registry stage as a runnable spec (D4/D14), the E4.3/E4.6 mapping.
 
@@ -607,6 +658,7 @@ def _spec_from_planned(
             target_root,
             name=stage.prompt_file,
             explicit_path=declared_prompt,
+            aidw_dir=aidw_dir,
         ),
         list(stage.variables),
         workflow=workflow,
@@ -633,6 +685,8 @@ def _repo_added_spec(
     entry: Mapping[str, Any],
     toolkit_root: Path,
     target_root: Path,
+    *,
+    aidw_dir: Path | None = None,
 ) -> StageSpec:
     """A §3.5 repo-added stage as a runnable spec (E4.5b req 4).
 
@@ -654,6 +708,7 @@ def _repo_added_spec(
             target_root,
             name=stage_id,
             explicit_path=declared_prompt,
+            aidw_dir=aidw_dir,
         ),
         [],
         workflow=workflow,
@@ -800,6 +855,7 @@ def run_stage(
             agent,
             repo_root,
             spec.prompt if spec.explicit_prompt is not None else None,
+            aidw_dir=_resolved_aidw_dir(repo_root),
         ),
     )
     env = build_env(agent, dict(os.environ))

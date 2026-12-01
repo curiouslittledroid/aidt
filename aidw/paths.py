@@ -14,6 +14,13 @@ E1.2 formalises the toolkit root into the :class:`ToolkitPaths` type, E1.1 did t
 for the target repository (:class:`TargetRepo`) and E1.3 adds the workspace and state
 roots (:class:`WorkspacePaths`). Run artifacts are written under the per-repo state
 root, never into the toolkit root or the target working tree.
+
+07-C2.1 adds the **aidw directory** resolution beside :meth:`TargetRepo.resolve`:
+:func:`resolve_aidw_dir` reads the optional ``<target>/aidw.config.yaml`` pointer and
+returns the directory that holds the target repo's whole tracked convention (design
+§12.1/§17 Z35, ``docs/chain-contract.md`` §2.1). It is deliberately a leaf: this module
+imports no other ``aidw`` module, so every consumer may resolve the directory without a
+cycle (``aidw/target_config.py`` composes ``<aidw_dir>/config.yaml`` from it).
 """
 
 from __future__ import annotations
@@ -21,10 +28,14 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import shlex
+from typing import Any
 from urllib.parse import urlparse
+
+import yaml
 
 
 class RepoNotFoundError(RuntimeError):
@@ -207,6 +218,173 @@ class TargetRepo:
             ) from exc
 
         return cls(root=root, git_dir=git_dir, common_dir=common_dir)
+
+
+# ---------------------------------------------------------------------------
+# The aidw directory: the optional `aidw.config.yaml` pointer (07-C2.1)
+# ---------------------------------------------------------------------------
+
+#: The optional pointer file at the **target root** (design §17 Z35; task 07-C2.1). It is a
+#: one-key file on purpose: a pointer that could grow keys would become a second config.
+AIDW_POINTER_FILENAME = "aidw.config.yaml"
+
+#: The pointer's **only** accepted key: a repo-relative (or absolute) directory that
+#: relocates the whole ``aidw/`` convention — config, ``prompts/``, ``conventions.md`` and
+#: the default ``agent-configs/`` (``docs/chain-contract.md`` §2.1).
+AIDW_DIR_KEY = "aidw_dir"
+
+#: Where the tracked convention lives when no pointer relocates it (EXTRACTION.md §3.4).
+AIDW_DIR_DEFAULTNAME = "aidw"
+
+#: The three provenance labels shared by the aidw-directory and config-path resolutions,
+#: and the only ones (``docs/chain-contract.md`` §2.1). ``aidw doctor`` renders
+#: ``pointer``/``default``/``absent`` verbatim, so they are constants here rather than
+#: literals at each render site (design §17 Z35, task 07-C2.1 requirement 6).
+PROVENANCE_POINTER = "pointer"
+PROVENANCE_DEFAULT = "default"
+PROVENANCE_ABSENT = "absent"
+
+#: Every label a config path's provenance can carry, in the order doctor's cases read.
+PROVENANCES: tuple[str, ...] = (
+    PROVENANCE_POINTER,
+    PROVENANCE_DEFAULT,
+    PROVENANCE_ABSENT,
+)
+
+
+def _yaml_type_name(value: Any) -> str:
+    """The YAML type name of ``value``, for a pointer refusal message."""
+    return "null" if value is None else type(value).__name__
+
+
+@dataclass(frozen=True)
+class AidwDir:
+    """The resolved aidw directory and how it was decided (07-C2.1, design §17 Z35).
+
+    ``path`` is the directory the target repo's whole tracked convention lives in:
+    ``<target>/aidw`` with no pointer, ``<target>/<aidw_dir>`` (or the absolute directory
+    ``aidw_dir`` names) with one. ``pointer`` is the pointer file when one **exists**, so
+    a caller can tell the two resolutions apart without re-reading it.
+
+    ``problems`` carries every refusal the pointer itself produced: a pointer that cannot
+    be read or parsed, is not a mapping, carries an unknown key, declares no
+    ``aidw_dir``, declares a non-string ``aidw_dir``, or names a directory that is absent
+    or not a directory. They stay plain **strings** because this module imports no other
+    ``aidw`` module; ``aidw/target_config.py:resolve_config_path`` turns each into an
+    ``ERROR`` :class:`aidw.config.Issue` and returns it — never raises (design §10).
+
+    A non-empty ``problems`` means ``path`` is *not* usable for resolution: a caller must
+    refuse rather than fall back to ``<target>/aidw`` (Z35's no-fallback rule). ``path``
+    is still populated so the refusal can name it, and no consumer may silently use it.
+    """
+
+    path: Path
+    pointer: Path | None = None
+    problems: tuple[str, ...] = ()
+
+    @property
+    def from_pointer(self) -> bool:
+        """True when a pointer file relocated the directory (readable, but maybe bad)."""
+        return self.pointer is not None
+
+    def usable_path(self) -> Path | None:
+        """``path`` when it may be used, else ``None`` (07-C2.1 req 3, design §17 Z35).
+
+        The one expression of the rule above, so no consumer has to remember the
+        ``problems`` test itself: a malformed pointer resolves **no** directory, and a
+        caller seeing ``None`` must degrade (contribute nothing, as an absent directory
+        does) or refuse — never fall back to ``<target>/aidw``. No pointer, and a
+        pointer that resolved cleanly, both return ``path`` unchanged.
+        """
+        return None if self.problems else self.path
+
+
+def resolve_aidw_dir(target_root: Path) -> AidwDir:
+    """Resolve ``target_root``'s aidw directory through the optional root pointer.
+
+    The pointer is ``<target>/aidw.config.yaml`` and its single key is ``aidw_dir``
+    (design §17 Z35, ``docs/chain-contract.md`` §2.1). Resolution is deliberately
+    fail-closed with **no fallback**:
+
+    * no pointer file → ``<target>/aidw`` (the §3.4 layout), ``pointer=None``;
+    * a pointer declaring a directory that exists → that directory, absolute wins
+      (``target_root / value`` is ``pathlib``'s rule, the same one
+      ``aidw.target_config._target_path`` documents);
+    * a pointer that cannot be read/parsed, is not a YAML mapping, carries an unknown
+      key, declares no ``aidw_dir``, declares a non-string ``aidw_dir``, or names a
+      directory that is missing (or is not a directory) → ``problems`` naming the
+      pointer file and, where one was named, the missing path. Nothing falls back.
+
+    Why a pointer at all: a repo whose package *is* ``aidw/`` — this one — cannot host
+    ``aidw/config.yaml`` without shipping it inside the wheel, and a monorepo may keep
+    its config elsewhere. The pointer moves the **whole convention**, never just the
+    config file, because a half-relocated convention reintroduces the
+    shadow-prompts-inside-the-package problem it exists to avoid.
+
+    Pure apart from reading the one pointer file: nothing is created or mutated, and no
+    process is spawned. The returned paths are absolute and resolved.
+    """
+    target = Path(target_root).resolve()
+    pointer = target / AIDW_POINTER_FILENAME
+    default_dir = (target / AIDW_DIR_DEFAULTNAME).resolve()
+
+    if not pointer.exists():
+        return AidwDir(path=default_dir)
+
+    def _bad(message: str, path: Path = default_dir) -> "AidwDir":
+        return AidwDir(path=path, pointer=pointer, problems=(message,))
+
+    try:
+        text = pointer.read_text(encoding="utf-8")
+    # UnicodeDecodeError is a ValueError, not an OSError: a non-UTF-8 pointer must be a
+    # refusal like an unreadable one, never a traceback (`load_target_config`'s
+    # issue-#77 precedent).
+    except (OSError, UnicodeDecodeError) as exc:
+        return _bad(f"cannot read `{pointer}`: {exc}")
+
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return _bad(f"cannot parse `{pointer}`: {exc}")
+
+    if not isinstance(raw, Mapping):
+        return _bad(
+            f"`{pointer}` must be a YAML mapping declaring `{AIDW_DIR_KEY}: <dir>`, "
+            f"got {_yaml_type_name(raw)}"
+        )
+
+    unknown = sorted(str(key) for key in raw if str(key) != AIDW_DIR_KEY)
+    if unknown:
+        return _bad(
+            f"`{pointer}` has unknown key `{unknown[0]}`; the pointer accepts only "
+            f"`{AIDW_DIR_KEY}`"
+        )
+
+    if AIDW_DIR_KEY not in raw:
+        return _bad(
+            f"`{pointer}` declares no `{AIDW_DIR_KEY}`; name the directory that holds "
+            f"the config and delete the file to use `{AIDW_DIR_DEFAULTNAME}/`"
+        )
+
+    value = raw[AIDW_DIR_KEY]
+    if not isinstance(value, str) or not value.strip():
+        return _bad(
+            f"`{pointer}` declares `{AIDW_DIR_KEY}` as {_yaml_type_name(value)}, not a "
+            "non-empty string"
+        )
+
+    aidw_dir = (target / value).resolve()
+    if not aidw_dir.is_dir():
+        state = "does not exist" if not aidw_dir.exists() else "is not a directory"
+        return _bad(
+            f"`{AIDW_DIR_KEY}: {value}` in `{pointer}` names the aidw directory "
+            f"{aidw_dir}, which {state}; create it with its `config.yaml`, or remove "
+            f"`{AIDW_DIR_KEY}` from `{pointer}` to use {default_dir} — there is no "
+            "fallback to the default location (design §17 Z35)",
+            path=aidw_dir,
+        )
+
+    return AidwDir(path=aidw_dir, pointer=pointer)
 
 
 #: Environment variable the stage runner sets to the toolkit's absolute

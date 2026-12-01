@@ -1411,3 +1411,120 @@ def test_property_the_gate_block_is_injected_iff_the_prompt_and_repo_resolve(
     else:
         # Byte-identity is the contract: no header, no block, no "unavailable" note.
         assert injected == body
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.1: the conventions channel follows the `aidw_dir` pointer
+# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# ---------------------------------------------------------------------------
+
+
+def _pointer_target(
+    tmp_path: Path,
+    *,
+    conventions_md: str | None = CONVENTIONS_MD,
+    config_text: str | None = None,
+) -> tuple[Path, Path]:
+    """A target whose convention moved to ``docs/aidw`` via ``aidw.config.yaml``.
+
+    Returns ``(target, aidw_dir)``. The root ``AGENTS.md`` stays at the target root — it is
+    the first source and is *not* part of the relocated convention — so the channel still
+    reads it exactly as before.
+    """
+    target = tmp_path / "target"
+    aidw_dir = target / "docs" / "aidw"
+    aidw_dir.mkdir(parents=True, exist_ok=True)
+    (target / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
+    (target / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    if conventions_md is not None:
+        (aidw_dir / "conventions.md").write_text(conventions_md, encoding="utf-8")
+    if config_text is not None:
+        (aidw_dir / "config.yaml").write_text(config_text, encoding="utf-8")
+    return target, aidw_dir
+
+
+def test_the_pointer_relocated_conventions_file_is_the_channel_source(
+    tmp_path: Path,
+) -> None:
+    """The second D16 source resolves against `<aidw_dir>`, labelled as it was found."""
+    target, aidw_dir = _pointer_target(tmp_path)
+    # A decoy at the pre-pointer location must not be read.
+    (target / "aidw").mkdir()
+    (target / "aidw" / "conventions.md").write_text(
+        "DECOY-CONVENTIONS-AT-THE-DEFAULT-LOCATION\n", encoding="utf-8"
+    )
+
+    sources = dict(read_conventions_sources(target))
+
+    assert [name for name, _ in read_conventions_sources(target)] == [
+        "AGENTS.md",
+        "docs/aidw/conventions.md",
+    ]
+    assert CONVENTIONS_SENTINEL in sources["docs/aidw/conventions.md"]
+    assert "DECOY-CONVENTIONS" not in "".join(sources.values())
+    # The literal two-source pair is unchanged: no `paths.*` key, no second channel.
+    assert CONVENTIONS_SOURCES == ("AGENTS.md", "aidw/conventions.md")
+
+
+def test_the_injection_appends_the_relocated_conventions_file(tmp_path: Path) -> None:
+    """The rendered block names the relocated file and carries its text, once."""
+    target, _aidw_dir = _pointer_target(tmp_path)
+    prompt = _prompt_with(tmp_path, "impliment-task.md")
+
+    rendered = inject_repo_conventions("body\n", prompt, target)
+
+    assert "## Repo conventions (docs/aidw/conventions.md)" in rendered
+    assert CONVENTIONS_SENTINEL in rendered
+    assert rendered.count(CONVENTIONS_SENTINEL) == 1
+
+
+def test_the_resolved_gate_block_reads_the_relocated_conventions_and_config(
+    tmp_path: Path,
+) -> None:
+    """Both halves of the gate block follow the pointer: conventions + `gates_heading`."""
+    heading = "## Verification gates"
+    target, _aidw_dir = _pointer_target(
+        tmp_path,
+        conventions_md=f"# Conventions\n\n{heading}\n\nrelocated-gate-command\n",
+        config_text=f"schema_version: 1\ngates_heading: \"{heading}\"\n",
+    )
+    # The root `AGENTS.md` is the first source and carries no gates section here, so the
+    # block below can only come from the relocated conventions file.
+    (target / "AGENTS.md").write_text("# Target repo\n", encoding="utf-8")
+
+    block = resolved_gate_block(target)
+
+    assert block is not None
+    assert "relocated-gate-command" in block
+    # The `<dir>/config.yaml` heading is what recognises it: with no declaration the same
+    # text is unresolvable, which proves the relocated config was the one loaded.
+    (target / "docs" / "aidw" / "config.yaml").write_text(
+        "schema_version: 1\n", encoding="utf-8"
+    )
+
+    assert resolved_gate_block(target) is None
+
+
+def test_an_absent_relocated_conventions_file_still_degrades(tmp_path: Path) -> None:
+    """§3.4's "no conventions yet" stays the normal state under a pointer too."""
+    target, aidw_dir = _pointer_target(tmp_path, conventions_md=None)
+    prompt = _prompt_with(tmp_path, "impliment-task.md")
+
+    assert read_conventions_sources(target) == (("AGENTS.md", AGENTS_MD),)
+    assert render_repo_conventions(target) == ""
+    assert inject_repo_conventions("body\n", prompt, target) == "body\n"
+    assert not (aidw_dir / "conventions.md").exists()
+
+
+def test_a_bad_pointer_does_not_fallback_to_the_default_conventions_file(
+    tmp_path: Path,
+) -> None:
+    """A malformed pointer degrades the channel; it must not read ``target/aidw``."""
+    target, _aidw_dir = _pointer_target(tmp_path, conventions_md=None)
+    (target / "aidw").mkdir()
+    (target / "aidw" / "conventions.md").write_text(
+        "DEFAULT-LOCATION-DECOY\n", encoding="utf-8"
+    )
+    (target / "aidw.config.yaml").write_text("unknown: true\n", encoding="utf-8")
+
+    assert read_conventions_sources(target) == (("AGENTS.md", AGENTS_MD),)
