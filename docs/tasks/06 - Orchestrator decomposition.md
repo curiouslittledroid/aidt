@@ -95,7 +95,7 @@ uv run aidw prompts check
   - Tests: `tests/test_implement_workflow.py` (the M1.3 split modules), `tests/test_plan_stages.py`, `tests/test_stage_registry.py`, `tests/test_verdict.py`.
   - Notes: The `parallel` group execution and the sequential `for entry in plan` path are the two densest regions — promote each to a phase. Keep `effective_parallel_groups` and the existing helpers as-is: this task moves code into phases, it does not re-implement the grouping logic.
 
-- [ ] **M1.8. Decompose `fix.run` and extract the revision loop** (Design 8.4, Design 4)
+- [x] **M1.8. Decompose `fix.run` and extract the revision loop** (Design 8.4, Design 4)
   - Done when: `aidw/workflows/fix.py`'s `run` (1,150 lines, complexity 155) is reduced to a driver within ~80 lines that sequences named phases each within ~100 lines, and the `while True` revision loop's body is extracted into a `_revise_once(...) -> Continue|Stop` function so the loop reads as a driver rather than a ~700-line inline body; behaviour is unchanged (dry-run, exit codes, batch selection, issue close, recorded outcomes) with the existing tests green unrebaselined; and the five gates above are green.
   - Deliverable: `aidw/workflows/fix.py`.
   - Tests: `tests/test_fix_workflow.py` (the M1.3 split modules), `tests/test_plan_stages.py`, `tests/test_stage_registry.py`.
