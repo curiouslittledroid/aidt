@@ -86,6 +86,16 @@ PR-head worktree**, acquired immediately before ``create_run`` and released on e
 path; a live peer in that worktree is refused (exit 4) before any run state is written.
 ``_latest_fix_run`` stays branch-keyed and is *not* the lock: it is the `--resume` path
 for a crashed run, which ``flock`` has already released.
+
+The body is a phase pipeline (06-M1.8, design §17 Z23(a)): :func:`run` is a short driver
+that sequences named module-level ``_phase_*`` functions, each with its own docstring and
+line budget, and the revision loop's body lives in :func:`_revise_once` — a
+``Continue|Stop`` mini-driver over named round phases. The hoisted helpers the pipeline
+calls (``withhold_tick``, ``withhold_commit``, ``stop``, ``run_commit``, ``run_closes``,
+``run_post_loop``, ``_tick``) take the run's state as explicit arguments instead of
+closing over it, so a phase cannot read a stale value from an enclosing scope. Only the
+code's home changed: every refusal, exit code, printed line, plan and recorded field is
+the same as before.
 """
 
 from __future__ import annotations
@@ -94,7 +104,7 @@ import json
 import string
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -875,6 +885,166 @@ def _approval_round(
     return None
 
 
+# --------------------------------------------------------------------------- #
+# The phase pipeline (06-M1.8, design §17 Z23(a))
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _Request:
+    """The CLI invocation this run answers, threaded to every driver phase (06-M1.8).
+
+    One frozen record instead of fourteen driver parameters: every phase reads the flags it
+    needs from here, so a phase cannot silently capture a stale value from an enclosing
+    scope (the closure-capture trap this decomposition had to avoid).
+    """
+
+    pr: int
+    repo: TargetRepo
+    aidt: ToolkitPaths
+    workspace: WorkspacePaths
+    max_iterations: int
+    fix_batch: int
+    approve_all: bool
+    skip_gates: frozenset[str]
+    deny_gates: frozenset[str]
+    gate_default: str | None
+    strict: bool
+    dry_run: bool
+    force_model: bool
+    stream: bool
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """An early-exit marker: a **phase** stopped the run, so the driver returns ``code``.
+
+    The idiom every decomposed workflow shares (06-M1.5/M1.7, Z23(a)): the phase decides
+    *why* it stopped and performs the writes that exit owns (its ``state.status``, the
+    ``stop()`` skips, the ``save``); the driver only decides to return. ``code`` is the
+    design §8.4 exit code. It is deliberately distinct from the revision loop's
+    :class:`Stop` — a round phase's marker is translated at ``_revise_once``'s return edge.
+    """
+
+    code: int
+
+
+@dataclass(frozen=True)
+class Continue:
+    """The revision loop goes round again (06-M1.8 req 3, Z23(a)).
+
+    ``converged`` marks the loop's **successful** end: ``select`` returned
+    ``EXIT_NONE_AVAILABLE``, so nothing is left to fix and the driver runs the post-loop
+    half and returns 0. It is a flag on ``Continue`` rather than a third variant because
+    Z23 fixes the return type as the two-variant ``Continue|Stop``. Representing the
+    converged round as a :class:`Stop` would route a successful no-op run through the
+    stopped path — spurious ``I7``/``F5`` skip records and exit 3 where the design says 0.
+    """
+
+    converged: bool = False
+
+
+@dataclass(frozen=True)
+class Stop:
+    """The revision loop stops and the driver returns ``code`` (06-M1.8 req 3, Z23(a)).
+
+    ``code`` is the exit code the round phase already decided and recorded — its status,
+    its ``stop()`` skips and its ``save`` all happened before this marker was built. It is
+    the loop-level counterpart of :class:`_Stop`, which the round phases themselves return.
+    """
+
+    code: int
+
+
+@dataclass(frozen=True)
+class _Preflight:
+    """What the preflight phase resolved before the PR-head worktree is located (§8.4)."""
+
+    resolved_config: ResolvedConfig
+    agents: Mapping[str, AgentConfig]
+    pr_info: Mapping[str, Any]
+    branch: str | None
+
+
+@dataclass(frozen=True)
+class _Located:
+    """The located PR-head worktree's re-resolved target and reloaded agents (design K1).
+
+    ``target`` is the control root when the branch has no worktree — a dry run plans the
+    F-rounds there while printing the branch-setup command (E2.6 req 6).
+    """
+
+    target: TargetRepo
+    agents: Mapping[str, AgentConfig]
+
+
+@dataclass(frozen=True)
+class _Locked:
+    """The held run lock — released by ``run``'s ``finally`` on every exit path (§3.2)."""
+
+    run_lock: lock.RunLock
+
+
+@dataclass(frozen=True)
+class _Opened:
+    """The run record plus every value the post-lock phases read (06-M1.8 req 4).
+
+    The hoisted helpers take this record instead of closing over ``run``'s locals, so the
+    state they used to capture — ``state``, ``directory``, ``logger``, ``agents``,
+    ``resolved_config``, ``runs_root``, ``pr``, ``branch``, ``fix_batch`` — is threaded to
+    them as explicit arguments. The remaining flags (``approve_all``, the gate overrides,
+    ``max_iterations``, ``dry_run``, ``force_model``, ``stream``) stay on ``request``.
+    """
+
+    request: _Request
+    pr: int
+    branch: str | None
+    target: TargetRepo
+    runs_root: Path
+    resolved_config: ResolvedConfig
+    agents: Mapping[str, AgentConfig]
+    state: RunState
+    logger: RunLogger | NullLogger
+    directory: Path
+
+
+@dataclass
+class _Loop:
+    """The revision loop's position, threaded explicitly through every round phase (§8.4).
+
+    ``iterations``, ``round_index``, ``closed_issues`` and ``latest_verdict`` are mutated
+    across iterations and read afterwards by :func:`run_post_loop`, :func:`run_commit` and
+    :func:`run_closes`, so they live on one mutable record every round phase receives
+    (06-M1.8 req 3/req 4) — never in a closure, and never in ``_revise_once``'s return
+    value, whose two-variant ``Continue|Stop`` protocol Z23 fixes. Losing one of them
+    silently breaks the tick's green rule (an empty run must not tick), D3's commit table
+    or the deferred close's fail-closed check.
+    """
+
+    opened: _Opened
+    iterations: int = 0
+    round_index: int = 1
+    closed_issues: list[dict] = field(default_factory=list)
+    latest_verdict: str | None = None
+
+
+@dataclass(frozen=True)
+class _Batch:
+    """The children one iteration fixes and the stage plan expanded over them (05-B1.1)."""
+
+    children: tuple[Mapping[str, Any], ...]
+    prefix: str
+    planned: Mapping[str, StageSpec]
+
+
+@dataclass(frozen=True)
+class _Reviewed:
+    """The re-review's verdict and the findings parsed out of it (F3's output)."""
+
+    verdict: str
+    findings: tuple[findings_mod.ParsedFinding, ...]
+
+
 def run(
     *,
     pr: int,
@@ -892,90 +1062,110 @@ def run(
     force_model: bool = False,
     stream: bool = False,
 ) -> int:
-    skip = set(skip_gates or [])
-    deny = set(deny_gates or [])
-    runs_root = workspace.state_root / "runs"
+    """Fix the approved review follow-ups — the §8.4 phase pipeline, sequenced.
 
-    # Target config, declared stage list and agents (E4.3/E4.5/E4.6, EXTRACTION.md
-    # §3.4/§3.5/§3.11): the shared preflight ladder (06-M1.4, Z23(b)) runs `aidw prompt`'s
-    # fail-closed refusals in their fixed order — config ERRORs and `check_compatibility`,
-    # a declared `workflows.fix.stages` list, `load_all` (with E4.6's global agent-config
-    # override), then the declared-stage settings — stderr + exit 2 before any run record
-    # or worktree, `--dry-run` included. `validate_paths` stays prompt-only. Control-root
-    # only: the reloaded-agents refusal in the worktree branch keeps its own `load_all`
-    # check and, like the stage-list rung, is not re-run — this workflow runs no repo-added
-    # stage (its consumer is name-keyed, E4.5b's non-goal), but the declaration is still
-    # checked and warned about, never a silent drop.
-    def _warnings(warnings: list[Issue], agents: Mapping[str, AgentConfig]) -> list[Issue]:
-        """Fix's two warning adjustments, in the order ``--force-model`` documents.
+    The driver owns two things only: sequencing the phases and acting on an early-exit
+    marker (design §17 Z23(a), 06-M1.8). Every refusal's text and code, the revision loop,
+    the post-loop tick and commit, the deferred close and all recorded state live in the
+    phase that owns them. The ``finally`` around the post-lock phases is the driver's own:
+    a ``_Stop`` from any of them must still release the worktree lock (E2.7,
+    EXTRACTION.md §3.2/§3.10).
+    """
+    request = _Request(
+        pr=pr,
+        repo=repo,
+        aidt=aidt,
+        workspace=workspace,
+        max_iterations=max_iterations,
+        fix_batch=fix_batch,
+        approve_all=approve_all,
+        skip_gates=frozenset(skip_gates or ()),
+        deny_gates=frozenset(deny_gates or ()),
+        gate_default=gate_default,
+        strict=strict,
+        dry_run=dry_run,
+        force_model=force_model,
+        stream=stream,
+    )
+    preflight = _phase_preflight(request)
+    if isinstance(preflight, _Stop):
+        return preflight.code
+    located = _phase_worktree(request, preflight)
+    if isinstance(located, _Stop):
+        return located.code
+    locked = _phase_lock(request, located)
+    if isinstance(locked, _Stop):
+        return locked.code
+    try:
+        opened = _phase_open(request, preflight, located)
+        if request.dry_run:
+            return _phase_dry_run(opened)
+        approved = _phase_initial_approval(opened)
+        if isinstance(approved, _Stop):
+            return approved.code
+        loop = _Loop(opened=opened)
+        revised = _phase_revise(loop)
+        if isinstance(revised, _Stop):
+            return revised.code
+        return _phase_post_loop(loop)
+    finally:
+        locked.run_lock.release()
 
-        :func:`_filter_force_model` first — ``--force-model`` accepts the configured
-        reviewer/author coincidence — then the reviewer-rotation warning. The rotation
-        warning is appended *after* the filter on purpose: its text matches the filter's
-        ``differs from the fixer`` predicate, it reports the workflow's own re-review
-        pairing rather than a configured pair, and ``--force-model`` deliberately does
-        not override it, so appending before filtering would swallow it.
-        """
-        if force_model:
-            warnings = _filter_force_model(warnings)
-        # Reviewer rotation: the re-review must not run on the fixer's model.
-        if all(aid in agents for aid in ("fixer", "tester", "code-reviewer")):
-            fixer_model = agents["fixer"].qualified_model
-            reviewers = {
-                agents["tester"].qualified_model,
-                agents["code-reviewer"].qualified_model,
-            }
-            if not (reviewers - {fixer_model}):
-                warnings.append(
-                    Issue(
-                        WARNING,
-                        "fix",
-                        f"no reviewer model differs from the fixer model "
-                        f"({fixer_model}); the re-review would judge its own author",
-                    )
-                )
-        return warnings
 
+def _phase_preflight(request: _Request) -> _Preflight | _Stop:
+    """Run the shared config ladder, then §8.4's real-run refusals, in their fixed order.
+
+    The shared ladder (06-M1.4, Z23(b)) runs ``aidw fix``'s fail-closed config refusals —
+    config ERRORs and ``check_compatibility``, a declared ``workflows.fix.stages`` list,
+    ``load_all`` (with E4.6's global agent-config override), then the declared-stage
+    settings — stderr + exit 2 before any run record or worktree, ``--dry-run`` included.
+    Control-root only: the reloaded-agents refusal in :func:`_phase_worktree` keeps its own
+    ``load_all`` check and, like the stage-list rung, is not re-run — this workflow runs no
+    repo-added stage (its consumer is name-keyed, E4.5b's non-goal), but the declaration is
+    still checked and warned about, never a silent drop.
+
+    Then the workflow's own refusals: ``gh`` missing (4), the PR not found (2), a base that
+    is not ``main`` (4), another still-running ``fix`` run for the branch (4), and the two
+    usage refusals ``--max-iterations``/``--fix-batch`` (2, 05-B1.1). The ``pr_view`` read
+    runs in ``--dry-run`` too (E2.6 req 6), so the PR head resolves in both modes and
+    ``git.current_branch`` is never consulted; the ``gh``/PR refusals stay real-run only.
+    """
     preflight = run_preflight(
         "fix",
-        toolkit_root=aidt.root,
-        repo_root=repo.root,
+        toolkit_root=request.aidt.root,
+        repo_root=request.repo.root,
         toolkit_version=__version__,
-        strict=strict,
-        warnings_hook=_warnings,
+        strict=request.strict,
+        warnings_hook=lambda warnings, agents: _warnings(
+            warnings, agents, force_model=request.force_model
+        ),
     )
     if preflight.refusal is not None:
         print(preflight.refusal[1], file=sys.stderr)
-        return preflight.refusal[0]
-    resolved_config = preflight.resolved_config
-    agents = preflight.agents
+        return _Stop(preflight.refusal[0])
 
-    # --- preflight: gh, PR exists, targets main (design §8.4) ---------------- #
-    # ``gh`` missing and a missing PR are read failures: the refusals stay real-run
-    # only, but the ``pr_view`` read itself runs in dry-run too (E2.6 req 6), so the PR
-    # head resolves in both modes and ``git.current_branch`` is gone entirely.
-    pr_info: dict = {}
-    branch: str | None = None
-    worktree: Path | None = None
-
-    if not dry_run and not github.gh_available():
+    if not request.dry_run and not github.gh_available():
         print("`gh` was not found on PATH.", file=sys.stderr)
-        return 4
+        return _Stop(4)
 
-    view = github.pr_view(repo.root, pr) if github.gh_available() else None
+    view = github.pr_view(request.repo.root, request.pr) if github.gh_available() else None
 
-    if not dry_run:
+    if not request.dry_run:
         if view is None:
-            print(f"PR #{pr} was not found (or `gh` failed).", file=sys.stderr)
-            return 2
+            print(f"PR #{request.pr} was not found (or `gh` failed).", file=sys.stderr)
+            return _Stop(2)
         if view.get("baseRefName") != "main":
-            print(f"PR #{pr} targets `{view.get('baseRefName')}`, not `main`.", file=sys.stderr)
-            return 4
+            print(
+                f"PR #{request.pr} targets `{view.get('baseRefName')}`, not `main`.",
+                file=sys.stderr,
+            )
+            return _Stop(4)
 
     pr_info = view or {}
     branch = pr_info.get("headRefName")
 
-    if not dry_run:
+    if not request.dry_run:
+        runs_root = request.workspace.state_root / "runs"
         existing = _latest_fix_run(runs_root, branch) if branch else None
         if existing is not None and existing.status == RUNNING:
             print(
@@ -983,30 +1173,86 @@ def run(
                 f"{existing.run_id}.",
                 file=sys.stderr,
             )
-            return 4
+            return _Stop(4)
 
-    if max_iterations <= 0:
+    if request.max_iterations <= 0:
         print("--max-iterations must be positive.", file=sys.stderr)
-        return 2
+        return _Stop(2)
 
     # 05-B1.1: the batch width is refused exactly as `--max-iterations` is — same message
     # shape, same place (before any run record, worktree or stage, `--dry-run` included).
     # `--max-iterations` still bounds *iterations* (batches), never the total fixes.
-    if fix_batch <= 0:
+    if request.fix_batch <= 0:
         print("--fix-batch must be positive.", file=sys.stderr)
-        return 2
+        return _Stop(2)
 
-    # --- locate the PR-head worktree (E2.6 req 3) ---------------------------- #
-    # The PR head is authoritative, not the control worktree's current branch. A
-    # missing worktree is a preflight refusal (exit 4, design §14) in a real run; a
-    # dry run prints the corrective command as planned output and plans the F-rounds
-    # against ``repo.root`` (the branch is known, there is just no worktree to plan in).
+    return _Preflight(
+        resolved_config=preflight.resolved_config,
+        agents=preflight.agents,
+        pr_info=pr_info,
+        branch=branch,
+    )
+
+
+def _warnings(
+    warnings: list[Issue],
+    agents: Mapping[str, AgentConfig],
+    *,
+    force_model: bool,
+) -> list[Issue]:
+    """``fix``'s two warning adjustments, in the order ``--force-model`` documents.
+
+    :func:`_filter_force_model` first — ``--force-model`` accepts the configured
+    reviewer/author coincidence — then the reviewer-rotation warning. The rotation warning
+    is appended *after* the filter on purpose: its text matches the filter's ``differs from
+    the fixer`` predicate, it reports the workflow's own re-review pairing rather than a
+    configured pair, and ``--force-model`` deliberately does not override it, so appending
+    before filtering would swallow it.
+    """
+    if force_model:
+        warnings = _filter_force_model(warnings)
+    # Reviewer rotation: the re-review must not run on the fixer's model.
+    if all(aid in agents for aid in ("fixer", "tester", "code-reviewer")):
+        fixer_model = agents["fixer"].qualified_model
+        reviewers = {
+            agents["tester"].qualified_model,
+            agents["code-reviewer"].qualified_model,
+        }
+        if not (reviewers - {fixer_model}):
+            warnings.append(
+                Issue(
+                    WARNING,
+                    "fix",
+                    f"no reviewer model differs from the fixer model "
+                    f"({fixer_model}); the re-review would judge its own author",
+                )
+            )
+    return warnings
+
+
+def _phase_worktree(request: _Request, preflight: _Preflight) -> _Located | _Stop:
+    """Locate the PR-head worktree and reload the agents against it (E2.6 req 3).
+
+    The PR head is authoritative, not the control worktree's current branch. A missing
+    worktree is a preflight refusal (exit 4, design §14) in a real run; a dry run prints the
+    corrective command as planned output and plans the F-rounds against ``repo.root`` (the
+    branch is known, there is just no worktree to plan in). When it is located, the target
+    and agents are re-resolved against it and used for every stage, every ``github.*`` read
+    of the tree and ``create_run``, so ``state.json``'s ``repo_root`` records the worktree
+    (mirroring implement).
+    """
+    repo = request.repo
+    agents = preflight.agents
+    branch = preflight.branch
+    worktree: Path | None = None
+
     if branch:
         worktree = git.worktree_for_branch(repo.root, branch)
+
     if branch and worktree is None:
-        command = worktree_add_command(workspace, branch, repo.base_branch)
-        if dry_run:
-            print(f"worktree (planned): {(workspace.workspace_root / branch).resolve()}")
+        command = worktree_add_command(request.workspace, branch, repo.base_branch)
+        if request.dry_run:
+            print(f"worktree (planned): {(request.workspace.workspace_root / branch).resolve()}")
             print(f"branch-setup (planned): {command}")
         else:
             print(
@@ -1014,11 +1260,8 @@ def run(
                 f"Create it first:\n  {command}",
                 file=sys.stderr,
             )
-            return 4
+            return _Stop(4)
     elif worktree is not None:
-        # Re-resolve the target and agents against the worktree, and use it for every
-        # stage, every ``github.*`` read of the tree, and ``create_run`` below, so
-        # ``state.json``'s ``repo_root`` records the worktree (mirroring implement).
         resolved = TargetRepo.resolve(worktree)
         repo = replace(
             resolved,
@@ -1026,969 +1269,1173 @@ def run(
             branch_pattern=repo.branch_pattern,
         )
         agents, issues = load_all(
-            aidt.root,
+            request.aidt.root,
             repo.root,
-            override_dir=agent_configs_override(resolved_config, repo.root),
+            override_dir=agent_configs_override(preflight.resolved_config, repo.root),
         )
         reloaded_errors = [i for i in issues if i.level == ERROR]
         reloaded_warnings = [i for i in issues if i.level == WARNING]
-        if force_model:
-            # Same override as the control-root preflight: the reloaded configs are
-            # the toolkit's agent configs, so the same warning reappears here (issue #58).
+        if request.force_model:
+            # Same override as the control-root preflight: the reloaded configs are the
+            # toolkit's agent configs, so the same warning reappears here (issue #58).
             reloaded_warnings = _filter_force_model(reloaded_warnings)
-        if reloaded_errors or (strict and reloaded_warnings):
+        if reloaded_errors or (request.strict and reloaded_warnings):
             print(
-                format_issues(reloaded_errors + (reloaded_warnings if strict else [])),
+                format_issues(
+                    reloaded_errors + (reloaded_warnings if request.strict else [])
+                ),
                 file=sys.stderr,
             )
-            return 2
-        if dry_run:
+            return _Stop(2)
+        if request.dry_run:
             print(f"worktree (planned): {worktree}")
     else:
-        # An unanswerable PR read (``gh`` missing, or the chain's placeholder PR 0):
-        # plan against the control root and keep going (E2.6 req 6), mirroring the
-        # existing ``child: unknown`` line rather than refusing.
+        # An unanswerable PR read (``gh`` missing, or the chain's placeholder PR 0): plan
+        # against the control root and keep going (E2.6 req 6), mirroring the existing
+        # ``child: unknown`` line rather than refusing.
         reason = "`gh` not found" if not github.gh_available() else "PR head unknown"
         print(f"branch: unknown ({reason})")
 
     if branch:
         print(f"branch: {branch}")
 
-    # --- one run per worktree (EXTRACTION.md §3.2/§3.10, E2.7) ---------------- #
-    # The key is the *resolved* worktree path -- ``repo.root``, the same value
-    # ``create_run`` records as ``repo_root`` -- never the branch: a detached-HEAD
-    # worktree has no branch, and §3.2 says "keyed by worktree path". Acquired
-    # immediately before ``create_run`` (the point where the key is final) and released
-    # on every exit path below, refusals and failures included, so the worktree cannot
-    # stay locked until process exit. It lives in the state root, never in a target
-    # repo or worktree (§3.1), and it is neither ``_STATE_LOCK`` (in-process, per
-    # ``state.json`` write) nor ``--parallel`` (concurrent stages inside one run).
-    # A dry run acquires the same lock, so a peer run in this worktree is refused
-    # (exit 4, §19 item 8) before any plan output; it is released on every exit path.
+    return _Located(target=repo, agents=agents)
+
+
+def _phase_lock(request: _Request, located: _Located) -> _Locked | _Stop:
+    """Acquire the one-run-per-worktree lock (EXTRACTION.md §3.2/§3.10, E2.7).
+
+    The key is the *resolved* worktree path — ``repo.root``, the same value ``create_run``
+    records as ``repo_root`` — never the branch: a detached-HEAD worktree has no branch, and
+    §3.2 says "keyed by worktree path". Acquired immediately before ``create_run`` (the
+    point where the key is final) and released by ``run``'s ``finally`` on every exit path,
+    refusals and failures included. It lives in the state root, never in a target repo or
+    worktree (§3.1), and it is neither ``_STATE_LOCK`` (in-process, per ``state.json``
+    write) nor ``--parallel`` (concurrent stages inside one run). A dry run acquires the
+    same lock, so a peer run in this worktree is refused (exit 4, §19 item 8) before any
+    plan output.
+    """
     try:
-        run_lock = lock.acquire(workspace.state_root, repo.root)
+        return _Locked(run_lock=lock.acquire(request.workspace.state_root, located.target.root))
     except lock.LockHeldError as exc:
         print(str(exc), file=sys.stderr)
-        return 4
+        return _Stop(4)
 
-    try:
-        # EXTRACTION.md §3.11 (E8.2): what produced this run. One helper so the
-        # five workflows cannot record different values for one config.
-        config_schema_version, config_hash = config_identity(resolved_config)
-        # W1.2: a plan creates no run — `planned_run` is `create_run` under the
-        # never-saved PLANNED_RUN_ID (identical signature, no write).
-        state = (planned_run if dry_run else create_run)(
-            runs_root,
-            repo.root,
-            "fix",
-            label=f"pr-{pr}",
-            pr={
-                "number": pr,
-                **({"url": pr_info["url"]} if pr_info.get("url") else {}),
-                **({"force_model": True} if force_model else {}),
-            },
-            strict=strict,
-            toolkit_version=__version__,
-            config_schema_version=config_schema_version,
-            config_hash=config_hash,
-            branch=branch,
+
+def _phase_open(
+    request: _Request, preflight: _Preflight, located: _Located
+) -> _Opened:
+    """Create — or, under ``--dry-run``, plan — the run record and its logger (§8.4).
+
+    EXTRACTION.md §3.11 (E8.2): ``config_identity`` records what produced this run, one
+    helper so the five workflows cannot record different values for one config. W1.2: a
+    plan creates no run — ``planned_run`` is ``create_run`` under the never-saved
+    ``PLANNED_RUN_ID`` (identical signature, no write) — so a dry run names its paths with
+    the ``<run dir>`` placeholder and creates nothing (§19 item 10). A real run creates the
+    iteration-0 ``artifacts/`` directory once, so no stage has to guess a directory.
+    """
+    runs_root = request.workspace.state_root / "runs"
+    config_schema_version, config_hash = config_identity(preflight.resolved_config)
+    state = (planned_run if request.dry_run else create_run)(
+        runs_root,
+        located.target.root,
+        "fix",
+        label=f"pr-{request.pr}",
+        pr={
+            "number": request.pr,
+            **({"url": preflight.pr_info["url"]} if preflight.pr_info.get("url") else {}),
+            **({"force_model": True} if request.force_model else {}),
+        },
+        strict=request.strict,
+        toolkit_version=__version__,
+        config_schema_version=config_schema_version,
+        config_hash=config_hash,
+        branch=preflight.branch,
+    )
+    # A dry run has no run directory, so the paths it renders (F1's ``{closing_bodies}``,
+    # F4's manifest) are *planned* ones: the `<run dir>` placeholder names where a real run
+    # would write, and never a fabricated id.
+    if request.dry_run:
+        directory = Path(PLANNED_RUN_DIR_TEXT)
+        logger: RunLogger | NullLogger = NullLogger(stream=request.stream)
+    else:
+        directory = run_dir(runs_root, state.run_id)
+        # F1 writes its closing comment body here (P1.2 req 4), inside the run directory
+        # and never in the PR-head worktree.
+        (directory / "artifacts").mkdir(parents=True, exist_ok=True)
+        logger = RunLogger(directory, stream=request.stream)
+        print(f"run:    {state.run_id}")
+    url = preflight.pr_info.get("url")
+    print(f"pr:     #{request.pr} {url}" if url else f"pr:     #{request.pr}")
+
+    return _Opened(
+        request=request,
+        pr=request.pr,
+        branch=preflight.branch,
+        target=located.target,
+        runs_root=runs_root,
+        resolved_config=preflight.resolved_config,
+        agents=located.agents,
+        state=state,
+        logger=logger,
+        directory=directory,
+    )
+
+
+def _phase_dry_run(opened: _Opened) -> int:
+    """Print the plan a real run would follow and stop — the dry-run terminal (W1.2/Z14).
+
+    A ``--dry-run`` creates no run, no directory and no Pi invocation, and writes no GitHub
+    state: it prints the select preview, the planned iteration, and the post-loop half
+    (``I7`` and ``F5`` once each, in their final positions, marked ``(planned)``) without
+    evaluating any evidence — it never withholds on green-ness, never ticks, never inspects
+    the tree and never commits or pushes (H3.3 req 7, 05-P1.1 req 2/D10).
+    """
+    preview = _print_select_preview(opened)
+    if preview != 0:
+        return preview
+    _print_iteration_plan(opened)
+    _print_post_loop_plan(opened)
+    print("gates (planned): approve-followups, approve-fix-pr")
+    print(
+        f"loop: bounded by --max-iterations={opened.request.max_iterations} "
+        f"(iterations; up to --fix-batch={opened.request.fix_batch} fixes each)"
+    )
+    print("dry-run complete; Pi not invoked, no GitHub state written")
+    return 0
+
+
+def _print_select_preview(opened: _Opened) -> int:
+    """Print the ``select --limit`` preview; ``int`` is 0, or 1 when it is not a batch.
+
+    The preview passes ``--limit`` like the loop does, so the plan shows the whole batch and
+    the ``select`` argv it prints is the argv a real run uses. It reads the payload through
+    the same :func:`_selected_batch` guard, so a non-array ``selected`` fails the plan
+    instead of being normalised into a one-child batch the real run would never fix
+    (05-B1.1 reqs 2/3).
+    """
+    script = github.script_path(opened.request.aidt.root, github.FOLLOWUP_SCRIPT)
+    limit = opened.request.fix_batch
+    if github.gh_available():
+        selection = github.select_followups(
+            opened.request.aidt.root,
+            opened.target.root,
+            opened.pr,
+            config=opened.resolved_config,
+            limit=limit,
         )
-        # A dry run has no run directory, so the paths it renders (F1's
-        # ``{closing_bodies}``, F4's manifest) are *planned* ones: the `<run dir>`
-        # placeholder names where a real run would write, and never a fabricated id.
-        if dry_run:
-            directory = Path(PLANNED_RUN_DIR_TEXT)
-            logger = NullLogger(stream=stream)
-        else:
-            directory = run_dir(runs_root, state.run_id)
-            # F1 writes its closing comment body here (P1.2 req 4), inside the run directory
-            # and never in the PR-head worktree. Created once so no stage has to guess a
-            # directory; a plan creates nothing (§19 item 10).
-            (directory / "artifacts").mkdir(parents=True, exist_ok=True)
-            logger = RunLogger(directory, stream=stream)
-            print(f"run:    {state.run_id}")
-        print(f"pr:     #{pr}" + (f" {pr_info['url']}" if pr_info.get("url") else ""))
-
-        # --- the post-loop half: the tick, then the commit (design §8.4) --------- #
-        # Two stages, planned **together** and run exactly once per run, after the loop —
-        # never inside it: `I7 update-roadmap` (H3.3) and `F5 commit-and-push` (05-P1.1).
-        # The tick's split mirrors ``implement``'s ``withhold_tick``/``settle_tick``
-        # (H3.2): its condition is evaluated **before** ``run_stage``, and the skip is routed
-        # around the postcondition, because ``settle_roadmap_tick`` would otherwise stamp
-        # ``tick: already`` onto a stage that never ran.
-        def withhold_tick(reason: str, specs: Mapping[str, StageSpec]) -> StageRecord:
-            """Record the post-loop tick as skipped, with ``reason`` (H3.3 req 4/req 6).
-
-            ``record_skipped`` publishes a full ``StageRecord`` (status ``skipped``, the
-            reason in ``artifacts[SKIP_REASON_KEY]``, ``error`` unset) exactly as
-            ``run_stage`` publishes its own, so a skip is a decision with a reason rather
-            than a silent omission. The same reason is copied to
-            ``state.pr[PR_ROADMAP_TICK_SKIP_REASON]`` and ``state.pr[PR_ROADMAP_TICKED]``
-            becomes ``False`` (H3.3 req 6). A skip never changes ``state.status`` and never
-            fails the run: the stop that caused it already decided the outcome.
-
-            ``specs`` is the one post-loop plan this decision belongs to
-            (:func:`_post_loop_specs`), never a fresh per-stage planning call.
-            """
-            spec = specs[TICK_STAGE_NAME]
-            record = record_skipped(
-                spec,
-                state=state,
-                directory=directory,
-                agents=agents,
-                reason=reason,
-                # W1.2: the dry run plans the same withheld tick a real run would record,
-                # with the same reason, but a plan persists nothing.
-                dry_run=dry_run,
-            )
-            state.pr[PR_ROADMAP_TICKED] = False
-            state.pr[PR_ROADMAP_TICK_SKIP_REASON] = reason
-            logger.info(f"stage {spec.name}: skipped — {reason}")
-            print_stage(record, repo_root=repo.root)
-            return record
-
-        def withhold_commit(reason: str, specs: Mapping[str, StageSpec]) -> StageRecord:
-            """Record ``F5`` as skipped with ``reason``, and why in ``state.pr`` (D3/D7).
-
-            Same shape as :func:`withhold_tick`: a full ``StageRecord`` with status
-            ``skipped``, the reason in ``artifacts[SKIP_REASON_KEY]`` and ``error`` unset,
-            plus ``state.pr[PR_COMMIT_SKIP_REASON]``. ``state.pr[PR_HEAD_SHA]`` stays
-            absent — its presence is the "committed and pushed" boolean (D7) — and a skip
-            never changes ``state.status`` or the exit code.
-            """
-            spec = specs[COMMIT_STAGE_NAME]
-            record = record_skipped(
-                spec,
-                state=state,
-                directory=directory,
-                agents=agents,
-                reason=reason,
-                dry_run=dry_run,
-            )
-            state.pr[PR_COMMIT_SKIP_REASON] = reason
-            logger.info(f"stage {spec.name}: skipped — {reason}")
-            print_stage(record, repo_root=repo.root)
-            return record
-
-        def stop(reason: str) -> None:
-            """Record why a stopped loop ticked nothing **and** published nothing (req 4).
-
-            The one call site every stop path shares (``--max-iterations``, a denied gate,
-            an ambiguous or ``Blocked`` verdict, an unparseable manifest, a failed stage):
-            it records ``I7``'s skip and ``F5``'s skip with the same stop reason, instead of
-            a ``record_skipped`` at each ``return``. A stopped loop never commits and never
-            pushes (decision D4).
-            """
-            stop_reason = STOP_REASON.format(stop=reason)
-            specs = _post_loop_specs(
-                target=RoadmapTarget(),
-                pr=pr,
-                round_index=1,
-                iteration=1,
-                config=resolved_config,
-                aidt=aidt.root,
-                repo=repo.root,
-                directory=directory,
-                fix_batch=fix_batch,
-            )
-            withhold_tick(stop_reason, specs)
-            withhold_commit(stop_reason, specs)
-
-        def run_commit(
-            specs: Mapping[str, StageSpec], *, closed_issues: Sequence[Mapping[str, Any]]
-        ) -> int:
-            """Apply D3's table, then run and verify ``F5`` (req 3/req 4/req 5/req 6).
-
-            The trigger is the loop's convergence, not the tick's outcome (decision D2):
-            a converged run whose tick was withheld still has real fix edits, so this runs
-            after ``I7`` succeeded **or** was recorded as skipped, for any skip reason.
-
-            Nothing here is trusted from the agent's exit code alone — a **new commit**
-            (``HEAD`` moved), the pushed proof (D6) and a clean tree are all re-read from
-            git, the O1 precedent. The HEAD-movement check closes the PR #158 review
-            finding: a stage that stashes or cleans the change set instead of committing
-            leaves ``HEAD == origin/<branch>`` and a clean tree on the *pre-existing* SHAs,
-            so the other checks alone would pass and the fixes would be lost. Every failure
-            names the PR and the branch and leaves ``state.pr[PR_HEAD_SHA]`` absent.
-            """
-            decision = commit_decision(
-                tree_dirty=not git.is_clean(repo.root), closed_issues=closed_issues
-            )
-            if decision.action == COMMIT_ACTION_SKIP:
-                withhold_commit(decision.reason, specs)
-                return 0
-            if decision.action == COMMIT_ACTION_FAIL:
-                print(commit_failure_message(pr, branch, decision.reason), file=sys.stderr)
-                return 1
-            # D5: the branch is the PR head the preflight already resolved (decision K1),
-            # never the control root's `main`. A misresolved ref must never push the base
-            # branch, so the refusal sits **before** the stage — the agent commits and
-            # pushes in one invocation, and a `git push` is not reversible.
-            if branch == repo.base_branch:
-                print(
-                    commit_failure_message(
-                        pr,
-                        branch,
-                        f"the resolved PR head is the base branch "
-                        f"`{repo.base_branch}`; refusing to commit or push it",
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-            # The new-commit proof's baseline (PR #158 review finding): `HEAD` as it stands
-            # before the agent runs. Captured here, after the base-branch refusal, so this
-            # is the only worktree read the proof adds, and only on the commit path.
-            before = git.rev_parse(repo.root, "HEAD")
-            record = run_stage(
-                specs[COMMIT_STAGE_NAME],
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
-            )
-            print_stage(record, repo_root=repo.root)
-            if record.status != SUCCEEDED:
-                print(
-                    commit_failure_message(
-                        pr,
-                        branch,
-                        f"the stage ended `{record.status}`"
-                        + (f": {record.error}" if record.error else ""),
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-            # A new commit must exist before "the push landed" means anything (PR #158
-            # review finding). The tree is dirty by construction on this path, so a real
-            # `git commit` always moves `HEAD`; a stashed or cleaned tree leaves it where
-            # `before` found it while the D6 equality and the clean-tree check below both
-            # still hold on the pre-existing SHAs.
-            head = git.rev_parse(repo.root, "HEAD")
-            if before is None or head is None or head == before:
-                print(
-                    commit_failure_message(
-                        pr,
-                        branch,
-                        "the stage reported success but HEAD did not move ("
-                        f"`{before or 'unresolvable'}` -> `{head or 'unresolvable'}`); "
-                        "the change set was not committed",
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-            # D6: the pushed proof is pinned. A successful `git push` updates the
-            # remote-tracking ref, so `rev_parse` on both sides is the evidence — no fetch,
-            # no `ls-remote`, no `status`/`log` heuristic.
-            pushed = git.rev_parse(repo.root, f"origin/{branch}") if branch else None
-            if head is None or pushed is None or head != pushed:
-                print(
-                    commit_failure_message(
-                        pr,
-                        branch,
-                        "the push did not land: HEAD is "
-                        f"`{head or 'unresolvable'}` and `origin/{branch}` is "
-                        f"`{pushed or 'unresolvable'}`",
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-            # Nothing records which paths the fixers touched, so the add is broad by design
-            # (`git add -A`, §13's documented primitive executed by the agent); a tree that
-            # is still dirty means part of the change set did not make it into the commit.
-            if not git.is_clean(repo.root):
-                print(
-                    commit_failure_message(
-                        pr, branch, "the working tree is still dirty after the stage"
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-            state.pr[PR_HEAD_SHA] = pushed
-            state.pr.pop(PR_COMMIT_SKIP_REASON, None)
-            logger.info(f"stage {record.name}: pushed `{pushed}` to `origin/{branch}`")
-            return 0
-
-        def run_closes(issues: Sequence[Mapping[str, Any]]) -> int:
-            """Close exactly the issues this run recorded, one script call each (req 3/req 6).
-
-            Called only after :func:`run_commit` returned 0 **and** ``state.pr[PR_HEAD_SHA]``
-            is present, i.e. after D6's equality proved the push landed, so no issue is
-            reported fixed before its fix reached the PR. One entry, one ``close`` call, one
-            issue: never a batch and never a re-derived count (req 6), because a batch that
-            failed halfway could strand an issue half-closed.
-            """
-            for entry in issues:
-                result = run_close(
-                    entry, aidt=aidt.root, repo=repo.root, pr=pr, config=resolved_config
-                )
-                if result.exit_code != 0:
-                    detail = (result.stderr or result.stdout).strip()[:300]
-                    print(
-                        close_failure_message(
-                            pr,
-                            branch,
-                            entry.get("number"),
-                            f"`close` exited {result.exit_code}"
-                            + (f": {detail}" if detail else ""),
-                        ),
-                        file=sys.stderr,
-                    )
-                    return 1
-                logger.info(
-                    f"close: #{entry.get('number')} marked fixed and closed "
-                    f"({entry.get('closing_body')})"
-                )
-                print(
-                    f"close:  #{entry.get('number')} marked `Status: fixed` and closed "
-                    f"after the push"
-                )
-            return 0
-
-        def run_post_loop(*, iteration: int, latest_verdict: str | None) -> int:
-            """Plan the post-loop half once, tick the roadmap, then publish (req 1-5).
-
-            Called exactly once, after the loop breaks on ``EXIT_NONE_AVAILABLE``. The
-            target is resolved first (req 3): with no single roadmap entry the tick is
-            skipped with that reason and the run still succeeds, because ``fix`` must keep
-            working on PRs that are not AIDT tasks. Then this run's own evidence decides
-            the tick (req 4); only a green verdict reads the file, runs the shared stage and
-            applies ``implement``'s byte-exact postcondition (req 5). ``F5`` then applies
-            D3's table whatever the tick decided (D2) — a failed tick stage is the one
-            exception, because committing a half-applied tick is worse than leaving the
-            tree for a human (D4).
-            """
-            target = resolve_roadmap_target(
-                runs_root=runs_root,
-                branch=branch,
-                branch_pattern=repo.branch_pattern,
-                repo_root=repo.root,
-                config=resolved_config,
-            )
-            # One planning call for both post-loop stages (req 2); an empty converged run
-            # records `iterations == 0`, and the value only names the discarded loop stages
-            # of this planning call, so keep it legible.
-            specs = _post_loop_specs(
-                target=target,
-                pr=pr,
-                round_index=round_index,
-                iteration=max(iteration, 1),
-                config=resolved_config,
-                aidt=aidt.root,
-                repo=repo.root,
-                directory=directory,
-                fix_batch=fix_batch,
-            )
-            if target.roadmap_file is None:
-                withhold_tick(target.reason, specs)
-            else:
-                evidence = tick_evidence(
-                    loop_closed=True,
-                    test_records=[
-                        record for record in state.stages if is_test_stage(record.name)
-                    ],
-                    latest_verdict=latest_verdict,
-                )
-                if not evidence.green:
-                    withhold_tick(evidence.reason, specs)
-                else:
-                    # The loop converged, so this run's own evidence is green — but the tick
-                    # is a completion claim and must also agree with what the run recorded
-                    # about the task's Done-when (design §8.2; the rule is shared with
-                    # `implement` so the two ticks cannot drift, H3.3). Withheld, never
-                    # failed: the recorded verdict is the thing to fix, and `fix` cannot
-                    # repair a build-results document it did not write.
-                    conclusion = roadmap.recorded_unmet_conclusion(
-                        repo.root,
-                        implementation_results_dir=(
-                            resolved_config["paths.implementation_results_dir"].value
-                        ),
-                        phase=target.phase,
-                        task=target.task,
-                    )
-                    if conclusion is not None:
-                        withhold_tick(
-                            roadmap.unmet_conclusion_reason(conclusion), specs
-                        )
-                    else:
-                        code = _tick(
-                            specs[TICK_STAGE_NAME], target.roadmap_file, target.task
-                        )
-                        if code != 0:
-                            return code
-            return run_commit(specs, closed_issues=closed_issues)
-
-        def _tick(spec: StageSpec, roadmap_file: Path, checkbox_id: str) -> int:
-            """Run the shared tick stage and apply ``implement``'s byte-exact postcondition."""
-            before = roadmap_file.read_text(encoding="utf-8")
-            record = run_stage(
-                spec,
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
-            )
-            print_stage(record, repo_root=repo.root)
-            settle_roadmap_tick(
-                record,
-                checkbox_id=checkbox_id,
-                roadmap_file=roadmap_file,
-                before=before,
-                logger=logger,
-                state=state,
-                directory=directory,
-            )
-            if record.status == SUCCEEDED:
-                # `settle_roadmap_tick` already wrote the `tick: flipped|already` outcome
-                # and its one `run.log` line (H3.1 req 7), so this only records the `pr`
-                # field — one line, one meaning.
-                state.pr[PR_ROADMAP_TICKED] = True
-                state.pr.pop(PR_ROADMAP_TICK_SKIP_REASON, None)
-                return 0
-            state.pr[PR_ROADMAP_TICKED] = False
-            state.pr[PR_ROADMAP_TICK_SKIP_REASON] = record.error
-            print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
-            return 1
-
-        if dry_run:
-            script = github.script_path(aidt.root, github.FOLLOWUP_SCRIPT)
-            if github.gh_available():
-                # The preview passes `--limit` like the loop does, so the plan shows the
-                # whole batch and the `select` argv it prints is the argv a real run uses.
-                selection = github.select_followups(
-                    aidt.root,
-                    repo.root,
-                    pr,
-                    config=resolved_config,
-                    limit=fix_batch,
-                )
-                payload = github.parse_json_output(selection.stdout) or {}
-                if selection.exit_code == github.EXIT_NONE_AVAILABLE:
-                    print("child:  none available")
-                elif selection.exit_code == github.EXIT_OK:
-                    # The preview reads the payload through the same guard as the loop, so a
-                    # non-array `selected` fails the plan instead of being normalised into a
-                    # one-child batch the real run would never fix (05-B1.1 reqs 2/3).
-                    batch = _selected_batch(payload)
-                    if batch is None:
-                        print(SELECT_NOT_A_BATCH, file=sys.stderr)
-                        return 1
-                    for child in batch:
-                        print(
-                            f"child:  #{child.get('number')} {child.get('title')} "
-                            f"({child.get('priority')})"
-                        )
-                    print(
-                        f"children: {payload.get('childrenInspected')} inspected "
-                        f"of {payload.get('totalChildren')} "
-                        f"(up to {fix_batch} per iteration)"
-                    )
-                else:
-                    print(
-                        f"select failed (exit {selection.exit_code}): "
-                        f"{selection.stderr.strip()[:200]}",
-                        file=sys.stderr,
-                    )
-            else:
-                print("child:  unknown (`gh` not found)")
-            print(
-                "select argv: "
-                + " ".join(
-                    github.build_followup_argv(script, "select", pr, limit=fix_batch)
-                )
-            )
-
-            # The planned iteration's real-run field values (E4.3 req 5): round 1's
-            # approval plus iteration 1's F1–F4, with that iteration's manifest path so the
-            # dry-run F4 prompt already carries the pointer a real run would render.
-            planned = _planned_iteration(
-                pr=pr,
-                round_index=1,
-                iteration=1,
-                config=resolved_config,
-                aidt=aidt.root,
-                repo=repo.root,
-                directory=directory,
-                fix_batch=fix_batch,
-            )
-            for spec in planned.values():
-                record = run_stage(
-                    spec,
-                    repo_root=repo.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    dry_run=True,
-                    config=resolved_config,
-                )
-                note = (
-                    " (only when F3 reports findings)"
-                    if spec.name.endswith("review-findings-to-github")
-                    else ""
-                )
-                print(f"{record.name} [{record.status}] (planned) agent={record.agent}{note}")
-            # H3.3 req 7 + 05-P1.1 req 2/D10: the post-loop half is planned here, once
-            # each and in order, and evaluates **no** evidence — a dry run never withholds
-            # and never ticks. An unresolvable target (a PR that is not an AIDT task, or the
-            # chain's placeholder PR 0) still shows the tick once, as the skip a real run
-            # would record; ``F5`` is planned regardless, because a dry run inspects no
-            # tree and never withholds.
-            dry_target = resolve_roadmap_target(
-                runs_root=runs_root,
-                branch=branch,
-                branch_pattern=repo.branch_pattern,
-                repo_root=repo.root,
-                config=resolved_config,
-            )
-            dry_specs = _post_loop_specs(
-                target=dry_target,
-                pr=pr,
-                round_index=1,
-                iteration=1,
-                config=resolved_config,
-                aidt=aidt.root,
-                repo=repo.root,
-                directory=directory,
-                fix_batch=fix_batch,
-            )
-            if dry_target.roadmap_file is None:
-                withhold_tick(dry_target.reason, dry_specs)
-            else:
-                record = run_stage(
-                    dry_specs[TICK_STAGE_NAME],
-                    repo_root=repo.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    dry_run=True,
-                    config=resolved_config,
-                )
-                print(
-                    f"{record.name} [{record.status}] (planned) agent={record.agent} "
-                    f"(after the loop, only when this run's evidence is green)"
-                )
-            record = run_stage(
-                dry_specs[COMMIT_STAGE_NAME],
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                dry_run=True,
-                config=resolved_config,
-            )
-            print(
-                f"{record.name} [{record.status}] (planned) agent={record.agent} "
-                f"(after the loop, only when this run closed an issue)"
-            )
-            print("gates (planned): approve-followups, approve-fix-pr")
-            print(
-                f"loop: bounded by --max-iterations={max_iterations} "
-                f"(iterations; up to --fix-batch={fix_batch} fixes each)"
-            )
-            print("dry-run complete; Pi not invoked, no GitHub state written")
-            return 0
-
-        # --- initial approval round --------------------------------------------- #
-        code = _approval_round(
-            1,
-            pr=pr,
-            repo=repo.root,
-            aidt=aidt.root,
-            agents=agents,
-            state=state,
-            logger=logger,
-            directory=directory,
-            runs_root=runs_root,
-            config=resolved_config,
-            approve_all=approve_all,
-            skip=skip,
-            deny=deny,
-            gate_default=gate_default,
-            fix_batch=fix_batch,
-        )
-        if code is not None:
-            state.status = BLOCKED if code == 3 else FAILED
-            # H3.3 req 1 + 05-P1.1 req 4: a stopped run records why it ticked nothing and
-            # published nothing, once, with the stop as the reason — then keeps its own exit
-            # code.
-            stop("the entry `approve-followups` round")
-            save(directory, state)
-            return code
-
-        iterations = 0
-        round_index = 1
-        closed_issues: list[dict] = []
-        latest_verdict: str | None = None
-
-        while True:
-            if iterations >= max_iterations:
-                print(
-                    f"reached --max-iterations ({max_iterations}); stopping.",
-                    file=sys.stderr,
-                )
-                state.status = BLOCKED
-                stop("--max-iterations")
-                save(directory, state)
-                return 3
-
-            # 05-B1.1: the iteration's work is exactly the children `select --limit N`
-            # returned, in native order — never a count re-derived from `closed_issues` or
-            # `childrenInspected`. The flag is always passed here, so `selected` must be the
-            # array shape; a single object would be the old single-select contract and
-            # would silently fix only the first child.
-            selection = github.select_followups(
-                aidt.root, repo.root, pr, config=resolved_config, limit=fix_batch
-            )
-            payload = github.parse_json_output(selection.stdout) or {}
-            if selection.exit_code == github.EXIT_NONE_AVAILABLE:
-                break
-            if selection.exit_code != github.EXIT_OK:
-                print(
-                    f"select failed (exit {selection.exit_code}): "
-                    f"{selection.stderr.strip()[:300]}",
-                    file=sys.stderr,
-                )
-                state.status = FAILED
-                stop("a failed `select` read")
-                save(directory, state)
-                return 1
-
+        payload = github.parse_json_output(selection.stdout) or {}
+        if selection.exit_code == github.EXIT_NONE_AVAILABLE:
+            print("child:  none available")
+        elif selection.exit_code == github.EXIT_OK:
             batch = _selected_batch(payload)
             if batch is None:
-                # Fail closed: a non-array, an empty array on exit 0, or an entry without a
-                # usable issue number is not a batch this loop may fix. Never fall back to
-                # the first element — that is the one-fix-per-iteration contract this task
-                # reverses — and never derive a width from a count (§8.4).
                 print(SELECT_NOT_A_BATCH, file=sys.stderr)
-                state.status = FAILED
-                stop("a `select` read that did not return a batch")
-                save(directory, state)
                 return 1
-
-            iterations += 1
-            prefix = f"iter{iterations}"
             for child in batch:
                 print(
-                    f"fix:    #{child.get('number')} {child.get('title')} "
+                    f"child:  #{child.get('number')} {child.get('title')} "
                     f"({child.get('priority')})"
                 )
-
-            # Each issue gets its own closing body in this iteration's directory
-            # (05-B1.1 req 5). The workflow creates it — never the agent, which cannot know
-            # the run directory — before F1 and only on a real run: this loop is
-            # real-run-only, so a plan still creates nothing (W1.2/Z14).
-            closing_bodies_dir(directory, iterations).mkdir(parents=True, exist_ok=True)
-            # This iteration's F1–F4, expanded from the registry once per iteration
-            # (E4.3): the stage names carry the iteration count and F2/F4 carry the
-            # registry-rendered context and manifest pointer. The loop is re-derived from
-            # GitHub state each iteration, so nothing here is pre-planned. F1 also carries
-            # the close-deferral's directory (P1.2 req 4, per issue since 05-B1.1), and
-            # each `closed_issues` entry below records its own file inside it.
-            planned = _planned_iteration(
-                pr=pr,
-                round_index=round_index,
-                iteration=iterations,
-                config=resolved_config,
-                aidt=aidt.root,
-                repo=repo.root,
-                directory=directory,
-                fix_batch=fix_batch,
+            print(
+                f"children: {payload.get('childrenInspected')} inspected "
+                f"of {payload.get('totalChildren')} "
+                f"(up to {limit} per iteration)"
             )
-
-            # F1 — fix the approved batch of children, in the order `select` returned.
-            record = run_stage(
-                planned[f"{prefix}-fix-next-review-followup"],
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
+        else:
+            print(
+                f"select failed (exit {selection.exit_code}): "
+                f"{selection.stderr.strip()[:200]}",
+                file=sys.stderr,
             )
-            print_stage(record, repo_root=repo.root)
-            if record.status != SUCCEEDED:
-                print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
-                state.status = FAILED
-                stop(f"a failed `{record.name}` stage")
-                save(directory, state)
-                return 1
+    else:
+        print("child:  unknown (`gh` not found)")
+    print(
+        "select argv: "
+        + " ".join(github.build_followup_argv(script, "select", opened.pr, limit=limit))
+    )
+    return 0
 
-            # F2 — independent re-test.
-            record = run_stage(
-                planned[f"{prefix}-test"],
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
+
+def _print_iteration_plan(opened: _Opened) -> None:
+    """Print the planned iteration's real-run field values (E4.3 req 5).
+
+    Round 1's approval plus iteration 1's F1–F4, with that iteration's manifest path, so the
+    dry-run F4 prompt already carries the pointer a real run would render.
+    """
+    planned = _planned_iteration(
+        pr=opened.pr,
+        round_index=1,
+        iteration=1,
+        config=opened.resolved_config,
+        aidt=opened.request.aidt.root,
+        repo=opened.target.root,
+        directory=opened.directory,
+        fix_batch=opened.request.fix_batch,
+    )
+    for spec in planned.values():
+        record = run_stage(
+            spec,
+            repo_root=opened.target.root,
+            toolkit_root=opened.request.aidt.root,
+            runs_root=opened.runs_root,
+            state=opened.state,
+            logger=opened.logger,
+            agents=opened.agents,
+            dry_run=True,
+            config=opened.resolved_config,
+        )
+        note = (
+            " (only when F3 reports findings)"
+            if spec.name.endswith("review-findings-to-github")
+            else ""
+        )
+        print(f"{record.name} [{record.status}] (planned) agent={record.agent}{note}")
+
+
+def _print_post_loop_plan(opened: _Opened) -> None:
+    """Print the post-loop half once each, in order, evaluating no evidence (H3.3/05-P1.1).
+
+    An unresolvable target (a PR that is not an AIDT task, or the chain's placeholder PR 0)
+    still shows the tick once, as the skip a real run would record; ``F5`` is planned
+    regardless, because a dry run inspects no tree and never withholds (D10).
+    """
+    target = resolve_roadmap_target(
+        runs_root=opened.runs_root,
+        branch=opened.branch,
+        branch_pattern=opened.target.branch_pattern,
+        repo_root=opened.target.root,
+        config=opened.resolved_config,
+    )
+    specs = _post_loop_specs(
+        target=target,
+        pr=opened.pr,
+        round_index=1,
+        iteration=1,
+        config=opened.resolved_config,
+        aidt=opened.request.aidt.root,
+        repo=opened.target.root,
+        directory=opened.directory,
+        fix_batch=opened.request.fix_batch,
+    )
+    if target.roadmap_file is None:
+        withhold_tick(target.reason, specs, opened=opened)
+    else:
+        record = run_stage(
+            specs[TICK_STAGE_NAME],
+            repo_root=opened.target.root,
+            toolkit_root=opened.request.aidt.root,
+            runs_root=opened.runs_root,
+            state=opened.state,
+            logger=opened.logger,
+            agents=opened.agents,
+            dry_run=True,
+            config=opened.resolved_config,
+        )
+        print(
+            f"{record.name} [{record.status}] (planned) agent={record.agent} "
+            f"(after the loop, only when this run's evidence is green)"
+        )
+    record = run_stage(
+        specs[COMMIT_STAGE_NAME],
+        repo_root=opened.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.runs_root,
+        state=opened.state,
+        logger=opened.logger,
+        agents=opened.agents,
+        dry_run=True,
+        config=opened.resolved_config,
+    )
+    print(
+        f"{record.name} [{record.status}] (planned) agent={record.agent} "
+        f"(after the loop, only when this run closed an issue)"
+    )
+
+
+def withhold_tick(
+    reason: str, specs: Mapping[str, StageSpec], *, opened: _Opened
+) -> StageRecord:
+    """Record the post-loop tick as skipped, with ``reason`` (H3.3 req 4/req 6).
+
+    ``record_skipped`` publishes a full ``StageRecord`` (status ``skipped``, the reason in
+    ``artifacts[SKIP_REASON_KEY]``, ``error`` unset) exactly as ``run_stage`` publishes its
+    own, so a skip is a decision with a reason rather than a silent omission. The same
+    reason is copied to ``state.pr[PR_ROADMAP_TICK_SKIP_REASON]`` and
+    ``state.pr[PR_ROADMAP_TICKED]`` becomes ``False`` (H3.3 req 6). A skip never changes
+    ``state.status`` and never fails the run: the stop that caused it already decided the
+    outcome.
+
+    ``specs`` is the one post-loop plan this decision belongs to
+    (:func:`_post_loop_specs`), never a fresh per-stage planning call.
+    """
+    state = opened.state
+    spec = specs[TICK_STAGE_NAME]
+    record = record_skipped(
+        spec,
+        state=state,
+        directory=opened.directory,
+        agents=opened.agents,
+        reason=reason,
+        # W1.2: the dry run plans the same withheld tick a real run would record, with the
+        # same reason, but a plan persists nothing.
+        dry_run=opened.request.dry_run,
+    )
+    state.pr[PR_ROADMAP_TICKED] = False
+    state.pr[PR_ROADMAP_TICK_SKIP_REASON] = reason
+    opened.logger.info(f"stage {spec.name}: skipped — {reason}")
+    print_stage(record, repo_root=opened.target.root)
+    return record
+
+
+def withhold_commit(
+    reason: str, specs: Mapping[str, StageSpec], *, opened: _Opened
+) -> StageRecord:
+    """Record ``F5`` as skipped with ``reason``, and why in ``state.pr`` (D3/D7).
+
+    Same shape as :func:`withhold_tick`: a full ``StageRecord`` with status ``skipped``, the
+    reason in ``artifacts[SKIP_REASON_KEY]`` and ``error`` unset, plus
+    ``state.pr[PR_COMMIT_SKIP_REASON]``. ``state.pr[PR_HEAD_SHA]`` stays absent — its
+    presence is the "committed and pushed" boolean (D7) — and a skip never changes
+    ``state.status`` or the exit code.
+    """
+    state = opened.state
+    spec = specs[COMMIT_STAGE_NAME]
+    record = record_skipped(
+        spec,
+        state=state,
+        directory=opened.directory,
+        agents=opened.agents,
+        reason=reason,
+        dry_run=opened.request.dry_run,
+    )
+    state.pr[PR_COMMIT_SKIP_REASON] = reason
+    opened.logger.info(f"stage {spec.name}: skipped — {reason}")
+    print_stage(record, repo_root=opened.target.root)
+    return record
+
+
+def stop(reason: str, *, opened: _Opened) -> None:
+    """Record why a stopped loop ticked nothing **and** published nothing (req 4).
+
+    The one call site every stop path shares (``--max-iterations``, a denied gate, an
+    ambiguous or ``Blocked`` verdict, an unparseable manifest, a failed stage): it records
+    ``I7``'s skip and ``F5``'s skip with the same stop reason, instead of a
+    ``record_skipped`` at each ``return``. A stopped loop never commits and never pushes
+    (decision D4). The entry approval round's stop path shares it too, so a run refused at
+    its first gate says the same thing about both post-loop stages.
+    """
+    stop_reason = STOP_REASON.format(stop=reason)
+    specs = _post_loop_specs(
+        target=RoadmapTarget(),
+        pr=opened.pr,
+        round_index=1,
+        iteration=1,
+        config=opened.resolved_config,
+        aidt=opened.request.aidt.root,
+        repo=opened.target.root,
+        directory=opened.directory,
+        fix_batch=opened.request.fix_batch,
+    )
+    withhold_tick(stop_reason, specs, opened=opened)
+    withhold_commit(stop_reason, specs, opened=opened)
+
+
+def run_commit(
+    specs: Mapping[str, StageSpec],
+    *,
+    opened: _Opened,
+    closed_issues: Sequence[Mapping[str, Any]],
+) -> int:
+    """Apply D3's table, then run and verify ``F5`` (req 3/req 4/req 5/req 6).
+
+    The trigger is the loop's convergence, not the tick's outcome (decision D2): a converged
+    run whose tick was withheld still has real fix edits, so this runs after ``I7``
+    succeeded **or** was recorded as skipped, for any skip reason.
+
+    Nothing here is trusted from the agent's exit code alone — a **new commit** (``HEAD``
+    moved), the pushed proof (D6) and a clean tree are all re-read from git, the O1
+    precedent. The HEAD-movement check closes the PR #158 review finding: a stage that
+    stashes or cleans the change set instead of committing leaves ``HEAD ==
+    origin/<branch>`` and a clean tree on the *pre-existing* SHAs, so the other checks alone
+    would pass and the fixes would be lost. Every failure names the PR and the branch and
+    leaves ``state.pr[PR_HEAD_SHA]`` absent.
+    """
+    state = opened.state
+    branch = opened.branch
+    decision = commit_decision(
+        tree_dirty=not git.is_clean(opened.target.root), closed_issues=closed_issues
+    )
+    if decision.action == COMMIT_ACTION_SKIP:
+        withhold_commit(decision.reason, specs, opened=opened)
+        return 0
+    if decision.action == COMMIT_ACTION_FAIL:
+        print(
+            commit_failure_message(opened.pr, branch, decision.reason), file=sys.stderr
+        )
+        return 1
+    # D5: the branch is the PR head the preflight already resolved (decision K1), never the
+    # control root's `main`. A misresolved ref must never push the base branch, so the
+    # refusal sits **before** the stage — the agent commits and pushes in one invocation, and
+    # a `git push` is not reversible.
+    if branch == opened.target.base_branch:
+        print(
+            commit_failure_message(
+                opened.pr,
+                branch,
+                f"the resolved PR head is the base branch "
+                f"`{opened.target.base_branch}`; refusing to commit or push it",
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    # The new-commit proof's baseline (PR #158 review finding): `HEAD` as it stands before
+    # the agent runs. Captured here, after the base-branch refusal, so this is the only
+    # worktree read the proof adds, and only on the commit path.
+    before = git.rev_parse(opened.target.root, "HEAD")
+    record = run_stage(
+        specs[COMMIT_STAGE_NAME],
+        repo_root=opened.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.runs_root,
+        state=state,
+        logger=opened.logger,
+        agents=opened.agents,
+        config=opened.resolved_config,
+    )
+    print_stage(record, repo_root=opened.target.root)
+    return _verify_commit_push(opened, record, before=before)
+
+
+def _verify_commit_push(
+    opened: _Opened, record: StageRecord, *, before: str | None
+) -> int:
+    """Verify what ``F5`` claims landed — the stage status, the commit and the push (D5/D6).
+
+    The agent's exit 0 is not evidence (the O1 precedent): a non-``SUCCEEDED`` record, a
+    ``HEAD`` that did not move, an unequal or unresolvable ``HEAD``/``origin/<branch>`` pair,
+    or a tree still dirty afterwards each fail the run (exit 1) with a message naming the PR
+    and the branch, never a silent success.
+
+    The HEAD-movement check closes the PR #158 review finding: the tree is dirty by
+    construction on this path, so a real ``git commit`` always moves ``HEAD``; a stashed or
+    cleaned tree leaves it where ``before`` found it while the D6 equality and the
+    clean-tree check both still hold on the pre-existing SHAs. ``state.pr[PR_HEAD_SHA]`` is
+    the **verified remote** SHA, written only when every proof holds.
+    """
+    state = opened.state
+    branch = opened.branch
+    if record.status != SUCCEEDED:
+        print(
+            commit_failure_message(
+                opened.pr,
+                branch,
+                f"the stage ended `{record.status}`"
+                + (f": {record.error}" if record.error else ""),
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    head = git.rev_parse(opened.target.root, "HEAD")
+    if before is None or head is None or head == before:
+        print(
+            commit_failure_message(
+                opened.pr,
+                branch,
+                "the stage reported success but HEAD did not move ("
+                f"`{before or 'unresolvable'}` -> `{head or 'unresolvable'}`); "
+                "the change set was not committed",
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    # D6: the pushed proof is pinned. A successful `git push` updates the remote-tracking
+    # ref, so `rev_parse` on both sides is the evidence — no fetch, no `ls-remote`, no
+    # `status`/`log` heuristic.
+    pushed = git.rev_parse(opened.target.root, f"origin/{branch}") if branch else None
+    if head is None or pushed is None or head != pushed:
+        print(
+            commit_failure_message(
+                opened.pr,
+                branch,
+                "the push did not land: HEAD is "
+                f"`{head or 'unresolvable'}` and `origin/{branch}` is "
+                f"`{pushed or 'unresolvable'}`",
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    # Nothing records which paths the fixers touched, so the add is broad by design
+    # (`git add -A`, §13's documented primitive executed by the agent); a tree that is still
+    # dirty means part of the change set did not make it into the commit.
+    if not git.is_clean(opened.target.root):
+        print(
+            commit_failure_message(
+                opened.pr, branch, "the working tree is still dirty after the stage"
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    state.pr[PR_HEAD_SHA] = pushed
+    state.pr.pop(PR_COMMIT_SKIP_REASON, None)
+    opened.logger.info(f"stage {record.name}: pushed `{pushed}` to `origin/{branch}`")
+    return 0
+
+
+def run_closes(
+    issues: Sequence[Mapping[str, Any]], *, opened: _Opened
+) -> int:
+    """Close exactly the issues this run recorded, one script call each (req 3/req 6).
+
+    Called only after :func:`run_commit` returned 0 **and** ``state.pr[PR_HEAD_SHA]`` is
+    present, i.e. after D6's equality proved the push landed, so no issue is reported fixed
+    before its fix reached the PR. One entry, one ``close`` call, one issue: never a batch
+    and never a re-derived count (req 6), because a batch that failed halfway could strand
+    an issue half-closed.
+    """
+    for entry in issues:
+        result = run_close(
+            entry,
+            aidt=opened.request.aidt.root,
+            repo=opened.target.root,
+            pr=opened.pr,
+            config=opened.resolved_config,
+        )
+        if result.exit_code != 0:
+            detail = (result.stderr or result.stdout).strip()[:300]
+            print(
+                close_failure_message(
+                    opened.pr,
+                    opened.branch,
+                    entry.get("number"),
+                    f"`close` exited {result.exit_code}"
+                    + (f": {detail}" if detail else ""),
+                ),
+                file=sys.stderr,
             )
-            print_stage(record, repo_root=repo.root)
-            if record.status != SUCCEEDED:
-                print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
-                state.status = FAILED
-                stop(f"a failed `{record.name}` stage")
-                save(directory, state)
-                return 1
+            return 1
+        opened.logger.info(
+            f"close: #{entry.get('number')} marked fixed and closed "
+            f"({entry.get('closing_body')})"
+        )
+        print(
+            f"close:  #{entry.get('number')} marked `Status: fixed` and closed "
+            f"after the push"
+        )
+    return 0
 
-            # F3 — independent re-review.
-            record = run_stage(
-                planned[f"{prefix}-code-review"],
-                repo_root=repo.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
+
+def run_post_loop(loop: _Loop) -> int:
+    """Plan the post-loop half once, tick the roadmap, then publish (req 1-5).
+
+    Called exactly once, after the loop converges on ``EXIT_NONE_AVAILABLE``. The target is
+    resolved first (req 3): with no single roadmap entry the tick is skipped with that reason
+    and the run still succeeds, because ``fix`` must keep working on PRs that are not AIDT
+    tasks. Then this run's own evidence decides the tick (req 4); only a green verdict reads
+    the file, runs the shared stage and applies ``implement``'s byte-exact postcondition
+    (req 5). ``F5`` then applies D3's table whatever the tick decided (D2) — a failed tick
+    stage is the one exception, because committing a half-applied tick is worse than leaving
+    the tree for a human (D4).
+    """
+    opened = loop.opened
+    target = resolve_roadmap_target(
+        runs_root=opened.runs_root,
+        branch=opened.branch,
+        branch_pattern=opened.target.branch_pattern,
+        repo_root=opened.target.root,
+        config=opened.resolved_config,
+    )
+    # One planning call for both post-loop stages (req 2); an empty converged run records
+    # `iterations == 0`, and the value only names the discarded loop stages of this planning
+    # call, so keep it legible.
+    specs = _post_loop_specs(
+        target=target,
+        pr=opened.pr,
+        round_index=loop.round_index,
+        iteration=max(loop.iterations, 1),
+        config=opened.resolved_config,
+        aidt=opened.request.aidt.root,
+        repo=opened.target.root,
+        directory=opened.directory,
+        fix_batch=opened.request.fix_batch,
+    )
+    if target.roadmap_file is None:
+        withhold_tick(target.reason, specs, opened=opened)
+    else:
+        evidence = tick_evidence(
+            loop_closed=True,
+            test_records=[
+                record
+                for record in opened.state.stages
+                if is_test_stage(record.name)
+            ],
+            latest_verdict=loop.latest_verdict,
+        )
+        if not evidence.green:
+            withhold_tick(evidence.reason, specs, opened=opened)
+        else:
+            # The loop converged, so this run's own evidence is green — but the tick is a
+            # completion claim and must also agree with what the run recorded about the
+            # task's Done-when (design §8.2; the rule is shared with `implement` so the two
+            # ticks cannot drift, H3.3). Withheld, never failed: the recorded verdict is the
+            # thing to fix, and `fix` cannot repair a build-results document it did not
+            # write.
+            conclusion = roadmap.recorded_unmet_conclusion(
+                opened.target.root,
+                implementation_results_dir=(
+                    opened.resolved_config["paths.implementation_results_dir"].value
+                ),
+                phase=target.phase,
+                task=target.task,
             )
-            print_stage(record, repo_root=repo.root)
-            if record.status != SUCCEEDED:
-                print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
-                state.status = FAILED
-                stop(f"a failed `{record.name}` stage")
-                save(directory, state)
-                return 1
-
-            review_text = _read_out(record) or ""
-            if not review_text.strip():
-                print(f"{empty_final_message_error(record)}; stopping.", file=sys.stderr)
-                state.status = FAILED
-                stop("an empty re-review")
-                save(directory, state)
-                return 1
-            verdict = parse_verdict(review_text)
-            latest_verdict = verdict
-            parsed, problems = findings_mod.parse_review_findings(review_text)
-            _write_json(
-                directory / "artifacts" / f"{prefix}-findings.json",
-                {
-                    "pr": pr,
-                    "iteration": iterations,
-                    "verdict": verdict,
-                    "findings": [
-                        f.to_manifest_entry(i) for i, f in enumerate(parsed, start=1)
-                    ],
-                    "problems": problems,
-                },
-            )
-            print(f"verdict: {verdict or 'ambiguous'}")
-
-            if verdict is None:
-                state.status = BLOCKED
-                stop("an ambiguous re-review verdict")
-                save(directory, state)
-                print("re-review verdict is ambiguous; failing closed.", file=sys.stderr)
-                return 3
-            if verdict == VERDICT_BLOCKED:
-                state.status = BLOCKED
-                stop("a `Blocked` re-review")
-                save(directory, state)
-                print("re-review is Blocked; stopping.", file=sys.stderr)
-                return 3
-            if problems:
-                state.status = BLOCKED
-                stop("an unparseable re-review findings manifest")
-                save(directory, state)
-                print(
-                    "could not build a findings manifest for the re-review; failing closed.",
-                    file=sys.stderr,
+            if conclusion is not None:
+                withhold_tick(
+                    roadmap.unmet_conclusion_reason(conclusion), specs, opened=opened
                 )
-                return 3
-
-            if parsed:
-                # F4 — publish the new findings (ungated), then a human decides on GitHub.
-                _write_json(
-                    directory / f"artifacts/{prefix}-review-manifest.json",
-                    findings_mod.to_manifest(parsed),
+            else:
+                code = _tick(
+                    specs[TICK_STAGE_NAME], target.roadmap_file, target.task, opened=opened
                 )
-                record = run_stage(
-                    planned[f"{prefix}-review-findings-to-github"],
-                    repo_root=repo.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    config=resolved_config,
-                )
-                print_stage(record, repo_root=repo.root)
-                if record.status != SUCCEEDED:
-                    print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
-                    state.status = FAILED
-                    stop(f"a failed `{record.name}` stage")
-                    save(directory, state)
-                    return 1
-
-                round_index += 1
-                code = _approval_round(
-                    round_index,
-                    pr=pr,
-                    repo=repo.root,
-                    aidt=aidt.root,
-                    agents=agents,
-                    state=state,
-                    logger=logger,
-                    directory=directory,
-                    runs_root=runs_root,
-                    config=resolved_config,
-                    approve_all=approve_all,
-                    skip=skip,
-                    deny=deny,
-                    gate_default=gate_default,
-                    fix_batch=fix_batch,
-                )
-                if code is not None:
-                    state.status = BLOCKED if code == 3 else FAILED
-                    stop(f"the `approve-followups` gate of round {round_index}")
-                    save(directory, state)
+                if code != 0:
                     return code
-                continue
+    return run_commit(specs, opened=opened, closed_issues=loop.closed_issues)
 
-            if verdict != APPROVE:
-                state.status = BLOCKED
-                stop("a `Request changes` re-review with no extractable findings")
-                save(directory, state)
-                print(
-                    "re-review requires changes but no findings could be extracted; "
-                    "failing closed.",
-                    file=sys.stderr,
-                )
-                return 3
 
-            # Clean re-review: approve the fix PR.
-            summary = "\n".join(
-                [
-                    f"Re-review approved for PR #{pr} (iteration {iterations})",
-                    *(
-                        f"Fixed issue: #{child.get('number')} {child.get('title')}"
-                        for child in batch
-                    ),
-                    f"Verdict: {verdict}",
-                ]
-            )
-            outcome = decide(
-                GATE_FIX_PR,
-                summary,
-                approve_all=approve_all,
-                skip=skip,
-                deny=deny,
-                gate_default=gate_default,
-            )
-            state.record_gate(
-                GateRecord(
-                    name=GATE_FIX_PR,
-                    decision=outcome.decision,
-                    mechanism=outcome.mechanism,
-                    at=utcnow_iso(),
-                    detail=f"iteration={iterations}",
-                )
-            )
-            save(directory, state)
-            print(f"gate:   {GATE_FIX_PR} [{outcome.mechanism}]")
-            if not outcome.approved:
-                state.status = BLOCKED
-                stop(f"the `{GATE_FIX_PR}` gate")
-                save(directory, state)
-                print(
-                    f"gate {GATE_FIX_PR} denied ({outcome.mechanism}); stopping.",
-                    file=sys.stderr,
-                )
-                return 3
-            # One entry per batch **issue**, each carrying its own absolute body path, so
-            # the close step passes one `--body-file` per issue after the push (05-B1.1
-            # req 4). `closed_issues` still means "fixed, close-pending" —
-            # `commit_decision` reads it as "≥1 fix to publish" (Z9 D3) and is deliberately
-            # unchanged. A failed F2/F3 above returns before any append, so a failed batch
-            # records no entry and no issue in it is closed — never a subset.
-            for child in batch:
-                closed_issues.append(
-                    {
-                        **child,
-                        "closing_body": str(
-                            closing_body_path(
-                                directory, iterations, child.get("number")
-                            )
-                        ),
-                    }
-                )
+def _tick(
+    spec: StageSpec, roadmap_file: Path, checkbox_id: str, *, opened: _Opened
+) -> int:
+    """Run the shared tick stage and apply ``implement``'s byte-exact postcondition."""
+    state = opened.state
+    before = roadmap_file.read_text(encoding="utf-8")
+    record = run_stage(
+        spec,
+        repo_root=opened.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.runs_root,
+        state=state,
+        logger=opened.logger,
+        agents=opened.agents,
+        config=opened.resolved_config,
+    )
+    print_stage(record, repo_root=opened.target.root)
+    settle_roadmap_tick(
+        record,
+        checkbox_id=checkbox_id,
+        roadmap_file=roadmap_file,
+        before=before,
+        logger=opened.logger,
+        state=state,
+        directory=opened.directory,
+    )
+    if record.status == SUCCEEDED:
+        # `settle_roadmap_tick` already wrote the `tick: flipped|already` outcome and its
+        # one `run.log` line (H3.1 req 7), so this only records the `pr` field — one line,
+        # one meaning.
+        state.pr[PR_ROADMAP_TICKED] = True
+        state.pr.pop(PR_ROADMAP_TICK_SKIP_REASON, None)
+        return 0
+    state.pr[PR_ROADMAP_TICKED] = False
+    state.pr[PR_ROADMAP_TICK_SKIP_REASON] = record.error
+    print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
+    return 1
 
-        # --- the post-loop half, once per run (H3.3 req 1/req 7; 05-P1.1 req 1-5) -- #
-        # The loop only reaches here through its `break` on `select` exit
-        # `EXIT_NONE_AVAILABLE`, so this is the converged path: the roadmap tick and the
-        # commit-and-push stage are planned once, run exactly here — after the last
-        # iteration and never inside it. `run_post_loop` records each with its own reason
-        # when the target, the evidence or the tree is not good enough, which is still exit
-        # 0 for a skip; the commit case fails the run when it cannot publish.
-        post_loop_code = run_post_loop(
-            iteration=iterations, latest_verdict=latest_verdict
+
+def _halt(opened: _Opened, reason: str, *, status: str, code: int) -> _Stop:
+    """Record a stopped run's status and both post-loop skips, then carry ``code``.
+
+    The one place a stop path's three writes live (``state.status``, :func:`stop`'s two skip
+    records, the ``save``), so a round phase cannot forget one of them: the roadmap-tick and
+    commit skip-reason assertions depend on every stop path recording **both** skips with the
+    same reason (H3.3 req 4 + 05-P1.1 req 4/D4). The caller keeps its own stderr message and
+    its position around this call, because that text is per-path.
+    """
+    opened.state.status = status
+    stop(reason, opened=opened)
+    save(opened.directory, opened.state)
+    return _Stop(code)
+
+
+def _phase_initial_approval(opened: _Opened) -> _Stop | None:
+    """Gate ``approve-followups`` for round 1 and, on approval, run the approver agent.
+
+    The entry gate: the human has already reviewed the published issues **on GitHub**, and
+    the approval stage is the only place AIDT writes ``approve-fix``/removes
+    ``decision-pending`` (design §8.4). A denied gate or a failed stage stops the run with
+    its own exit code and records why it ticked and published nothing (req 4's stop path).
+    """
+    code = _approval_round(
+        1,
+        pr=opened.pr,
+        repo=opened.target.root,
+        aidt=opened.request.aidt.root,
+        agents=opened.agents,
+        state=opened.state,
+        logger=opened.logger,
+        directory=opened.directory,
+        runs_root=opened.runs_root,
+        config=opened.resolved_config,
+        approve_all=opened.request.approve_all,
+        skip=set(opened.request.skip_gates),
+        deny=set(opened.request.deny_gates),
+        gate_default=opened.request.gate_default,
+        fix_batch=opened.request.fix_batch,
+    )
+    if code is None:
+        return None
+    return _halt(
+        opened,
+        "the entry `approve-followups` round",
+        status=BLOCKED if code == 3 else FAILED,
+        code=code,
+    )
+
+
+def _phase_revise(loop: _Loop) -> _Stop | None:
+    """Drive the revision loop until it converges, or carry a round's exit code out.
+
+    The loop itself is :func:`_revise_once`'s job (Z23(a)): this phase only owns iteration —
+    round again on a plain ``Continue``, stop on the converged flag, return on a ``Stop``.
+    A converged loop is **not** a stop: the caller runs the post-loop half and returns 0.
+    """
+    while True:
+        outcome = _revise_once(loop)
+        if isinstance(outcome, Stop):
+            return _Stop(outcome.code)
+        if outcome.converged:
+            return None
+
+
+def _revise_once(loop: _Loop) -> Continue | Stop:
+    """One bounded iteration of the revision loop — the loop's body, as a driver (Z23(a)).
+
+    Sequences the round phases and translates their outcomes into the loop protocol at its
+    return edge: a round phase's :class:`_Stop` becomes the loop :class:`Stop` carrying the
+    same exit code, the converged round (``select`` returned ``EXIT_NONE_AVAILABLE``)
+    becomes the flagged :class:`Continue`, and any other round outcome is a plain
+    ``Continue``. The enclosing ``while`` inspects only ``Continue``/``Stop`` — never a round
+    phase's result and never its ``_Stop`` marker.
+
+    The fail-closed order is the spec's and is load-bearing: the iteration bound, then
+    ``select``, then the batch guard, then F1/F2/F3, then the empty re-review, the verdict
+    parse, ``None``/``Blocked``, ``problems``, the findings branch (F4 + the next approval),
+    and finally ``Request changes`` with no extractable findings before the
+    ``approve-fix-pr`` gate. Reordering changes which failure fires first when several hold.
+    """
+    halted = _phase_round_budget(loop)
+    if isinstance(halted, _Stop):
+        return Stop(halted.code)
+
+    batch = _phase_round_select(loop)
+    if isinstance(batch, _Stop):
+        return Stop(batch.code)
+    if batch is None:
+        return Continue(converged=True)
+
+    staged = _phase_round_stages(loop, batch)
+    if isinstance(staged, _Stop):
+        return Stop(staged.code)
+
+    reviewed = _phase_round_verdict(loop, batch, staged)
+    if isinstance(reviewed, _Stop):
+        return Stop(reviewed.code)
+
+    if reviewed.findings:
+        published = _phase_round_publish(loop, batch, reviewed)
+        if isinstance(published, _Stop):
+            return Stop(published.code)
+        return Continue()
+
+    cleaned = _phase_round_clean(loop, batch, reviewed)
+    if isinstance(cleaned, _Stop):
+        return Stop(cleaned.code)
+    return Continue()
+
+
+def _phase_round_budget(loop: _Loop) -> _Stop | None:
+    """Refuse a round past ``--max-iterations`` (exit 3, §8.4).
+
+    The bound counts **iterations** (batches), never fixes: with ``--fix-batch 3`` a run may
+    fix up to 30 issues in 10 iterations. ``select`` never returned
+    ``EXIT_NONE_AVAILABLE`` here, so the loop did not converge and the tick is withheld with
+    the bound as its reason.
+    """
+    limit = loop.opened.request.max_iterations
+    if loop.iterations < limit:
+        return None
+    print(f"reached --max-iterations ({limit}); stopping.", file=sys.stderr)
+    return _halt(loop.opened, "--max-iterations", status=BLOCKED, code=3)
+
+
+def _phase_round_select(loop: _Loop) -> _Batch | None | _Stop:
+    """Read one bounded batch from ``select --limit`` — ``None`` when the loop converged.
+
+    Selection is always re-derived from ``review_followup.py select`` (never by counting), so
+    the loop is driven by real GitHub state. 05-B1.1: the iteration's work is exactly the
+    children ``select --limit N`` returned, in native order; a single object would be the old
+    single-select contract and would silently fix only the first child, so a non-array
+    payload fails closed (exit 1) rather than falling back. ``EXIT_NONE_AVAILABLE`` is the
+    **converged** end (design §8.4), never a stop.
+    """
+    opened = loop.opened
+    selection = github.select_followups(
+        opened.request.aidt.root,
+        opened.target.root,
+        opened.pr,
+        config=opened.resolved_config,
+        limit=opened.request.fix_batch,
+    )
+    payload = github.parse_json_output(selection.stdout) or {}
+    if selection.exit_code == github.EXIT_NONE_AVAILABLE:
+        return None
+    if selection.exit_code != github.EXIT_OK:
+        print(
+            f"select failed (exit {selection.exit_code}): "
+            f"{selection.stderr.strip()[:300]}",
+            file=sys.stderr,
         )
-        if post_loop_code != 0:
-            state.status = FAILED
-            save(directory, state)
-            return post_loop_code
+        return _halt(opened, "a failed `select` read", status=FAILED, code=1)
 
-        _write_json(
-            directory / "artifacts" / "fix.json",
-            {
-                "pr": pr,
-                "iterations": iterations,
-                "closed_issues": closed_issues,
-                "latest_verdict": latest_verdict,
-            },
+    batch = _selected_batch(payload)
+    if batch is None:
+        print(SELECT_NOT_A_BATCH, file=sys.stderr)
+        return _halt(
+            opened,
+            "a `select` read that did not return a batch",
+            status=FAILED,
+            code=1,
         )
-        state.pr.update(
+
+    loop.iterations += 1
+    prefix = f"iter{loop.iterations}"
+    for child in batch:
+        print(
+            f"fix:    #{child.get('number')} {child.get('title')} "
+            f"({child.get('priority')})"
+        )
+    # Each issue gets its own closing body in this iteration's directory (05-B1.1 req 5).
+    # The workflow creates it — never the agent, which cannot know the run directory —
+    # before F1 and only on a real run: this loop is real-run-only, so a plan creates
+    # nothing (W1.2/Z14).
+    closing_bodies_dir(opened.directory, loop.iterations).mkdir(
+        parents=True, exist_ok=True
+    )
+    # This iteration's F1–F4, expanded from the registry once per iteration (E4.3): the
+    # stage names carry the iteration count and F2/F4 carry the registry-rendered context
+    # and manifest pointer. The loop is re-derived from GitHub state each iteration, so
+    # nothing here is pre-planned.
+    planned = _planned_iteration(
+        pr=opened.pr,
+        round_index=loop.round_index,
+        iteration=loop.iterations,
+        config=opened.resolved_config,
+        aidt=opened.request.aidt.root,
+        repo=opened.target.root,
+        directory=opened.directory,
+        fix_batch=opened.request.fix_batch,
+    )
+    return _Batch(children=tuple(batch), prefix=prefix, planned=planned)
+
+
+def _phase_round_stages(
+    loop: _Loop, batch: _Batch
+) -> StageRecord | _Stop:
+    """Run F1 (fix), F2 (re-test) and F3 (re-review) over the batch, in that order.
+
+    One F1, one F2 and one F3 per iteration — never once per child (05-B1.1): F1 fixes the
+    whole batch and F2/F3 judge its combined change set. Any failure fails the **whole**
+    batch (exit 1): no ``closed_issues`` entry is recorded, so no issue in it is closed —
+    never a subset. Returns the F3 record, whose final message carries the verdict.
+    """
+    record: StageRecord | None = None
+    # F1 fixes the batch, F2 re-tests it, F3 re-reviews it — in that order.
+    for suffix in (
+        "-fix-next-review-followup",
+        "-test",
+        "-code-review",
+    ):
+        record = run_stage(
+            batch.planned[f"{batch.prefix}{suffix}"],
+            repo_root=loop.opened.target.root,
+            toolkit_root=loop.opened.request.aidt.root,
+            runs_root=loop.opened.runs_root,
+            state=loop.opened.state,
+            logger=loop.opened.logger,
+            agents=loop.opened.agents,
+            config=loop.opened.resolved_config,
+        )
+        print_stage(record, repo_root=loop.opened.target.root)
+        if record.status != SUCCEEDED:
+            print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
+            return _halt(
+                loop.opened,
+                f"a failed `{record.name}` stage",
+                status=FAILED,
+                code=1,
+            )
+    assert record is not None  # the loop above always runs F1..F3 exactly once
+    return record
+
+
+def _phase_round_verdict(
+    loop: _Loop, batch: _Batch, record: StageRecord
+) -> _Reviewed | _Stop:
+    """Parse F3's final message into a verdict and a strict findings manifest (§8.4).
+
+    Fails closed, in this order: an empty re-review message (exit 1), an ambiguous verdict
+    (exit 3), a ``Blocked`` verdict (exit 3), and an unparseable findings manifest (exit 3).
+    The findings JSON is written for every verdict — it is the run's evidence, not a
+    decision — and ``latest_verdict`` keeps the last re-review's verdict for the tick's green
+    rule, even on the paths that stop the run.
+    """
+    opened = loop.opened
+    review_text = _read_out(record) or ""
+    if not review_text.strip():
+        print(f"{empty_final_message_error(record)}; stopping.", file=sys.stderr)
+        return _halt(opened, "an empty re-review", status=FAILED, code=1)
+
+    verdict = parse_verdict(review_text)
+    loop.latest_verdict = verdict
+    parsed, problems = findings_mod.parse_review_findings(review_text)
+    _write_json(
+        opened.directory / "artifacts" / f"{batch.prefix}-findings.json",
+        {
+            "pr": opened.pr,
+            "iteration": loop.iterations,
+            "verdict": verdict,
+            "findings": [
+                finding.to_manifest_entry(index)
+                for index, finding in enumerate(parsed, start=1)
+            ],
+            "problems": problems,
+        },
+    )
+    print(f"verdict: {verdict or 'ambiguous'}")
+
+    if verdict is None:
+        stopped = _halt(
+            opened, "an ambiguous re-review verdict", status=BLOCKED, code=3
+        )
+        print("re-review verdict is ambiguous; failing closed.", file=sys.stderr)
+        return stopped
+    if verdict == VERDICT_BLOCKED:
+        stopped = _halt(opened, "a `Blocked` re-review", status=BLOCKED, code=3)
+        print("re-review is Blocked; stopping.", file=sys.stderr)
+        return stopped
+    if problems:
+        stopped = _halt(
+            opened,
+            "an unparseable re-review findings manifest",
+            status=BLOCKED,
+            code=3,
+        )
+        print(
+            "could not build a findings manifest for the re-review; failing closed.",
+            file=sys.stderr,
+        )
+        return stopped
+    return _Reviewed(verdict=verdict, findings=tuple(parsed))
+
+
+def _phase_round_publish(
+    loop: _Loop, batch: _Batch, reviewed: _Reviewed
+) -> _Stop | None:
+    """Publish the re-review's findings (F4, ungated) and gate the next approval round.
+
+    The new children are the next iteration's candidates, so a human decides on GitHub
+    before they can be fixed: F4 creates them and ``approve-followups`` (round N+1) is the
+    gate, never a silent auto-approval. A failed F4 or a denied/failed approval round stops
+    the run with its own exit code and records why it ticked and published nothing.
+    """
+    opened = loop.opened
+    _write_json(
+        opened.directory / f"artifacts/{batch.prefix}-review-manifest.json",
+        findings_mod.to_manifest(list(reviewed.findings)),
+    )
+    record = run_stage(
+        batch.planned[f"{batch.prefix}-review-findings-to-github"],
+        repo_root=opened.target.root,
+        toolkit_root=opened.request.aidt.root,
+        runs_root=opened.runs_root,
+        state=opened.state,
+        logger=opened.logger,
+        agents=opened.agents,
+        config=opened.resolved_config,
+    )
+    print_stage(record, repo_root=opened.target.root)
+    if record.status != SUCCEEDED:
+        print(f"stage {record.name} failed: {record.error}", file=sys.stderr)
+        return _halt(
+            opened, f"a failed `{record.name}` stage", status=FAILED, code=1
+        )
+
+    loop.round_index += 1
+    code = _approval_round(
+        loop.round_index,
+        pr=opened.pr,
+        repo=opened.target.root,
+        aidt=opened.request.aidt.root,
+        agents=opened.agents,
+        state=opened.state,
+        logger=opened.logger,
+        directory=opened.directory,
+        runs_root=opened.runs_root,
+        config=opened.resolved_config,
+        approve_all=opened.request.approve_all,
+        skip=set(opened.request.skip_gates),
+        deny=set(opened.request.deny_gates),
+        gate_default=opened.request.gate_default,
+        fix_batch=opened.request.fix_batch,
+    )
+    if code is None:
+        return None
+    return _halt(
+        opened,
+        f"the `approve-followups` gate of round {loop.round_index}",
+        status=BLOCKED if code == 3 else FAILED,
+        code=code,
+    )
+
+
+def _phase_round_clean(loop: _Loop, batch: _Batch, reviewed: _Reviewed) -> _Stop | None:
+    """Approve the fix PR for a clean re-review and record the batch's close-pending fixes.
+
+    A ``Request changes`` verdict with no extractable findings is the fail-closed case
+    (exit 3) — it cannot be published, so nothing records the batch as fixed. Otherwise the
+    ``approve-fix-pr`` gate runs; on approval one ``closed_issues`` entry is appended per
+    batch **issue**, each carrying its own absolute body path, so the close step passes one
+    ``--body-file`` per issue after the push (05-B1.1 req 4). ``closed_issues`` still means
+    "fixed, close-pending" — :func:`commit_decision` reads it as ">= 1 fix to publish" (Z9
+    D3) and is deliberately unchanged. A failed F1/F2/F3 returns before any append, so a
+    failed batch records no entry and no issue in it is closed — never a subset.
+    """
+    opened = loop.opened
+    if reviewed.verdict != APPROVE:
+        stopped = _halt(
+            opened,
+            "a `Request changes` re-review with no extractable findings",
+            status=BLOCKED,
+            code=3,
+        )
+        print(
+            "re-review requires changes but no findings could be extracted; "
+            "failing closed.",
+            file=sys.stderr,
+        )
+        return stopped
+
+    summary = "\n".join(
+        [
+            f"Re-review approved for PR #{opened.pr} (iteration {loop.iterations})",
+            *(
+                f"Fixed issue: #{child.get('number')} {child.get('title')}"
+                for child in batch.children
+            ),
+            f"Verdict: {reviewed.verdict}",
+        ]
+    )
+    outcome = decide(
+        GATE_FIX_PR,
+        summary,
+        approve_all=opened.request.approve_all,
+        skip=set(opened.request.skip_gates),
+        deny=set(opened.request.deny_gates),
+        gate_default=opened.request.gate_default,
+    )
+    opened.state.record_gate(
+        GateRecord(
+            name=GATE_FIX_PR,
+            decision=outcome.decision,
+            mechanism=outcome.mechanism,
+            at=utcnow_iso(),
+            detail=f"iteration={loop.iterations}",
+        )
+    )
+    save(opened.directory, opened.state)
+    print(f"gate:   {GATE_FIX_PR} [{outcome.mechanism}]")
+    if not outcome.approved:
+        stopped = _halt(
+            opened, f"the `{GATE_FIX_PR}` gate", status=BLOCKED, code=3
+        )
+        print(
+            f"gate {GATE_FIX_PR} denied ({outcome.mechanism}); stopping.",
+            file=sys.stderr,
+        )
+        return stopped
+
+    for child in batch.children:
+        loop.closed_issues.append(
             {
-                "iterations": iterations,
-                "closed_issues": closed_issues,
-                "latest_verdict": latest_verdict,
+                **child,
+                "closing_body": str(
+                    closing_body_path(
+                        opened.directory, loop.iterations, child.get("number")
+                    )
+                ),
             }
         )
+    return None
 
-        # --- the deferred close, after the push (05-P1.2 req 1/req 3/req 5/req 6) ------- #
-        # The loop only records an issue as fixed; the close waits for `run_commit`'s proof
-        # that the fix reached the PR (D6). A run that recorded no entry keeps D3's skip
-        # contract: nothing to close, exit 0. A run that recorded one but has no verified
-        # push (a skip, a failure, an absent commit stage) fails closed here and closes
-        # nothing — "reported fixed" without a push is exactly the untruthful state this
-        # task removes.
-        if closed_issues and PR_HEAD_SHA not in state.pr:
-            for entry in closed_issues:
-                print(
-                    close_failure_message(
-                        pr, branch, entry.get("number"), CLOSE_FAIL_NO_VERIFIED_PUSH
-                    ),
-                    file=sys.stderr,
-                )
-            state.status = FAILED
-            save(directory, state)
-            return 1
-        close_code = run_closes(closed_issues)
-        if close_code != 0:
-            state.status = FAILED
-            save(directory, state)
-            return close_code
 
-        state.status = SUCCEEDED
-        save(directory, state)
-        print("fix workflow complete")
-        if closed_issues:
-            print(f"closed: {', '.join('#' + str(i.get('number')) for i in closed_issues)}")
-        else:
-            print("no approved children required a fix")
-        return 0
-    finally:
-        run_lock.release()
+def _phase_post_loop(loop: _Loop) -> int:
+    """Run the post-loop half, record the run's artifacts, then close what was pushed.
+
+    Once per run and after convergence only (§8.4). :func:`run_post_loop` owns the tick and
+    ``F5``; this phase records ``fix.json`` and the three ``state.pr`` outputs, then runs the
+    deferred close. The loop only records an issue as fixed, so the close waits for
+    :func:`run_commit`'s proof that the fix reached the PR (D6): a run that recorded no
+    entry keeps D3's skip contract (nothing to close, exit 0), and a run that recorded one
+    but has no verified push fails closed (exit 1) and closes nothing — "reported fixed"
+    without a push is exactly the untruthful state this ordering makes unrepresentable.
+    """
+    opened = loop.opened
+    post_loop_code = run_post_loop(loop)
+    if post_loop_code != 0:
+        opened.state.status = FAILED
+        save(opened.directory, opened.state)
+        return post_loop_code
+
+    _write_json(
+        opened.directory / "artifacts" / "fix.json",
+        {
+            "pr": opened.pr,
+            "iterations": loop.iterations,
+            "closed_issues": loop.closed_issues,
+            "latest_verdict": loop.latest_verdict,
+        },
+    )
+    opened.state.pr.update(
+        {
+            "iterations": loop.iterations,
+            "closed_issues": loop.closed_issues,
+            "latest_verdict": loop.latest_verdict,
+        }
+    )
+
+    if loop.closed_issues and PR_HEAD_SHA not in opened.state.pr:
+        for entry in loop.closed_issues:
+            print(
+                close_failure_message(
+                    opened.pr, opened.branch, entry.get("number"), CLOSE_FAIL_NO_VERIFIED_PUSH
+                ),
+                file=sys.stderr,
+            )
+        opened.state.status = FAILED
+        save(opened.directory, opened.state)
+        return 1
+
+    close_code = run_closes(loop.closed_issues, opened=opened)
+    if close_code != 0:
+        opened.state.status = FAILED
+        save(opened.directory, opened.state)
+        return close_code
+
+    opened.state.status = SUCCEEDED
+    save(opened.directory, opened.state)
+    print("fix workflow complete")
+    if loop.closed_issues:
+        print(
+            f"closed: {', '.join('#' + str(i.get('number')) for i in loop.closed_issues)}"
+        )
+    else:
+        print("no approved children required a fix")
+    return 0
