@@ -84,11 +84,13 @@ depending on v2 semantics. The rules:
 ## 3. Step types
 
 Every chain is an ordered list of steps; each step declares exactly one of `workflow`, `gate`
-or `script`. A step declares an `id` that is unique within its chain, and the two step types
-that run something out-of-process declare a `cwd` drawn from `control_worktree`,
-`task_worktree` and `pr_worktree`. Steps run in declared order, one at a time: a chain holds no
-worktree lock of its own, and each `workflow` step keeps acquiring and releasing the one it
-already acquires.
+or `script`. A step declares an `id` that is unique within its chain, and only the step type
+that runs something out-of-process — `script` (§3.3) — declares a `cwd`, drawn from
+`control_worktree`, `task_worktree` and `pr_worktree`; the `workflow` step (§3.1) runs its
+orchestrator in-process and the `gate` step (§3.2) calls `gates.decide` in-process, so neither
+declares a `cwd`. Steps run in declared order, one at a time: a chain holds no worktree lock
+of its own, and each `workflow` step keeps acquiring and releasing the one it already
+acquires.
 
 ### 3.1 `workflow` step
 

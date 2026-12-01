@@ -13,6 +13,7 @@ import re
 from typing import NamedTuple
 
 from aidw.paths import toolkit_root
+from aidw.stage_registry import DEFAULTS
 
 
 def _design_md() -> str:
@@ -677,6 +678,83 @@ def test_the_chain_contract_document_covers_every_required_item() -> None:
         item for item, phrase in CHAIN_CONTRACT_REQUIRED if phrase not in contract
     ]
     assert missing == [], f"{CHAIN_CONTRACT_REL} no longer states: {missing}"
+
+
+def test_section_3_intro_names_the_script_step_as_the_only_cwd_declaring_type() -> None:
+    """PR #199 review follow-up (issue #201): §3's intro names the one `cwd` consumer.
+
+    The intro claimed "the two step types that run something out-of-process declare a
+    `cwd`", but only the `script` step (§3.3) declares one — the `workflow` step runs its
+    orchestrator in-process and the `gate` step calls `gates.decide` in-process. A C3.1
+    validator built from the intro would allow or require `cwd` on a `gate` or `workflow`
+    step whose execution path never reads it.
+    """
+    contract = _chain_contract()
+    start = contract.index("## 3. Step types")
+    end = contract.index("### 3.1", start)
+    intro = " ".join(contract[start:end].split())
+
+    # The corrected intro: `script` is the only step type that runs something out-of-process.
+    assert "two step types" not in intro
+    assert "only the step type that runs something out-of-process" in intro
+    assert "`script`" in intro and "`cwd`" in intro
+    # The two in-process step types are named as declaring no `cwd`, so a validator
+    # implementer cannot read a second consumer into the intro.
+    assert "in-process" in intro
+
+    # The execution sections agree: §3.1 and §3.2 declare no `cwd` field.
+    for begin_heading, stop_heading in (
+        ("### 3.1 `workflow` step", "### 3.2 `gate` step"),
+        ("### 3.2 `gate` step", "### 3.3 `script` step"),
+    ):
+        begin = contract.index(begin_heading)
+        block = contract[begin : contract.index(stop_heading, begin)]
+        assert "`cwd`" not in block, begin_heading
+
+
+def test_step_type_row_lists_the_registry_key_not_the_command_spelling() -> None:
+    """PR #199 review follow-up (issue #202): the step-types row lists chain-declared keys.
+
+    The row listed the fifth workflow as `approve-followups` (the command spelling) while the
+    contract's §3.1 fixes `approve` as the key a chain declares and `stage_registry.DEFAULTS`
+    resolves — a reader following the row would author `workflow: approve-followups` and
+    fail at load with `UnknownWorkflowError`.
+    """
+    design = _design_md()
+    decision = next(
+        d for d in CHAIN_DECISIONS if d.topic == "step types and their hardcoding"
+    )
+    row = _rows_for(_c1_1_rows(design), decision)[0]
+
+    # The row names the chain-declared key, with the command only as the parenthetical.
+    assert "one of `prompt`, `implement`, `review`, `fix`, `approve`" in row
+    assert "`aidw approve-followups` command" in row
+    assert "one of `prompt`, `implement`, `review`, `fix`, `approve-followups`" not in row
+    # Cross-reference: every key the row lists resolves via `get_workflow`; the command
+    # spelling is not one of them.
+    for key in ("prompt", "implement", "review", "fix", "approve"):
+        assert key in DEFAULTS, key
+    assert "approve-followups" not in DEFAULTS
+
+
+def test_chain_contract_vocabulary_uses_the_registry_key_for_approve() -> None:
+    """PR #199 review follow-up (issue #202): the contract's vocabulary is executable.
+
+    The design row is not enough: an operator copies the workflow name from the contract's
+    vocabulary table.  The command is ``approve-followups``, but the registry key a chain
+    declares is ``approve``; keeping those spellings distinct prevents a later validator from
+    rejecting the documented fifth workflow.
+    """
+    contract = _chain_contract()
+    start = contract.index("| **`workflow` step**")
+    end = contract.index("\n\n", start)
+    workflow_row = contract[start:end]
+
+    assert "registry names `prompt`, `implement`, `review`, `fix`, `approve`" in workflow_row
+    assert "the `aidw approve-followups` command" in workflow_row
+    assert "registry names `prompt`, `implement`, `review`, `fix`, `approve-followups`" not in workflow_row
+    assert all(name in DEFAULTS for name in ("prompt", "implement", "review", "fix", "approve"))
+    assert "approve-followups" not in DEFAULTS
 
 
 def test_each_chain_step_type_has_execution_record_and_failure_contract() -> None:
