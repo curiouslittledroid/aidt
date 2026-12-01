@@ -119,10 +119,21 @@ still refuses when another implement run for the branch is marked ``running`` un
 ``--resume``.
 
 The run lock (``aidw.lock``, EXTRACTION.md §3.2/§3.10) is keyed on the **located
-worktree path**, acquired immediately before ``create_run`` and released on every exit
-path (success, stage/gate failure, and the post-acquire refusals). A live peer in the
-same worktree is refused with exit 4 and writes no run state. ``--dry-run`` reaches
-``create_run`` too, so it holds and releases the same lock.
+worktree path**, acquired immediately before the plan phase creates the run record and
+released on every exit path (success, stage/gate failure, and the post-acquire refusals).
+A live peer in the same worktree is refused with exit 4 and writes no run state.
+``--dry-run`` creates no run (W1.2/Z14) but still acquires and releases the same lock, so
+it holds and releases it on every exit path too.
+
+The body is the 06-M1.7 phase pipeline (design §17 Z23(a)): :func:`run` sequences named
+module-level phases — preflight, worktree locate, tick target, lock, plan, execute (with
+the parallel dispatch, the serial loop, the tick's withhold/settle and the I2 verdict
+gate), PR, post-PR stages and record — each carrying its own refusals, its own output and
+its own docstring, and the driver owns only the early-exit decision and the lock's
+``finally``. The decomposition is behaviour-preserving: every exit code, printed byte,
+gate, ``state.json``/``run.log`` shape and dry-run plan line is unchanged, and the
+``run_stage``/``load_all``/``decide``/``change_set_paths``/``_confirm_resume``
+monkeypatch seams stay module globals because every phase calls them by that name.
 """
 
 from __future__ import annotations
@@ -132,14 +143,14 @@ import os
 import re
 import string
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from aidw import __version__, git, lock, roadmap, verification
 from aidw import stage_registry
-from aidw.config import ERROR, WARNING, format_issues, load_all
+from aidw.config import ERROR, WARNING, AgentConfig, format_issues, load_all
 from aidw.gates import decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
@@ -891,6 +902,122 @@ def _write_artifacts(directory: Path, state: RunState, branch: str) -> Path:
     return path
 
 
+@dataclass(frozen=True)
+class _Request:
+    """The CLI invocation this run answers, threaded to every phase (06-M1.7, Z23(a)).
+
+    One frozen record instead of fifteen driver parameters: every phase reads the flags it
+    needs from here, so a phase cannot silently capture a stale value from an enclosing
+    scope (the closure-capture trap this decomposition had to avoid).
+    """
+
+    task_prompt_path: Path
+    repo: TargetRepo
+    aidt: ToolkitPaths
+    workspace: WorkspacePaths
+    pr: int | None
+    resume: bool
+    from_stage: str | None
+    parallel: bool
+    approve_all: bool
+    skip_gates: frozenset[str]
+    deny_gates: frozenset[str]
+    gate_default: str | None
+    strict: bool
+    dry_run: bool
+    stream: bool
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """An early-exit marker: the phase stopped the run, and ``run`` returns ``code``.
+
+    Z23(a)'s "small result or an early-exit marker": the phase decides *why* it stopped and
+    performs the writes that exit owns (a gate record, a ``BLOCKED``/``FAILED`` status);
+    the driver only decides to return. ``code`` is the design §8.2 exit code.
+    """
+
+    code: int
+
+
+@dataclass(frozen=True)
+class _Preflight:
+    """What the preflight phase resolved before the worktree locate (design §8.2).
+
+    ``existing`` is the branch's newest implement run, read only by ``--resume``; it is kept
+    so the resume confirmation and the resumed run record are the same snapshot.
+    """
+
+    phase: str
+    task: str
+    task_id: str
+    branch: str
+    resolved_config: ResolvedConfig
+    agents: Mapping[str, AgentConfig]
+    parallel_groups: tuple[tuple[str, ...], ...]
+    existing: RunState | None
+
+
+@dataclass(frozen=True)
+class _Worktree:
+    """The located tree the stages run in, plus I7's roadmap directory (K1, D15).
+
+    ``agents`` is the **reloaded** mapping when the worktree was located (agent cwds were
+    resolved against the control root) and the preflight's own mapping otherwise.
+    """
+
+    target: TargetRepo
+    agents: Mapping[str, AgentConfig]
+    plan_root: Path
+    prompt_rel: str
+    roadmap_root: Path
+
+
+@dataclass(frozen=True)
+class _Located:
+    """The located tree plus I7's one tick entry and the bytes its flip is judged against."""
+
+    target: TargetRepo
+    agents: Mapping[str, AgentConfig]
+    plan_root: Path
+    prompt_rel: str
+    tick: roadmap.RoadmapTask
+    roadmap_file: Path
+    tick_before: str
+
+
+@dataclass(frozen=True)
+class _Locked:
+    """The held run lock — released by ``run``'s ``finally`` on every exit path (§3.2)."""
+
+    run_lock: lock.RunLock
+
+
+@dataclass(frozen=True)
+class _Planned:
+    """The run record, its plan and the I6 slices the execution phases key on (E4.5b).
+
+    ``pr_index`` locates I6 **by id**, never positionally, and ``pre_pr``/``pr_plan``/
+    ``post_pr`` are that split: a declared list may carry repo-added stages on either side.
+    ``from_index`` is re-derived from ``plan``'s names (never a registry-name index), so a
+    repo-added stage declared before the named one cannot shift the wrong position.
+    """
+
+    request: _Request
+    preflight: _Preflight
+    locate: _Located
+    state: RunState
+    logger: RunLogger | NullLogger
+    directory: Path
+    runs_root: Path
+    plan: list[StageSpec]
+    pr_index: int
+    pre_pr: list[StageSpec]
+    pr_plan: StageSpec
+    post_pr: list[StageSpec]
+    from_index: int | None
+
+
 def run(
     *,
     task_prompt_path: Path,
@@ -909,769 +1036,1001 @@ def run(
     dry_run: bool = False,
     stream: bool = False,
 ) -> int:
-    skip = set(skip_gates or [])
-    deny = set(deny_gates or [])
-    runs_root = workspace.state_root / "runs"
+    """Implement the task prompt and open the PR — the §8.2 phase pipeline, sequenced.
 
-    # --- task id + branch (before any side effect) -------------------------- #
-    # The task id comes from the filename alone (E2.5 commits the prompt in the task
-    # worktree, so the file is not readable from the control root at this point), and
-    # the branch is derived from it with the same helper ``aidw prompt`` uses.
-    raw_path = Path(task_prompt_path)
+    The driver owns two things only: sequencing the phases and acting on an early-exit
+    marker (design §17 Z23(a), 06-M1.7). Every refusal's text and code, the plan, the five
+    dispatch sections, the gate, the PR, the roadmap-tick postcondition and all recorded
+    state live in the phase that owns them. The ``finally`` around the post-lock phases is
+    the driver's own: a ``_Stop`` or a failure from any of them must still release the
+    worktree lock (E2.7, EXTRACTION.md §3.2/§3.10).
+    """
+    request = _Request(
+        task_prompt_path=task_prompt_path,
+        repo=repo,
+        aidt=aidt,
+        workspace=workspace,
+        pr=pr,
+        resume=resume,
+        from_stage=from_stage,
+        parallel=parallel,
+        approve_all=approve_all,
+        skip_gates=frozenset(skip_gates or ()),
+        deny_gates=frozenset(deny_gates or ()),
+        gate_default=gate_default,
+        strict=strict,
+        dry_run=dry_run,
+        stream=stream,
+    )
+    preflight = _phase_preflight(request)
+    if isinstance(preflight, _Stop):
+        return preflight.code
+    worktree = _phase_worktree(request, preflight)
+    if isinstance(worktree, _Stop):
+        return worktree.code
+    located = _phase_tick_target(preflight, worktree)
+    if isinstance(located, _Stop):
+        return located.code
+    locked = _phase_lock(request, located)
+    if isinstance(locked, _Stop):
+        return locked.code
+    try:
+        planned = _phase_plan(request, preflight, located)
+        if isinstance(planned, _Stop):
+            return planned.code
+        executed = _phase_execute(planned)
+        if isinstance(executed, _Stop):
+            return executed.code
+        published = _phase_pr(planned)
+        if isinstance(published, _Stop):
+            return published.code
+        posted = _phase_post_pr(planned)
+        if isinstance(posted, _Stop):
+            return posted.code
+        return _phase_record(planned)
+    finally:
+        locked.run_lock.release()
+
+
+def _phase_preflight(request: _Request) -> _Preflight | _Stop:
+    """Derive the task id and branch, run the shared config ladder, and check the run.
+
+    The task id comes from the filename alone (E2.5 commits the prompt in the task worktree,
+    so the file is not readable from the control root here) and the branch is the configured
+    ``repo.branch_pattern`` applied to it. The shared preflight ladder (06-M1.4, Z23(b)) runs
+    in its fixed order across two calls — the config rung, then E4.4's effective parallel
+    groups, then the stage-list/agents/declared-settings rung — because
+    ``validate_parallel_groups`` needs the resolved config and sits between them. Every
+    refusal is stderr + exit 2, before the locate and before any run record or worktree,
+    ``--dry-run`` included.
+
+    The retained implement preflight follows, still before any side effect: the
+    still-running guard (exit 4), ``--resume`` with no run to resume (exit 2), the ``--from``
+    name check against the registry plan (exit 2, so a typo leaves no run directory), and the
+    resume confirmation (exit 4 when declined).
+    """
+    raw_path = Path(request.task_prompt_path)
     parsed = parse_task_id(raw_path)
     if parsed is None:
         print(
             f"cannot derive a task id from prompt filename: {raw_path.name}",
             file=sys.stderr,
         )
-        return 2
+        return _Stop(2)
     phase, task, task_id = parsed
-    branch_name = derive_branch_name(repo.branch_pattern, phase=phase, task=task)
+    branch_name = derive_branch_name(request.repo.branch_pattern, phase=phase, task=task)
     if branch_name is None:
         print(
-            f"malformed repo.branch_pattern {repo.branch_pattern!r}: it must be a "
+            f"malformed repo.branch_pattern {request.repo.branch_pattern!r}: it must be a "
             "format string referencing both `{phase}` and `{task}` "
             '(e.g. "{phase}-{task}").',
             file=sys.stderr,
         )
-        return 2
+        return _Stop(2)
 
-    # --- target config (E4.3, EXTRACTION.md §3.4/§3.11, D10) --------------------- #
-    # The first rung of the shared preflight ladder (06-M1.4, Z23(b)): `aidw prompt`'s two
-    # config refusals, at the same site and with the same contract — stderr + exit 2,
-    # before the locate and before any run record or worktree, `--dry-run` included. The
-    # resolved config is what `plan_stages` needs for the per-stage `prompt:` overlay (D14)
-    # and what E4.4's groups check below needs; a repo with no `aidw/config.yaml` resolves
-    # the toolkit defaults and plans exactly as before. `validate_paths` stays prompt-only:
-    # its read-paths (`roadmap_dir`, the build-results template) need not exist in an
-    # implement tree, and a missing one surfaces fail-closed at the stage that reads it.
-    # The ladder stops here and resumes after the E4.4 check: `validate_parallel_groups`
-    # needs the resolved config and sits between the config refusal and the stage-list
-    # rung, so a single call would reorder one of the two.
-    preflight = run_preflight(
-        "implement",
-        toolkit_root=aidt.root,
-        repo_root=repo.root,
-        toolkit_version=__version__,
-        strict=strict,
-        stop_after=RUNG_CONFIG,
+    carried = _resolve_config(request)
+    if isinstance(carried, _Stop):
+        return carried
+    resolved_config, parallel_groups, agents = carried
+
+    existing = _latest_implement_run(
+        request.workspace.state_root / "runs", branch_name
     )
-    if preflight.refusal is not None:
-        print(preflight.refusal[1], file=sys.stderr)
-        return preflight.refusal[0]
-    resolved_config = preflight.resolved_config
-
-    # --- parallel groups (E4.4, EXTRACTION.md §3.5, R11) ------------------------ #
-    # Validate the *effective* groups (the repo's declared list or the registry default)
-    # immediately after the config resolution, before any run record, worktree or stage —
-    # and in `--dry-run` too: a broken group list is a config error either way, with the
-    # same stderr + exit 2 contract as the two refusals above. `parallel_groups: []` (the
-    # empty list of groups) is valid and means serial; an empty *inner* group is not.
-    parallel_groups = effective_parallel_groups(resolved_config)
-    group_issues = stage_registry.validate_parallel_groups("implement", parallel_groups)
-    if group_issues:
-        print(format_issues(group_issues), file=sys.stderr)
-        return 2
-
-    # --- core vs repo-optional stages, agents, declared stage settings ---------- #
-    # The rest of the shared ladder (06-M1.4, Z23(b)), resumed from the config rung that
-    # already resolved the config: a declared list **replaces** the registry's list
-    # wholesale (§3.4), so a repo that omits a core stage has removed it (E4.5a); then
-    # `load_all` with E4.6's global agent-config override, resolved against the control
-    # root here and re-resolved against the worktree below — the tree the stages run in;
-    # then the declared stage settings (E4.5b), which run after `load_all` because the
-    # agents dict is what a repo-added stage's `agent` is checked against. Every rung is
-    # stderr + exit 2, before the locate, any run record or worktree, and in `--dry-run`.
-    # Config validation stays in the preflight, before the locate: a combined
-    # bad-config-plus-missing-worktree run is a usage/config error (exit 2, design §14),
-    # not a preflight refusal (exit 4). Control-root only: the worktree reload below keeps
-    # its own `load_all` refusal and, like the stage-list rung, is not re-run.
-    preflight = run_preflight(
-        "implement",
-        toolkit_root=aidt.root,
-        repo_root=repo.root,
-        toolkit_version=__version__,
-        strict=strict,
-        resume=preflight,
-    )
-    if preflight.refusal is not None:
-        print(preflight.refusal[1], file=sys.stderr)
-        return preflight.refusal[0]
-    agents = preflight.agents
-
-    # --- retained preflight: one live run per branch ------------------------ #
-    # The old main/branch-mismatch guards are gone: the task worktree is located, so
-    # `aidw implement` no longer requires being on the task branch. The still-running
-    # guard stays, checked before the locate, so a refusal creates no run state.
-    existing = _latest_implement_run(runs_root, branch_name)
-    if existing is not None and existing.status == RUNNING and not resume:
+    if existing is not None and existing.status == RUNNING and not request.resume:
         print(
             f"another implement run for `{branch_name}` is still marked running: "
             f"{existing.run_id}. Use --resume or finish it.",
             file=sys.stderr,
         )
-        return 4
-    if resume and not dry_run and existing is None:
+        return _Stop(4)
+    if request.resume and not request.dry_run and existing is None:
         print(f"no implement run to resume for `{branch_name}`.", file=sys.stderr)
-        return 2
+        return _Stop(2)
 
-    # --- --from validation (names only; before any lookup) ------------------ #
-    # F1 (PR #49 review follow-up): validate `--from` against the planned stage
-    # names before the locate and run-state creation, so a typo'd stage name refuses
-    # with exit 2 and leaves behind no run directory. ``build_plan`` is the registry
-    # expansion (pure); the real ``prompt_rel`` is resolved after the locate and the
-    # run-path plan is built with it by ``plan_stages``.
-    names = [
+    names = _plan_stage_names(request, branch_name, task_id)
+    if request.from_stage is not None and request.from_stage not in names:
+        print(
+            f"unknown stage `{request.from_stage}` (expected one of {', '.join(names)})",
+            file=sys.stderr,
+        )
+        return _Stop(2)
+
+    if request.resume and not request.dry_run:
+        print(resume_line(existing.run_id, "implement", branch_name))
+        print("completed stages:")
+        _print_completed(existing)
+        if not _confirm_resume(request.approve_all):
+            print("resume declined.", file=sys.stderr)
+            return _Stop(4)
+
+    return _Preflight(
+        phase=phase,
+        task=task,
+        task_id=task_id,
+        branch=branch_name,
+        resolved_config=resolved_config,
+        agents=agents,
+        parallel_groups=parallel_groups,
+        existing=existing,
+    )
+
+
+def _resolve_config(
+    request: _Request,
+) -> tuple[ResolvedConfig, tuple[tuple[str, ...], ...], Mapping[str, AgentConfig]] | _Stop:
+    """Run the shared preflight ladder across its two calls and E4.4's group check.
+
+    The ladder runs in its fixed order (06-M1.4, Z23(b)): the config rung — `aidw prompt`'s
+    two refusals and `check_compatibility`, at the same site and with the same contract
+    (stderr + exit 2, before the locate and before any run record or worktree, `--dry-run`
+    included) — then E4.4's effective parallel groups, then the resumed rung (a declared
+    stage list, `load_all` with E4.6's global agent-config override, and the declared stage
+    settings). Two calls rather than one because `validate_parallel_groups` needs the
+    resolved config and sits between the config refusal and the stage-list rung, so a single
+    call would reorder one of the two.
+
+    `validate_paths` stays prompt-only: its read-paths (`roadmap_dir`, the build-results
+    template) need not exist in an implement tree, and a missing one surfaces fail-closed at
+    the stage that reads it. A `parallel_groups: []` declaration is valid and means serial;
+    an empty *inner* group is not.
+    """
+    preflight = run_preflight(
+        "implement",
+        toolkit_root=request.aidt.root,
+        repo_root=request.repo.root,
+        toolkit_version=__version__,
+        strict=request.strict,
+        stop_after=RUNG_CONFIG,
+    )
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return _Stop(preflight.refusal[0])
+    resolved_config = preflight.resolved_config
+
+    parallel_groups = effective_parallel_groups(resolved_config)
+    group_issues = stage_registry.validate_parallel_groups("implement", parallel_groups)
+    if group_issues:
+        print(format_issues(group_issues), file=sys.stderr)
+        return _Stop(2)
+
+    preflight = run_preflight(
+        "implement",
+        toolkit_root=request.aidt.root,
+        repo_root=request.repo.root,
+        toolkit_version=__version__,
+        strict=request.strict,
+        resume=preflight,
+    )
+    if preflight.refusal is not None:
+        print(preflight.refusal[1], file=sys.stderr)
+        return _Stop(preflight.refusal[0])
+    return resolved_config, parallel_groups, preflight.agents
+
+
+def _plan_stage_names(
+    request: _Request, branch: str, task_id: str
+) -> list[str]:
+    """The registry plan's stage **names**, before the target config is resolved (F1).
+
+    ``build_plan`` is the pure registry expansion; ``prompt_rel``/``roadmap_file`` are
+    placeholders because this caller reads only names (H3.1 req 6) — the real values are
+    resolved after the locate and the run-path plan is built by ``plan_stages``.
+    """
+    return [
         entry.name
         for entry in build_plan(
-            aidt=aidt.root,
+            aidt=request.aidt.root,
             prompt_rel="",
-            branch=branch_name,
+            branch=branch,
             task_id=task_id,
-            base_branch=repo.base_branch,
-            # I7's fields cannot be resolved before the locate (the entry comes from the
-            # located tree), and this call reads only the stage *names* (H3.1 req 6): the
-            # same placeholder precedent as ``prompt_rel=""``.
+            base_branch=request.repo.base_branch,
             roadmap_file="",
             checkbox_id="",
         )
     ]
-    from_index: int | None = None
-    if from_stage is not None:
-        if from_stage not in names:
-            print(
-                f"unknown stage `{from_stage}` (expected one of {', '.join(names)})",
-                file=sys.stderr,
-            )
-            return 2
-        from_index = names.index(from_stage)
 
-    # --- resume confirmation (before any side effects) ---------------------- #
-    # F2 (PR #49 review follow-up): ask before the locate, so a declined resume
-    # leaves behind no run state — the same fail-closed contract as the
-    # still-running refusal above.
-    if resume and not dry_run:
-        print(resume_line(existing.run_id, "implement", branch_name))
-        print("completed stages:")
-        _print_completed(existing)
-        if not _confirm_resume(approve_all):
-            print("resume declined.", file=sys.stderr)
-            return 4
 
-    # --- locate the task worktree (EXTRACTION.md §3.2, E2.6 req 1) ---------- #
-    # Inline Python, not a plan stage: the stage ids stay the registry's own (§3.5), and a
-    # refusal must leave no run state behind. ``aidw prompt`` (E2.5) created the worktree
-    # and committed the task prompt inside it; implement only locates it. A missing
-    # worktree is a preflight refusal (exit 4, design §14) in a real run; a dry run
-    # prints the corrective command as planned output and keeps planning (req 6).
-    planned_worktree = (workspace.workspace_root / branch_name).resolve()
-    worktree = git.worktree_for_branch(repo.root, branch_name)
+def _phase_worktree(
+    request: _Request, preflight: _Preflight
+) -> _Worktree | _Stop:
+    """Locate the task worktree, re-resolve the target, and resolve the prompt (K1).
+
+    Branch setup is Python-owned: ``aidw prompt`` (E2.5) created the worktree and committed
+    the task prompt inside it; implement only locates it. A missing worktree is a preflight
+    refusal (exit 4, design §14) printing the copy-pasteable ``worktree add`` command in a
+    real run, and planned output in a ``--dry-run`` that keeps planning against the control
+    root. A located worktree is re-resolved into the target and the agents reloaded, because
+    ``agent.cwd`` was resolved against the control root and would silently keep every stage
+    in the wrong tree; that reload's refusal is exit 2.
+
+    The prompt argument is then resolved inside the located worktree (E2.6 req 2): an
+    absolute path outside both roots is exit 2, and a missing file is exit 2 whenever a tree
+    is actually available (a dry run with no worktree plans the re-based path unchecked).
+    I7's tick target is resolved **after** the locate and from the tree the stage edits —
+    the control root a chain invokes us from is on the base branch and is the wrong tree
+    (D15/D17, K1).
+    """
+    raw_path = Path(request.task_prompt_path)
+    planned_worktree = (request.workspace.workspace_root / preflight.branch).resolve()
+    worktree = git.worktree_for_branch(request.repo.root, preflight.branch)
     if worktree is None:
-        command = worktree_add_command(workspace, branch_name, repo.base_branch)
-        if dry_run:
+        command = worktree_add_command(
+            request.workspace, preflight.branch, request.repo.base_branch
+        )
+        if request.dry_run:
             print(f"worktree (planned): {planned_worktree}")
             print(f"branch-setup (planned): {command}")
-            target = repo
+            target = request.repo
+            agents = preflight.agents
             worktree_root = planned_worktree
         else:
             print(
-                f"branch-setup refused: no worktree for `{branch_name}`. "
+                f"branch-setup refused: no worktree for `{preflight.branch}`. "
                 f"Create it first:\n  {command}",
                 file=sys.stderr,
             )
-            return 4
+            return _Stop(4)
     else:
-        # Re-resolve the target and agents against the worktree: agent.cwd was resolved
-        # against the control root and would silently keep the stages in the wrong worktree.
         resolved = TargetRepo.resolve(worktree)
         target = replace(
             resolved,
-            base_branch=repo.base_branch,
-            branch_pattern=repo.branch_pattern,
+            base_branch=request.repo.base_branch,
+            branch_pattern=request.repo.branch_pattern,
         )
         agents, issues = load_all(
-            aidt.root,
+            request.aidt.root,
             target.root,
-            override_dir=agent_configs_override(resolved_config, target.root),
+            override_dir=agent_configs_override(
+                preflight.resolved_config, target.root
+            ),
         )
         reloaded_errors = [i for i in issues if i.level == ERROR]
         reloaded_warnings = [i for i in issues if i.level == WARNING]
-        if reloaded_errors or (strict and reloaded_warnings):
+        if reloaded_errors or (request.strict and reloaded_warnings):
             print(
-                format_issues(reloaded_errors + (reloaded_warnings if strict else [])),
+                format_issues(
+                    reloaded_errors + (reloaded_warnings if request.strict else [])
+                ),
                 file=sys.stderr,
             )
-            return 2
+            return _Stop(2)
         worktree_root = target.root
-        if dry_run:
+        if request.dry_run:
             print(f"worktree (planned): {worktree}")
 
-    # --- resolve the prompt inside the worktree (E2.6 req 2) ---------------- #
-    resolved_prompt = resolve_prompt_argument(raw_path, repo.root, worktree_root)
+    resolved_prompt = resolve_prompt_argument(raw_path, request.repo.root, worktree_root)
     if resolved_prompt is None:
         print(
             f"task prompt must live inside the repository: {raw_path}",
             file=sys.stderr,
         )
-        return 2
+        return _Stop(2)
     prompt_path, prompt_rel = resolved_prompt
-    # The existence refusal needs the located worktree: a dry run with no worktree plans
-    # the re-based path unchecked, but a located worktree still refuses (even in dry-run).
-    if not dry_run or worktree is not None:
+    if not request.dry_run or worktree is not None:
         if not prompt_path.is_file():
             print(f"task prompt not found: {prompt_path}", file=sys.stderr)
-            return 2
+            return _Stop(2)
 
-    # The tree every downstream read and stage uses: the located worktree, or — only for a
-    # dry run with no worktree — the control root. A dry run with no such tree yet plans
-    # against the control root (the same fallback review/fix document): resolving against the
-    # planned-but-absent path would make every repo-declared `prompt:` fail closed in every
-    # dry run, a state the real run never sees.
-    plan_root = worktree_root if (worktree is not None or not dry_run) else repo.root
+    # A dry run with no worktree plans against the control root (the fallback review/fix
+    # document): resolving against the planned-but-absent path would make every repo-declared
+    # `prompt:` fail closed in every dry run, a state a real run never sees.
+    plan_root = (
+        worktree_root if (worktree is not None or not request.dry_run) else request.repo.root
+    )
 
-    # --- roadmap tick target (H3.1 req 5/req 6; D15/D17) ------------------- #
-    # Resolved **after** the locate and from `plan_root`, so the entry comes from the tree
-    # the stage edits: the control root a chain invokes `implement` from is on the base
-    # branch and is the wrong tree (design K1). The two config values are the same ones
-    # `prompt.py` reads; they are joined here rather than hardcoded, so a repo that keeps
-    # its roadmap elsewhere still ticks (D15's "two readers, one source"). A count other
-    # than exactly one refuses before the stage runs: `find_task` returns the first match,
-    # so a duplicate would silently tick the wrong entry.
-    roadmap_root = (plan_root / str(resolved_config["paths.roadmap_dir"].value)).resolve()
+    roadmap_root = (
+        plan_root / str(preflight.resolved_config["paths.roadmap_dir"].value)
+    ).resolve()
+    return _Worktree(
+        target=target,
+        agents=agents,
+        plan_root=plan_root,
+        prompt_rel=prompt_rel,
+        roadmap_root=roadmap_root,
+    )
+
+
+def _phase_tick_target(
+    preflight: _Preflight, worktree: _Worktree
+) -> _Located | _Stop:
+    """Resolve I7's one roadmap entry and the bytes its postcondition compares (H3.1).
+
+    Resolved **after** the locate and from the tree the stage edits: the control root a
+    chain invokes ``implement`` from is on the base branch and is the wrong tree (D15/D17,
+    K1). The two config values are the same ones ``prompt.py`` reads, so a repo that keeps
+    its roadmap elsewhere still ticks. A count other than exactly one refuses before the
+    stage runs: ``find_task`` returns the first match, so a duplicate would silently tick
+    the wrong entry. ``tick_before`` is read here — before the stage runs — from the same
+    file the stage is told to edit.
+    """
     try:
         tick = roadmap.tick_entry(
             roadmap.load_tasks(
-                roadmap_root, str(resolved_config["paths.roadmap_glob"].value)
+                worktree.roadmap_root,
+                str(preflight.resolved_config["paths.roadmap_glob"].value),
             ),
-            phase=phase,
-            task=task,
+            phase=preflight.phase,
+            task=preflight.task,
         )
     except roadmap.RoadmapTickError as exc:
         print(f"roadmap tick refused: {exc}", file=sys.stderr)
-        return 2
-    roadmap_file = roadmap.entry_path(roadmap_root, tick)
-    # The bytes the post-stage check compares against; read before the stage runs, from the
-    # same file the stage is told to edit.
+        return _Stop(2)
+    roadmap_file = roadmap.entry_path(worktree.roadmap_root, tick)
     tick_before = roadmap_file.read_text(encoding="utf-8")
-
-    # The run-path plan: the registry's eight stages mapped to specs through `resolve_prompt`,
-    # with the repo's `prompt:` overlay applied (E4.3).
-    plan = plan_stages(
-        "implement",
-        config=resolved_config,
-        toolkit_root=aidt.root,
-        target_root=plan_root,
-        prompt_rel=prompt_rel,
-        branch=branch_name,
-        task_id=task_id,
-        base_branch=repo.base_branch,
-        roadmap_file=str(roadmap_file),
-        checkbox_id=tick.task,
+    return _Located(
+        target=worktree.target,
+        agents=worktree.agents,
+        plan_root=worktree.plan_root,
+        prompt_rel=worktree.prompt_rel,
+        tick=tick,
+        roadmap_file=roadmap_file,
+        tick_before=tick_before,
     )
-    # I6 is the PR stage, located **by id** (E4.5b): a declared list may carry repo-added
-    # stages before or after it, so a positional ``plan[:-1]``/``plan[-1]`` split would
-    # mistake a trailing stage for the PR stage (or drop it). Everything before I6 is the
-    # pre-PR block the gate sits behind; everything after it runs once I6 succeeded.
-    pr_index = next(
-        index for index, spec in enumerate(plan) if spec.id == "I6"
-    )
-    pre_pr = plan[:pr_index]
-    pr_plan = plan[pr_index]
-    post_pr = plan[pr_index + 1 :]
 
-    # --- one run per worktree (EXTRACTION.md §3.2/§3.10, E2.7) ---------------- #
-    # The key is the *resolved* worktree path -- ``target.root``, the same value
-    # ``create_run`` records as ``repo_root`` -- never the branch: a detached-HEAD
-    # worktree has no branch, and §3.2 says "keyed by worktree path". Acquired
-    # immediately before ``create_run`` (the point where the key is final) and released
-    # on every exit path below, refusals and failures included, so the worktree cannot
-    # stay locked until process exit. It lives in the state root, never in a target
-    # repo or worktree (§3.1), and it is neither ``_STATE_LOCK`` (in-process, per
-    # ``state.json`` write) nor ``--parallel`` (concurrent stages inside one run).
-    # A dry run acquires the same lock, so a peer run in this worktree is refused
-    # (exit 4, §19 item 8) whether the invocation would write or merely plan; it holds
-    # and releases it on every exit path below.
+
+def _phase_lock(request: _Request, located: _Located) -> _Locked | _Stop:
+    """Take the one-run-per-worktree lock keyed on the **located** worktree path (§3.2).
+
+    ``located.target.root`` is the same value ``create_run`` records as ``repo_root``, so the
+    key is the resolved worktree path, never the branch: a detached-HEAD worktree has no
+    branch. Acquired immediately before the plan phase creates the run record (the point
+    where the key is final) and released by ``run``'s ``finally`` on every exit path,
+    refusals and failures included. A dry run acquires the same lock, so a peer run in this
+    worktree is refused (exit 4, §19 item 8) whether the invocation would write or plan.
+    """
     try:
-        run_lock = lock.acquire(workspace.state_root, target.root)
+        run_lock = lock.acquire(request.workspace.state_root, located.target.root)
     except lock.LockHeldError as exc:
         print(str(exc), file=sys.stderr)
-        return 4
+        return _Stop(4)
+    return _Locked(run_lock=run_lock)
 
-    try:
-        # --- run state (new or resumed) ----------------------------------------- #
-        # A resumed run was confirmed above, before the worktree locate and this write.
-        if resume and not dry_run:
-            state = existing
-            directory = run_dir(runs_root, state.run_id)
-            logger = RunLogger(directory, stream=stream)
-        else:
-            # EXTRACTION.md §3.11 (E8.2): what produced this run. One helper so the
-            # five workflows cannot record different values for one config.
-            config_schema_version, config_hash = config_identity(resolved_config)
-            # W1.2: a plan creates no run — `planned_run` is `create_run` under the
-            # never-saved PLANNED_RUN_ID (identical signature, no write), and the plan's
-            # directory is the `<run dir>` placeholder a real run replaces with run_dir().
-            state = (planned_run if dry_run else create_run)(
-                runs_root,
-                target.root,
-                "implement",
-                label=branch_name,
-                task={"phase": phase, "task": task, "prompt_path": prompt_rel},
-                strict=strict,
-                branch=branch_name,
-                toolkit_version=__version__,
-                config_schema_version=config_schema_version,
-                config_hash=config_hash,
-            )
-            if pr is not None:
-                state.pr = {**state.pr, "number": pr}
-            if dry_run:
-                directory = Path(PLANNED_RUN_DIR_TEXT)
-                logger = NullLogger(stream=stream)
-            else:
-                directory = run_dir(runs_root, state.run_id)
-                logger = RunLogger(directory, stream=stream)
-                save(directory, state)
 
-        logger.info(f"implement workflow {task_id}: {prompt_rel}")
-        if not dry_run:
-            print(f"run:    {state.run_id}")
-        print(f"branch: {branch_name}")
-        print(f"prompt: {prompt_rel}")
+def _phase_plan(
+    request: _Request, preflight: _Preflight, located: _Located
+) -> _Planned | _Stop:
+    """Build the run-path plan and the run record, print the header, and end a dry run.
 
-        # --- dry run: plan every stage, no Pi, no git/GitHub writes -------------- #
-        if dry_run:
-            for entry in plan:
-                record = run_stage(
-                    entry,
-                    repo_root=target.root,
-                    toolkit_root=aidt.root,
-                    runs_root=runs_root,
-                    state=state,
-                    logger=logger,
-                    agents=agents,
-                    dry_run=True,
-                    config=resolved_config,
-                )
-                print(f"{entry.id} {record.name} [{record.status}] (planned) "
-                      f"agent={record.agent} model={record.model}")
-            print(f"gate (planned): {GATE}")
-            print("dry-run complete; Pi not invoked")
-            return 0
+    The plan is the registry's stages mapped to specs through ``resolve_prompt`` with the
+    repo's ``prompt:`` overlay applied (E4.3), and I6 is located **by id** so a declared list
+    may carry repo-added stages on either side (E4.5b). A resumed run reuses the confirmed
+    record; a new run records EXTRACTION.md §3.11's config identity.
 
-        # --- stage selection (resume / --from) ---------------------------------- #
-        # ``from_stage`` was validated against the registry names before branch setup;
-        # the log line waits for the run's logger to exist. Its index is re-derived from
-        # the run-path plan (E4.5b): ``should_run`` compares full-plan positions, and a
-        # repo-added stage declared before the named one shifts them, so the registry-name
-        # index would re-run the wrong stages. ``from_stage`` is always a registry name,
-        # so it is present in the plan.
-        if from_stage is not None:
-            plan_names = [spec.name for spec in plan]
-            if from_stage in plan_names:
-                from_index = plan_names.index(from_stage)
-                logger.info(f"--from {from_stage}: re-running from {from_stage}")
-            else:
-                # The named stage is not in this run's plan — a repo-optional stage the
-                # repo disabled, or one `build_plan` knows but the declared list dropped.
-                # Nothing to re-run from, so every stage keeps its own succeeded-skip
-                # decision instead of crashing on a missing position.
-                from_index = None
-                logger.info(f"--from {from_stage}: stage is not in this run's plan")
+    W1.2: a plan creates no run — ``planned_run`` is ``create_run`` under the never-saved
+    PLANNED_RUN_ID, and ``dry_run`` is the one flag that switches
+    ``planned_run``/``NullLogger``/``<run dir>`` against ``create_run``/``RunLogger``/the
+    real directory, so a dry run writes no ``runs/`` directory and prints no ``run:`` line.
+    A dry run prints every stage in its run position plus the planned gate and ends the run
+    here with exit 0.
 
-        def should_run(index: int, name: str) -> bool:
-            if from_index is not None and index >= from_index:
-                return True
-            record = state.stage(name)
-            return not (record is not None and record.status == SUCCEEDED)
+    ``from_index`` is re-derived from the run-path plan's **names** (E4.5b, Z26) only on the
+    real path: the ``--from`` log line waits for the run's logger, and a dry run evaluates
+    no stage selection at all.
+    """
+    plan = plan_stages(
+        "implement",
+        config=preflight.resolved_config,
+        toolkit_root=request.aidt.root,
+        target_root=located.plan_root,
+        prompt_rel=located.prompt_rel,
+        branch=preflight.branch,
+        task_id=preflight.task_id,
+        base_branch=request.repo.base_branch,
+        roadmap_file=str(located.roadmap_file),
+        checkbox_id=located.tick.task,
+    )
+    pr_index = next(index for index, spec in enumerate(plan) if spec.id == "I6")
+    runs_root = request.workspace.state_root / "runs"
+    state, directory, logger = _open_run(request, preflight, located, runs_root)
 
-        def record_skip(entry: StageSpec, reason: str) -> bool:
-            """Record a withheld stage and report it; always ``True`` (a skip is success).
+    logger.info(f"implement workflow {preflight.task_id}: {located.prompt_rel}")
+    if not request.dry_run:
+        print(f"run:    {state.run_id}")
+    print(f"branch: {preflight.branch}")
+    print(f"prompt: {located.prompt_rel}")
 
-            The one publishing path both conditions use, so a path-scoped skip and an
-            evidence-withheld tick are indistinguishable in shape: ``record_skipped`` (a
-            ``skipped`` StageRecord carrying the agent and model the stage *would* have
-            run, the reason in ``SKIP_REASON_KEY``, ``error`` unset), one ``run.log`` line
-            and the stage block. No ``state.status``/``state.resume`` write — a skip is not
-            a failure.
-            """
-            record = record_skipped(
-                entry,
-                state=state,
-                directory=directory,
-                agents=agents,
-                reason=reason,
-            )
-            logger.info(f"stage {entry.name}: skipped — {reason}")
-            print_stage(record, repo_root=target.root, prefix=entry.id)
-            return True
+    if request.dry_run:
+        _print_dry_run_plan(
+            plan=plan,
+            state=state,
+            logger=logger,
+            agents=located.agents,
+            config=preflight.resolved_config,
+            aidt=request.aidt.root,
+            runs_root=runs_root,
+            target_root=located.target.root,
+        )
+        return _Stop(0)
 
-        def forced_by_from(entry: StageSpec, index: int) -> bool:
-            """Whether the operator's ``--from`` named *this* stage (04-X3.1, Z26).
+    return _Planned(
+        request=request,
+        preflight=preflight,
+        locate=located,
+        state=state,
+        logger=logger,
+        directory=directory,
+        runs_root=runs_root,
+        plan=plan,
+        pr_index=pr_index,
+        pre_pr=plan[:pr_index],
+        pr_plan=plan[pr_index],
+        post_pr=plan[pr_index + 1 :],
+        from_index=_from_index(plan, request.from_stage, logger),
+    )
 
-            The plan index is primary: ``from_index`` is re-derived from ``plan_names``
-            (E4.5b) because a repo-added stage declared before the named one shifts every
-            later position, so forcing by a registry-name index would force the wrong
-            stage. The registry name is the identity fallback for a caller whose index does
-            not come from that plan (a ``--parallel`` group member is looked up through
-            ``index_of``, which is the same plan). Both dispatch paths use this one helper.
-            """
-            if from_index is None:
-                return False
-            return index == from_index or entry.name == from_stage
 
-        def withhold_paths_stage(entry: StageSpec, *, forced: bool = False) -> bool:
-            """S1.1: withhold a ``WHEN_PATHS_CHANGED`` stage the change set proves unused.
+def _open_run(
+    request: _Request,
+    preflight: _Preflight,
+    located: _Located,
+    runs_root: Path,
+) -> tuple[RunState, Path, RunLogger | NullLogger]:
+    """Return the run record, its directory and its logger — new, resumed or planned.
 
-            The change set is computed here, at the stage's own position (after I1/I2 have
-            done their work), with the run's state root excluded — the same scope
-            :func:`roadmap_tick_evidence` uses, so both conditions read one change set. An
-            undeclared/empty ``when_paths`` and a change set that cannot be computed both
-            make :func:`paths_changed_reason` return ``None``, i.e. the stage runs: dropping
-            a stage that may be needed is never the fail-closed direction.
+    A resumed run was confirmed in the preflight and reuses the run it confirmed. A new run
+    records EXTRACTION.md §3.11's config identity (`config_identity`, one helper so the five
+    workflows cannot record different values for one config).
 
-            The **pure** decision comes first (#165): the declared prefixes are evaluated
-            with no I/O, and an empty (or unusable) set returns before the change set is ever
-            computed. The toolkit default — no declared paths — is statically unconditional,
-            so the three read-only ``git`` spawns :func:`change_set_paths` would perform are
-            pure waste on the most common path (AGENTS.md: git spawns dominate runtime).
+    W1.2: a plan creates no run — `planned_run` is `create_run` under the never-saved
+    PLANNED_RUN_ID (identical signature, no write), the plan's directory is the `<run dir>`
+    placeholder a real run replaces with `run_dir(...)`, and its logger is a `NullLogger`
+    that performs no `mkdir` and no write. So a dry run leaves the runs tree byte-identical
+    and prints no `run:` line (there is no run id to name).
+    """
+    if request.resume and not request.dry_run:
+        state = preflight.existing
+        directory = run_dir(runs_root, state.run_id)
+        return state, directory, RunLogger(directory, stream=request.stream)
 
-            A stage named by ``--from`` is **forced** (04-X3.1, Z26): the operator asking
-            for it is evidence the path heuristic cannot have, so it runs even when the
-            change set matches no declared prefix. It passes no change set at all — the
-            pure rule returns "run" before looking at it — so a forced stage pays none of
-            those spawns either, and every *other* path-scoped stage still withholds.
-            """
-            if not _declared_prefixes(entry.when_paths):
-                return False
-            changed: Sequence[str] | None = None
-            if not forced:
-                changed = change_set_paths(
-                    target.root, exclude=(workspace.state_root,)
-                )
-            reason = paths_changed_reason(changed, entry.when_paths, forced=forced)
-            return False if reason is None else record_skip(entry, reason)
+    config_schema_version, config_hash = config_identity(preflight.resolved_config)
+    state = (planned_run if request.dry_run else create_run)(
+        runs_root,
+        located.target.root,
+        "implement",
+        label=preflight.branch,
+        task={
+            "phase": preflight.phase,
+            "task": preflight.task,
+            "prompt_path": located.prompt_rel,
+        },
+        strict=request.strict,
+        branch=preflight.branch,
+        toolkit_version=__version__,
+        config_schema_version=config_schema_version,
+        config_hash=config_hash,
+    )
+    if request.pr is not None:
+        state.pr = {**state.pr, "number": request.pr}
+    if request.dry_run:
+        return state, Path(PLANNED_RUN_DIR_TEXT), NullLogger(stream=request.stream)
+    directory = run_dir(runs_root, state.run_id)
+    logger = RunLogger(directory, stream=request.stream)
+    save(directory, state)
+    return state, directory, logger
 
-        def withhold_stage(entry: StageSpec, index: int) -> bool:
-            """Evaluate a carried ``when=`` token before ``run_stage`` (S1.1 req 5).
 
-            Both carried tokens dispatch here — ``paths-changed`` (I3/S1.1, I4/S1.2) and
-            ``evidence-green`` (I7, H3.2) — and both dispatch paths call *this*, never one
-            token's evaluator directly: the serial ``execute()`` and the ``--parallel``
-            member filter, which submits to the pool itself. ``index`` is the stage's plan
-            position, so a ``--from``-named stage can be identified the same way on both
-            paths (``from_index``, E4.5b).
-            """
-            if entry.when == stage_registry.WHEN_PATHS_CHANGED:
-                return withhold_paths_stage(
-                    entry, forced=forced_by_from(entry, index)
-                )
-            return withhold_tick(entry)
+def _print_dry_run_plan(
+    *,
+    plan: Sequence[StageSpec],
+    state: RunState,
+    logger: RunLogger | NullLogger,
+    agents: Mapping[str, AgentConfig],
+    config: ResolvedConfig,
+    aidt: Path,
+    runs_root: Path,
+    target_root: Path,
+) -> None:
+    """Print a dry run's planned stage lines and its gate line; write nothing (W1.2/Z14).
 
-        def withhold_tick(entry: StageSpec) -> bool:
-            """H3.2: evaluate I7's ``WHEN_EVIDENCE_GREEN`` **before** ``run_stage`` does.
+    ``run_stage(dry_run=True)`` performs no filesystem write, so the plan is exactly the
+    output a real run's stage block would show, with the resolved agent and model, and
+    ``<run dir>`` standing in for a run directory that is never created.
+    """
+    for entry in plan:
+        record = run_stage(
+            entry,
+            repo_root=target_root,
+            toolkit_root=aidt,
+            runs_root=runs_root,
+            state=state,
+            logger=logger,
+            agents=agents,
+            dry_run=True,
+            config=config,
+        )
+        print(f"{entry.id} {record.name} [{record.status}] (planned) "
+              f"agent={record.agent} model={record.model}")
+    print(f"gate (planned): {GATE}")
+    print("dry-run complete; Pi not invoked")
 
-            Called on **both** dispatch paths — the serial ``execute`` and the
-            ``--parallel`` member loop, which submits to the pool directly rather than
-            going through ``execute`` — because ``validate_parallel_groups`` only refuses
-            unknown or double-listed members, so a repo-declared group may legally contain
-            ``update-roadmap``. Evaluating here, before any Pi invocation, is what makes
-            the condition real: an agent that ran could tick a box the run has no green
-            evidence for, and routing the skip around ``settle_tick`` as well (it is only
-            called after a stage returns) keeps a ``tick: already`` stamp off a stage that
-            never ran.
 
-            Returns ``True`` when the stage was withheld and fully recorded — a skip is a
-            **success** on both paths: it never fails the run and never writes
-            ``state.status``/``state.resume``, because the red gate that caused it already
-            decided the run (design §8.2). Returns ``False`` for every other stage and for
-            a green verdict, which then runs exactly as H3.1 left it.
-            """
-            if (
-                entry.name != TICK_STAGE_NAME
-                or entry.when != stage_registry.WHEN_EVIDENCE_GREEN
-            ):
-                return False
-            evidence = roadmap_tick_evidence(
-                state,
-                repo_root=target.root,
-                exclude=(workspace.state_root,),
-                ignore=tick_evidence_ignore(resolved_config, target.root),
-            )
-            reason = evidence.reason
-            if evidence.green:
-                # H3.2 asks whether this run's gates passed. The tick is a *completion*
-                # claim, so it also has to agree with what the run recorded about the
-                # task's Done-when: PR #282 had every gate green and a build-results
-                # document concluding the contract suite failed, and the tick was still
-                # attempted (design §8.2, the same rule the target repo's own completion
-                # check applies). A tick the recorded verdict contradicts is withheld, not
-                # failed — like a red gate, the run has already decided.
-                conclusion = roadmap.recorded_unmet_conclusion(
-                    target.root,
-                    implementation_results_dir=(
-                        resolved_config["paths.implementation_results_dir"].value
-                    ),
-                    phase=tick.phase,
-                    task=tick.task,
-                )
-                if conclusion is None:
-                    return False
-                reason = roadmap.unmet_conclusion_reason(conclusion)
-            return record_skip(entry, reason)
+def _from_index(
+    plan: Sequence[StageSpec], from_stage: str | None, logger: RunLogger | NullLogger
+) -> int | None:
+    """Re-derive ``--from``'s plan position from the run-path plan's names (E4.5b, Z26).
 
-        def settle_tick(entry: StageSpec, record: StageRecord) -> None:
-            """Apply I7's postcondition on both the serial and the parallel schedule (H3.1).
+    The named stage is always a registry name, so a repo-added stage declared before it
+    shifts every later position; comparing full-plan positions against a registry-name index
+    would re-run the wrong stages. A name the declared list dropped (a disabled repo-optional
+    stage) leaves no position, so every stage keeps its own succeeded-skip decision instead
+    of crashing on a missing one.
+    """
+    if from_stage is None:
+        return None
+    plan_names = [spec.name for spec in plan]
+    if from_stage in plan_names:
+        logger.info(f"--from {from_stage}: re-running from {from_stage}")
+        return plan_names.index(from_stage)
+    logger.info(f"--from {from_stage}: stage is not in this run's plan")
+    return None
 
-            Only the tick stage has one, and only when the stage itself reported success: a
-            failed stage keeps its own error, and a ``--dry-run`` returned before either call
-            site, so no planned stage is ever verified as if it had run.
-            """
-            if entry.name != TICK_STAGE_NAME or record.status != SUCCEEDED:
-                return
-            settle_roadmap_tick(
-                record,
-                checkbox_id=tick.task,
-                roadmap_file=roadmap_file,
-                before=tick_before,
-                logger=logger,
-                state=state,
-                directory=directory,
-            )
 
-        # --- I1..I5, I7 ----------------------------------------------------------- #
-        def execute(entry: StageSpec, index: int) -> bool:
-            """Run one stage unless it already succeeded; return its success."""
-            if not should_run(index, entry.name):
-                print(f"stage:  {entry.id} {entry.name} [skipped]")
-                return True
-            if withhold_stage(entry, index):
-                return True
-            record = run_stage(
-                entry,
-                repo_root=target.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
-            )
-            settle_tick(entry, record)
-            print_stage(record, repo_root=target.root, prefix=entry.id)
+def _phase_execute(planned: _Planned) -> _Stop | None:
+    """Dispatch the pre-PR stages (serial or ``--parallel``), then read I2's verdict.
+
+    Both dispatch sections are phases of their own; this one owns only the choice between
+    them. The I2 verdict gate follows the whole pre-PR block (I1..I9 plus I7 on both dispatch
+    paths) and precedes the approve gate: an in-scope `Fail` withholds I6 (Q1.1, Z10).
+    """
+    stopped = (
+        _phase_parallel_dispatch(planned)
+        if planned.request.parallel
+        else _phase_serial_dispatch(planned)
+    )
+    if stopped is not None:
+        return stopped
+    withheld = _test_verdict_stop(planned.state, planned.directory, planned.logger)
+    return None if withheld is None else _Stop(withheld)
+
+
+def _phase_serial_dispatch(planned: _Planned) -> _Stop | None:
+    """Run the pre-PR stages serially in plan order; ``_Stop(1)`` on the first failure.
+
+    ``execute`` is the one stage-running path here, so a resume/``--from`` skip, a carried
+    ``when=`` withholding, the tick postcondition and the failure record behave identically
+    to the parallel member path.
+    """
+    for index, entry in enumerate(planned.pre_pr):
+        if not _execute_stage(planned, entry, index):
+            return _Stop(1)
+    return None
+
+
+def _phase_parallel_dispatch(planned: _Planned) -> _Stop | None:
+    """Run the config-driven parallel groups; ``_Stop(1)`` on the first failed member.
+
+    Every member of a group runs concurrently at the position of the group's **earliest**
+    member (registry order) and every non-member keeps its registry order, so the default
+    pair still schedules I1 → {I2, I4} → I3 → I5 → I6. The preflight proved each member
+    exists and is not ordered against another member; file-ownership safety is the repo's
+    declaration, not something the toolkit infers (R11). Run-state writes are serialized
+    inside ``run_stage`` (``_STATE_LOCK``).
+    """
+    groups = planned.preflight.parallel_groups
+    planned.logger.info(
+        "--parallel: groups: "
+        + ("; ".join(", ".join(group) for group in groups) or "none (every stage serially)")
+    )
+    group_of: dict[str, int] = {}
+    for group_index, group in enumerate(groups):
+        for member in group:
+            group_of.setdefault(member, group_index)
+    index_of = {entry.name: index for index, entry in enumerate(planned.pre_pr)}
+    by_name = {entry.name: entry for entry in planned.pre_pr}
+    handled: set[str] = set()
+    for index, entry in enumerate(planned.pre_pr):
+        if entry.name in handled:
+            continue
+        group_index = group_of.get(entry.name)
+        if group_index is None:
+            if not _execute_stage(planned, entry, index):
+                return _Stop(1)
+            continue
+        members = [by_name[name] for name in groups[group_index] if name in by_name]
+        handled.update(member.name for member in members)
+        stopped = _run_parallel_group(planned, members, index_of)
+        if stopped is not None:
+            return stopped
+    return None
+
+
+def _run_parallel_group(
+    planned: _Planned, members: Sequence[StageSpec], index_of: Mapping[str, int]
+) -> _Stop | None:
+    """Run one group's eligible members concurrently; record the earliest failure.
+
+    Members that already succeeded are reported and left out of the pool, exactly as the
+    serial path skips them (resume/``--from``). A group is a dispatch path in its own right,
+    so the carried ``when=`` check runs per member here too — before anything is submitted to
+    the pool, because a repo-declared group may legally name ``update-traceability`` or
+    ``update-roadmap``. The failure recorded in ``state.resume`` is the **earliest failed
+    member in registry order**, not whichever the pool happened to finish first, so the
+    resume hint is deterministic.
+    """
+    active = [
+        member
+        for member in members
+        if _should_run(
+            planned.state, planned.from_index, index_of[member.name], member.name
+        )
+    ]
+    for member in members:
+        if member not in active:
+            print(f"stage:  {member.id} {member.name} [skipped]")
+    if not active:
+        return None
+    runnable = [
+        member
+        for member in active
+        if not _withhold_stage(planned, member, index_of[member.name])
+    ]
+    if not runnable:
+        return None
+    failed: list[StageSpec] = []
+    with ThreadPoolExecutor(max_workers=len(runnable)) as pool:
+        futures = {
+            pool.submit(
+                run_stage,
+                member,
+                repo_root=planned.locate.target.root,
+                toolkit_root=planned.request.aidt.root,
+                runs_root=planned.runs_root,
+                state=planned.state,
+                logger=planned.logger,
+                agents=planned.locate.agents,
+            ): member
+            for member in runnable
+        }
+        for future in as_completed(futures):
+            member = futures[future]
+            record = future.result()
+            _phase_tick_settle(planned, member, record)
+            print_stage(record, repo_root=planned.locate.target.root, prefix=member.id)
             if record.status != SUCCEEDED:
-                print(f"stage {entry.name} failed: {record.error}", file=sys.stderr)
-                state.status = FAILED
-                state.resume = {"next_stage": entry.name}
-                save(directory, state)
-                return False
-            return True
-
-        index_of = {entry.name: index for index, entry in enumerate(pre_pr)}
-        by_name = {entry.name: entry for entry in pre_pr}
-
-        if parallel:
-            # The config-driven groups (E4.4, R11). Every member of a group runs
-            # concurrently at the position of the group's *earliest* member (registry
-            # order), and every non-member stage keeps its registry order — so the default
-            # pair still schedules I1 → {I2, I4} → I3 → I5 → I6. The preflight proved each
-            # member exists and is not ordered against another member; file-ownership
-            # safety is the repo's declaration, not something the toolkit infers (R11),
-            # and the groups must still touch disjoint trees because every member runs in
-            # the same working tree. ``pr`` (I6) is the post-gate sync point and always
-            # runs alone below, so a group naming it only schedules its other members.
-            # Run-state writes are serialized inside ``run_stage`` (``_STATE_LOCK``).
-            logger.info(
-                "--parallel: groups: "
-                + (
-                    "; ".join(", ".join(group) for group in parallel_groups)
-                    or "none (every stage serially)"
-                )
-            )
-            group_of: dict[str, int] = {}
-            for group_index, group in enumerate(parallel_groups):
-                for member in group:
-                    group_of.setdefault(member, group_index)
-            handled: set[str] = set()
-            for index, entry in enumerate(pre_pr):
-                if entry.name in handled:
-                    continue
-                group_index = group_of.get(entry.name)
-                if group_index is None:
-                    if not execute(entry, index):
-                        return 1
-                    continue
-                # This stage is its group's earliest pre-PR member: run the whole group
-                # here. Members that already succeeded are reported and left out of the
-                # pool, exactly as the serial path skips them (resume/--from).
-                members = [
-                    by_name[name]
-                    for name in parallel_groups[group_index]
-                    if name in by_name
-                ]
-                handled.update(member.name for member in members)
-                active = [
-                    member
-                    for member in members
-                    if should_run(index_of[member.name], member.name)
-                ]
-                for member in members:
-                    if member not in active:
-                        print(f"stage:  {member.id} {member.name} [skipped]")
-                if not active:
-                    continue
-                # H3.2/S1.1: a group is a dispatch path in its own right, so the carried
-                # `when=` check runs per member here too — before anything is submitted to
-                # the pool. A repo-declared group may legally name `update-traceability`
-                # (path-scoped, S1.1) as well as `update-roadmap`.
-                runnable = [
-                    member
-                    for member in active
-                    if not withhold_stage(member, index_of[member.name])
-                ]
-                if not runnable:
-                    continue
-                failed: list[StageSpec] = []
-                with ThreadPoolExecutor(max_workers=len(runnable)) as pool:
-                    futures = {
-                        pool.submit(
-                            run_stage,
-                            member,
-                            repo_root=target.root,
-                            toolkit_root=aidt.root,
-                            runs_root=runs_root,
-                            state=state,
-                            logger=logger,
-                            agents=agents,
-                        ): member
-                        for member in runnable
-                    }
-                    for future in as_completed(futures):
-                        member = futures[future]
-                        record = future.result()
-                        settle_tick(member, record)
-                        print_stage(record, repo_root=target.root, prefix=member.id)
-                        if record.status != SUCCEEDED:
-                            print(
-                                f"stage {member.name} failed: {record.error}",
-                                file=sys.stderr,
-                            )
-                            failed.append(member)
-                if failed:
-                    # The earliest failed member in registry order (not whichever the pool
-                    # happened to finish first), so the resume hint is deterministic. No
-                    # later stage runs: the same failure contract as the serial path.
-                    first = min(failed, key=lambda item: index_of[item.name])
-                    state.status = FAILED
-                    state.resume = {"next_stage": first.name}
-                    save(directory, state)
-                    return 1
-        else:
-            for index, entry in enumerate(pre_pr):
-                if not execute(entry, index):
-                    return 1
-
-        # --- I2's verdict withholds I6 (Q1.1, design §8.2, §17 Z10) ---------------- #
-        # After the whole pre-PR block (I1..I9 plus I7 on both dispatch paths) and before
-        # the approve gate: an in-scope `Fail` withholds the PR, and the roadmap explicitly
-        # does **not** withhold the tick — I6 is the only committer, and it never runs. Read
-        # from the recorded stage, so a resumed run decides the same way (`_read_out`).
-        withheld = _test_verdict_stop(state, directory, logger)
-        if withheld is not None:
-            return withheld
-
-        # --- gate ---------------------------------------------------------------- #
-        approved = any(g.name == GATE and g.decision == "approved" for g in state.gates)
-        if approved:
-            print(f"gate:   {GATE} [already approved]")
-        else:
-            summary = _gate_summary(state, target, branch_name, prompt_rel)
-            outcome = decide(
-                GATE,
-                summary,
-                approve_all=approve_all,
-                skip=skip,
-                deny=deny,
-                gate_default=gate_default,
-            )
-            state.record_gate(
-                GateRecord(
-                    name=GATE,
-                    decision=outcome.decision,
-                    mechanism=outcome.mechanism,
-                    at=utcnow_iso(),
-                )
-            )
-            save(directory, state)
-            if not outcome.approved:
-                state.status = BLOCKED
-                save(directory, state)
                 print(
-                    f"gate {GATE} denied ({outcome.mechanism}); stopping.",
+                    f"stage {member.name} failed: {record.error}",
                     file=sys.stderr,
                 )
-                return 3
-            print(f"gate:   {GATE} [{outcome.mechanism}]")
+                failed.append(member)
+    if failed:
+        first = min(failed, key=lambda item: index_of[item.name])
+        _mark_failed(planned.state, planned.directory, first.name)
+        return _Stop(1)
+    return None
 
-        # --- I6 ------------------------------------------------------------------ #
-        # I6's own plan index (E4.5b): ``len(plan) - 1`` is only I6 when nothing is
-        # declared after it, so a trailing repo-added stage would make the skip/resume test
-        # ask about the wrong stage.
-        if should_run(pr_index, pr_plan.name):
-            record = run_stage(
-                pr_plan,
-                repo_root=target.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
+
+def _phase_tick_withhold(planned: _Planned, entry: StageSpec) -> bool:
+    """H3.2: evaluate I7's ``WHEN_EVIDENCE_GREEN`` **before** ``run_stage`` does.
+
+    Called on both dispatch paths because ``validate_parallel_groups`` only refuses unknown
+    or double-listed members, so a repo-declared group may legally contain
+    ``update-roadmap``. Evaluating here, before any Pi invocation, is what makes the
+    condition real: an agent that ran could tick a box the run has no green evidence for,
+    and routing the skip around the settle phase (which only runs after a stage returns)
+    keeps a ``tick: already`` stamp off a stage that never ran.
+
+    Green evidence is necessary but not sufficient: the tick is also withheld when the task's
+    recorded build-results document names the Done-when and denies it (Z7), because a tick is
+    a completion claim the run's own recording must not contradict. A withheld tick is a
+    **success** on both paths — no ``state.status``/``state.resume`` write, because the red
+    gate already decided the run.
+    """
+    if entry.name != TICK_STAGE_NAME or entry.when != stage_registry.WHEN_EVIDENCE_GREEN:
+        return False
+    evidence = roadmap_tick_evidence(
+        planned.state,
+        repo_root=planned.locate.target.root,
+        exclude=(planned.request.workspace.state_root,),
+        ignore=tick_evidence_ignore(
+            planned.preflight.resolved_config, planned.locate.target.root
+        ),
+    )
+    reason = evidence.reason
+    if evidence.green:
+        conclusion = roadmap.recorded_unmet_conclusion(
+            planned.locate.target.root,
+            implementation_results_dir=(
+                planned.preflight.resolved_config["paths.implementation_results_dir"].value
+            ),
+            phase=planned.locate.tick.phase,
+            task=planned.locate.tick.task,
+        )
+        if conclusion is None:
+            return False
+        reason = roadmap.unmet_conclusion_reason(conclusion)
+    return _record_skip(planned, entry, reason)
+
+
+def _phase_tick_settle(
+    planned: _Planned, entry: StageSpec, record: StageRecord
+) -> None:
+    """Apply I7's byte-exact postcondition on both schedules (H3.1).
+
+    Only the tick stage has one, and only when the stage itself reported success: a failed
+    stage keeps its own error, and a ``--dry-run`` returned before either call site, so no
+    planned stage is ever verified as if it had run.
+    """
+    if entry.name != TICK_STAGE_NAME or record.status != SUCCEEDED:
+        return
+    settle_roadmap_tick(
+        record,
+        checkbox_id=planned.locate.tick.task,
+        roadmap_file=planned.locate.roadmap_file,
+        before=planned.locate.tick_before,
+        logger=planned.logger,
+        state=planned.state,
+        directory=planned.directory,
+    )
+
+
+def _should_run(state: RunState, from_index: int | None, index: int, name: str) -> bool:
+    """Whether the stage at plan position ``index`` should run (resume / ``--from``).
+
+    ``--from`` wins over the succeeded-skip from its position onwards, using the plan index
+    re-derived from the run-path plan (E4.5b); otherwise an already-``SUCCEEDED`` stage is
+    skipped. Pure: it reads the run state and never mutates it.
+    """
+    if from_index is not None and index >= from_index:
+        return True
+    record = state.stage(name)
+    return not (record is not None and record.status == SUCCEEDED)
+
+
+def _execute_stage(planned: _Planned, entry: StageSpec, index: int) -> bool:
+    """Run one stage unless it already succeeded or is withheld; return its success."""
+    if not _should_run(planned.state, planned.from_index, index, entry.name):
+        print(f"stage:  {entry.id} {entry.name} [skipped]")
+        return True
+    if _withhold_stage(planned, entry, index):
+        return True
+    record = run_stage(
+        entry,
+        repo_root=planned.locate.target.root,
+        toolkit_root=planned.request.aidt.root,
+        runs_root=planned.runs_root,
+        state=planned.state,
+        logger=planned.logger,
+        agents=planned.locate.agents,
+        config=planned.preflight.resolved_config,
+    )
+    _phase_tick_settle(planned, entry, record)
+    print_stage(record, repo_root=planned.locate.target.root, prefix=entry.id)
+    if record.status != SUCCEEDED:
+        print(f"stage {entry.name} failed: {record.error}", file=sys.stderr)
+        _mark_failed(planned.state, planned.directory, entry.name)
+        return False
+    return True
+
+
+def _mark_failed(state: RunState, directory: Path, name: str) -> None:
+    """Record a failed stage as the run's terminal failure and resume point (§9.4)."""
+    state.status = FAILED
+    state.resume = {"next_stage": name}
+    save(directory, state)
+
+
+def _withhold_stage(planned: _Planned, entry: StageSpec, index: int) -> bool:
+    """Evaluate a carried ``when=`` token before ``run_stage`` (S1.1 req 5, Z26).
+
+    Both carried tokens dispatch here — ``paths-changed`` (I3/I4) and ``evidence-green``
+    (I7) — and both dispatch paths call *this*, never one token's evaluator directly.
+    ``index`` is the stage's plan position, so a ``--from``-named stage is identified the
+    same way on both paths.
+    """
+    if entry.when == stage_registry.WHEN_PATHS_CHANGED:
+        forced = _forced_by_from(
+            entry,
+            index,
+            from_index=planned.from_index,
+            from_stage=planned.request.from_stage,
+        )
+        return _withhold_paths_stage(planned, entry, forced=forced)
+    return _phase_tick_withhold(planned, entry)
+
+
+def _forced_by_from(
+    entry: StageSpec,
+    index: int,
+    *,
+    from_index: int | None,
+    from_stage: str | None,
+) -> bool:
+    """Whether the operator's ``--from`` named *this* stage (04-X3.1, Z26).
+
+    The plan index is primary: ``from_index`` is re-derived from the run-path plan (E4.5b)
+    because a repo-added stage declared before the named one shifts every later position, so
+    forcing by a registry-name index would force the wrong stage. The registry name is the
+    identity fallback for a caller whose index does not come from that plan. No ``--from``
+    at all forces nothing — the fail-closed direction, since a forced stage bypasses its own
+    ``when_paths`` check.
+    """
+    if from_index is None:
+        return False
+    return index == from_index or entry.name == from_stage
+
+
+def _withhold_paths_stage(
+    planned: _Planned, entry: StageSpec, *, forced: bool
+) -> bool:
+    """S1.1: withhold a ``WHEN_PATHS_CHANGED`` stage the change set proves unused.
+
+    The change set is computed at the stage's own position (after I1/I2 have done their
+    work), with the run's state root excluded — the same scope ``roadmap_tick_evidence``
+    uses, so both conditions read one change set. An undeclared/empty ``when_paths`` and a
+    change set that cannot be computed both make ``paths_changed_reason`` return ``None``,
+    i.e. the stage runs: dropping a stage that may be needed is never the fail-closed
+    direction.
+
+    The **pure** decision comes first (#165): an empty (or unusable) declared set returns
+    before the change set is ever computed, so the toolkit default pays none of
+    ``change_set_paths``'s git spawns. A ``--from``-named stage is **forced** (Z26) and
+    passes no change set at all — the pure rule returns "run" before looking at it.
+    """
+    if not _declared_prefixes(entry.when_paths):
+        return False
+    changed: Sequence[str] | None = None
+    if not forced:
+        changed = change_set_paths(
+            planned.locate.target.root,
+            exclude=(planned.request.workspace.state_root,),
+        )
+    reason = paths_changed_reason(changed, entry.when_paths, forced=forced)
+    return False if reason is None else _record_skip(planned, entry, reason)
+
+
+def _record_skip(planned: _Planned, entry: StageSpec, reason: str) -> bool:
+    """Record a withheld stage and report it; always ``True`` (a skip is success).
+
+    The one publishing path both conditions use, so a path-scoped skip and an
+    evidence-withheld tick are indistinguishable in shape: ``record_skipped`` (a ``skipped``
+    StageRecord carrying the agent and model the stage *would* have run, the reason in
+    ``SKIP_REASON_KEY``, ``error`` unset), one ``run.log`` line and the stage block. No
+    ``state.status``/``state.resume`` write — a skip is not a failure.
+    """
+    record = record_skipped(
+        entry,
+        state=planned.state,
+        directory=planned.directory,
+        agents=planned.locate.agents,
+        reason=reason,
+    )
+    planned.logger.info(f"stage {entry.name}: skipped — {reason}")
+    print_stage(record, repo_root=planned.locate.target.root, prefix=entry.id)
+    return True
+
+
+def _phase_pr(planned: _Planned) -> _Stop | None:
+    """Decide the approve gate and run I6 (the PR) — withheld when the gate denies.
+
+    An already-approved gate is reported rather than re-prompted, so a resumed run does not
+    ask twice. A denial is recorded ``BLOCKED`` with exit 3 and I6 never runs, so no PR is
+    opened. I6's own plan position is ``pr_index`` (E4.5b): ``len(plan) - 1`` is only I6 when
+    nothing is declared after it, so a trailing repo-added stage would make the skip/resume
+    test ask about the wrong stage.
+    """
+    state = planned.state
+    request = planned.request
+    approved = any(g.name == GATE and g.decision == "approved" for g in state.gates)
+    if approved:
+        print(f"gate:   {GATE} [already approved]")
+    else:
+        summary = _gate_summary(
+            state,
+            planned.locate.target,
+            planned.preflight.branch,
+            planned.locate.prompt_rel,
+        )
+        outcome = decide(
+            GATE,
+            summary,
+            approve_all=request.approve_all,
+            skip=set(request.skip_gates),
+            deny=set(request.deny_gates),
+            gate_default=request.gate_default,
+        )
+        state.record_gate(
+            GateRecord(
+                name=GATE,
+                decision=outcome.decision,
+                mechanism=outcome.mechanism,
+                at=utcnow_iso(),
             )
-            print_stage(record, repo_root=target.root, prefix=pr_plan.id)
-            if record.status != SUCCEEDED:
-                print(f"stage {pr_plan.name} failed: {record.error}", file=sys.stderr)
-                return 1
-            _record_pr(state, target, record)
-        else:
-            print(f"stage:  {pr_plan.id} {pr_plan.name} [skipped]")
-
-        # --- stages declared after I6 (E4.5b) ------------------------------------- #
-        # After a successful (or skipped-because-resumed) I6 only: a denied gate returns 3
-        # and a failed I6 returns 1 above, so nothing declared after I6 runs on either —
-        # exactly as a trailing stage did not exist before E4.5b. They run in declared
-        # order under the same ``should_run`` skip, at their full-plan positions.
-        for offset, spec in enumerate(post_pr, start=1):
-            if not should_run(pr_index + offset, spec.name):
-                print(f"stage:  {spec.id} {spec.name} [skipped]")
-                continue
-            record = run_stage(
-                spec,
-                repo_root=target.root,
-                toolkit_root=aidt.root,
-                runs_root=runs_root,
-                state=state,
-                logger=logger,
-                agents=agents,
-                config=resolved_config,
+        )
+        save(planned.directory, state)
+        if not outcome.approved:
+            state.status = BLOCKED
+            save(planned.directory, state)
+            print(
+                f"gate {GATE} denied ({outcome.mechanism}); stopping.",
+                file=sys.stderr,
             )
-            print_stage(record, repo_root=target.root, prefix=spec.id)
-            if record.status != SUCCEEDED:
-                print(f"stage {spec.name} failed: {record.error}", file=sys.stderr)
-                state.status = FAILED
-                state.resume = {"next_stage": spec.name}
-                save(directory, state)
-                return 1
+            return _Stop(3)
+        print(f"gate:   {GATE} [{outcome.mechanism}]")
 
-        _write_artifacts(directory, state, branch_name)
-        state.status = SUCCEEDED
-        state.resume = {"next_stage": None}
-        save(directory, state)
+    if not _should_run(
+        state, planned.from_index, planned.pr_index, planned.pr_plan.name
+    ):
+        print(f"stage:  {planned.pr_plan.id} {planned.pr_plan.name} [skipped]")
+        return None
+    record = run_stage(
+        planned.pr_plan,
+        repo_root=planned.locate.target.root,
+        toolkit_root=request.aidt.root,
+        runs_root=planned.runs_root,
+        state=state,
+        logger=planned.logger,
+        agents=planned.locate.agents,
+        config=planned.preflight.resolved_config,
+    )
+    print_stage(record, repo_root=planned.locate.target.root, prefix=planned.pr_plan.id)
+    if record.status != SUCCEEDED:
+        print(f"stage {planned.pr_plan.name} failed: {record.error}", file=sys.stderr)
+        return _Stop(1)
+    _record_pr(state, planned.locate.target, record)
+    return None
 
-        print("implement workflow complete")
-        print(f"branch: {branch_name}")
-        if state.pr.get("url"):
-            print(f"pr:     {state.pr['url']}")
-        return 0
-    finally:
-        run_lock.release()
+
+def _phase_post_pr(planned: _Planned) -> _Stop | None:
+    """Run the stages declared after I6, in declared order, under the same skip rule.
+
+    Only after a successful (or skipped-because-resumed) I6: a denied gate and a failed I6
+    return before this phase, so nothing declared after I6 runs on either — exactly as a
+    trailing stage did not exist before E4.5b. Their full-plan positions are
+    ``pr_index + offset``, so a resume/``--from`` decision is index-correct.
+    """
+    for offset, spec in enumerate(planned.post_pr, start=1):
+        if not _should_run(
+            planned.state, planned.from_index, planned.pr_index + offset, spec.name
+        ):
+            print(f"stage:  {spec.id} {spec.name} [skipped]")
+            continue
+        record = run_stage(
+            spec,
+            repo_root=planned.locate.target.root,
+            toolkit_root=planned.request.aidt.root,
+            runs_root=planned.runs_root,
+            state=planned.state,
+            logger=planned.logger,
+            agents=planned.locate.agents,
+            config=planned.preflight.resolved_config,
+        )
+        print_stage(record, repo_root=planned.locate.target.root, prefix=spec.id)
+        if record.status != SUCCEEDED:
+            print(f"stage {spec.name} failed: {record.error}", file=sys.stderr)
+            _mark_failed(planned.state, planned.directory, spec.name)
+            return _Stop(1)
+    return None
+
+
+def _phase_record(planned: _Planned) -> int:
+    """Record the terminal success state, write the run artifacts and report completion."""
+    _write_artifacts(planned.directory, planned.state, planned.preflight.branch)
+    planned.state.status = SUCCEEDED
+    planned.state.resume = {"next_stage": None}
+    save(planned.directory, planned.state)
+
+    print("implement workflow complete")
+    print(f"branch: {planned.preflight.branch}")
+    if planned.state.pr.get("url"):
+        print(f"pr:     {planned.state.pr['url']}")
+    return 0

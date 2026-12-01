@@ -89,7 +89,7 @@ uv run aidw prompts check
   - Tests: `tests/test_review_workflow.py`, `tests/test_stage_registry.py`.
   - Notes: Follow the M1.5 idiom and use the M1.4 preflight helper. `review` reuses the `implement` workflow's stages — keep those imports; only restructure `run`'s body.
 
-- [ ] **M1.7. Decompose `implement.run` into named phases** (Design 8.2, Design 4)
+- [x] **M1.7. Decompose `implement.run` into named phases** (Design 8.2, Design 4)
   - Done when: `aidw/workflows/implement.py`'s `run` (778 lines, complexity 139) is reduced to a driver within ~80 lines that sequences named phase functions each within ~100 lines, with the parallel-group execution and the PR/tick/post-PR sections each becoming their own phase; behaviour is unchanged (dry-run, exit codes, recorded outcomes) with the existing tests green unrebaselined; and the five gates above are green.
   - Deliverable: `aidw/workflows/implement.py`.
   - Tests: `tests/test_implement_workflow.py` (the M1.3 split modules), `tests/test_plan_stages.py`, `tests/test_stage_registry.py`, `tests/test_verdict.py`.
