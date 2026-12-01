@@ -3,7 +3,7 @@
 **Branch:** `06-M1.8`
 **Date:** 2026-12-01
 **Spec:** design.md §8.4 (`aidw fix --pr <n>` — the preflight ladder, the bounded-batch revision loop, the post-loop roadmap tick `I7`, the post-loop `F5` commit-and-push, and the deferred close), design.md §4 (architecture — module map, workflow/shared-module layering and the plan → render → run → record data flow), design.md §17 Z23 (the authorising decomposition decision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #195 — https://github.com/curiouslittledroid/aidt/pull/195
 
 ## Summary
 
