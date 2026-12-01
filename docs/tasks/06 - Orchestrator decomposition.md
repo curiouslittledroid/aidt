@@ -101,7 +101,7 @@ uv run aidw prompts check
   - Tests: `tests/test_fix_workflow.py` (the M1.3 split modules), `tests/test_plan_stages.py`, `tests/test_stage_registry.py`.
   - Notes: `fix.py` already has in-function helpers (`_approval_round`, `run_commit`, `run_post_loop`) — finish the job upward. Keep the `while True` termination conditions and the per-iteration fail-closed returns identical; only the code's home changes.
 
-- [ ] **M1.9. Decompose `prompt.run` and extract the revision loop** (Design 8.1, Design 4)
+- [x] **M1.9. Decompose `prompt.run` and extract the revision loop** (Design 8.1, Design 4)
   - Done when: `aidw/workflows/prompt.py`'s `run` (1,341 lines, complexity 232) is reduced to a driver within ~80 lines that sequences named phases each within ~100 lines, and the `while True` revision loop's body is extracted into a `_revise_once(...) -> Continue|Stop` function; behaviour is unchanged (dry-run, exit codes, revision budget, terminal review, blocked and reconcile paths, recorded outcomes) with the existing tests green unrebaselined; and the five gates above are green.
   - Deliverable: `aidw/workflows/prompt.py`.
   - Tests: `tests/test_prompt_workflow.py` (the M1.2 split modules, especially the loop module), `tests/test_plan_stages.py`, `tests/test_stage_registry.py`.
