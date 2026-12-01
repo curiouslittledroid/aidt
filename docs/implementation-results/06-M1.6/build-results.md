@@ -3,7 +3,7 @@
 **Branch:** `06-M1.6`
 **Date:** 2026-12-01
 **Spec:** design.md §8.3 (`aidw review --pr <n>` — the R1→R2 pipeline, PR-head worktree preflight (K1), the fail-closed verdict/findings ladder, the R2 read-only publish postcondition, `pr.followups_published` on both success exits, output artifacts), design.md §4 (architecture and the plan → render → run → record data flow), design.md §17 Z23 (the authorising decomposition decision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #193 — https://github.com/curiouslittledroid/aidt/pull/193
 
 ## Summary
 
