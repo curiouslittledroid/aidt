@@ -83,7 +83,7 @@ uv run aidw prompts check
   - Tests: `tests/test_approve_workflow.py`, `tests/test_stage_registry.py`, `tests/test_plan_stages.py`.
   - Notes: Pilot task — establishes the phase-pipeline idiom on the smallest orchestrator so M1.6–M1.9 can copy the shape. Use `run_stage`/`plan_stages` from `aidw.runner` (already the shared seam) and the M1.4 preflight helper. A phase function returns a small result or an early-exit marker; the driver owns only sequencing and the early-return decision, never the validation detail. Do not change the public `run` signature — tests call it directly.
 
-- [ ] **M1.6. Decompose `review.run` into named phases** (Design 8.3, Design 4)
+- [x] **M1.6. Decompose `review.run` into named phases** (Design 8.3, Design 4)
   - Done when: `aidw/workflows/review.py`'s `run` (458 lines, complexity 88) is reduced to a driver within ~60 lines that sequences named phase functions each within ~80 lines; behaviour is unchanged (dry-run, exit codes, recorded outcomes) with the existing tests green unrebaselined; and the five gates above are green.
   - Deliverable: `aidw/workflows/review.py`.
   - Tests: `tests/test_review_workflow.py`, `tests/test_stage_registry.py`.
