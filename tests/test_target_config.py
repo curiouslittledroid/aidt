@@ -57,6 +57,17 @@ import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from aidw.chain_registry import (
+    CHAIN_KEYS,
+    GATE_NAMES,
+    INPUT_TYPES,
+    ON_UNMET,
+    REQUIRES_KEYS,
+    SCRIPT_CWDS,
+    SCRIPT_ENV_RESERVED,
+    SCRIPT_KEYS,
+    STEP_KEYS,
+)
 from aidw.config import ERROR, Issue, load_all
 from aidw.paths import (
     PROVENANCE_ABSENT,
@@ -2673,18 +2684,106 @@ def test_chains_schema_version_gate_property(tmp_path: Path) -> None:
 
 
 def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
-    """C2.2 req 5: a permissive top-level `chains` node; C3.1 owns the block shape."""
+    """C3.1 re-baselines C2.2's permissive `chains` node to the tightened block shape.
+
+    The name records the handoff the pin was written for (Z38: the loader carries the
+    declared value verbatim, so C2.2 could only describe `chains` as an open object).
+    07-C3.1 owns the block shape in :mod:`aidw.chain_registry` and this test now asserts
+    the *fixed* node against that module's own closed sets — so the machine-readable
+    contract and the validator cannot drift apart.
+
+    The one open map left in the block is the chain **name** itself (repo-defined); every
+    object below it is `additionalProperties: false`, including the chain, its inputs, a
+    precondition entry, the `script` mapping and each of the three step types.
+    """
     schema = _load_schema()
     top = _schema_node(schema, "")
 
     assert "chains" in top["properties"]
     node = top["properties"]["chains"]
     assert node["type"] == "object"
-    # No fixed keys and no closed object yet: the loader carries the value verbatim.
-    assert "additionalProperties" not in node
+    assert node["additionalProperties"] == {"$ref": "#/$defs/chain"}
+    # The map is keyed by chain name; it declares no fixed keys of its own.
     assert "properties" not in node
-    # The fixed-object unknown-keys list is unchanged; the `chains` node joins it in C3.1.
+    # C3.1's own handover is stated in the node, with the contract it implements.
+    assert "C3.1" in node["description"]
+    assert "docs/chain-contract.md" in node["description"]
+    # The top-level fixed object is unchanged by the tightening.
     assert top["additionalProperties"] is False
+
+    # The chain: exactly `inputs` and `steps` (contract §3, §4.1).
+    chain = _schema_node(schema, "chains/*")
+    assert chain["type"] == "object"
+    assert chain["additionalProperties"] is False
+    assert set(chain["properties"]) == set(CHAIN_KEYS)
+
+    # Inputs: `type` required from the closed four, `default` type-checked against it.
+    chain_input = _schema_node(schema, "chains/*/inputs/*")
+    assert chain_input["type"] == "object"
+    assert chain_input["additionalProperties"] is False
+    assert chain_input["required"] == ["type"]
+    assert set(chain_input["properties"]) == {"type", "default"}
+    assert chain_input["properties"]["type"]["enum"] == list(INPUT_TYPES)
+    assert {
+        branch["if"]["properties"]["type"]["const"]: branch["then"]["properties"][
+            "default"
+        ]["type"]
+        for branch in chain_input["allOf"]
+    } == {"string": "string", "int": "integer", "bool": "boolean", "path": "string"}
+
+    # Steps: `oneOf` the three hardcoded types, each closed to its own allowlist.
+    steps = _schema_node(schema, "chains/*/steps[]")
+    assert [ref["$ref"] for ref in steps["oneOf"]] == [
+        "#/$defs/workflowStep",
+        "#/$defs/gateStep",
+        "#/$defs/scriptStep",
+    ]
+    for step_type, def_name in (
+        ("workflow", "workflowStep"),
+        ("gate", "gateStep"),
+        ("script", "scriptStep"),
+    ):
+        step = _resolve_ref(schema, {"$ref": f"#/$defs/{def_name}"})
+        assert step["type"] == "object"
+        assert step["additionalProperties"] is False, step_type
+        assert set(step["properties"]) == set(STEP_KEYS[step_type]), step_type
+        assert set(step["required"]) == {"id", step_type}, step_type
+
+    workflow_step = _resolve_ref(schema, {"$ref": "#/$defs/workflowStep"})
+    assert workflow_step["properties"]["gates"]["propertyNames"]["enum"] == list(
+        GATE_NAMES
+    )
+    # §7.1: a `gate` step's name is the chain's own free-form checkpoint, never an enum.
+    gate_step = _resolve_ref(schema, {"$ref": "#/$defs/gateStep"})
+    assert "enum" not in gate_step["properties"]["gate"]
+
+    # The script step's inner mapping (§3.3).
+    script = _resolve_ref(schema, {"$ref": "#/$defs/script"})
+    assert script["type"] == "object"
+    assert script["additionalProperties"] is False
+    assert set(script["properties"]) == set(SCRIPT_KEYS)
+    assert script["required"] == ["run"]
+    assert script["properties"]["run"]["items"] == {"type": "string"}
+    assert script["properties"]["run"]["minItems"] == 1
+    assert script["properties"]["cwd"]["enum"] == list(SCRIPT_CWDS)
+    env = script["properties"]["env"]
+    assert env["additionalProperties"] == {"type": "string"}
+    assert env["propertyNames"]["not"]["enum"] == list(SCRIPT_ENV_RESERVED)
+    # `artifacts` is a known key carried verbatim: the shape is C5.2's, not C3.1's.
+    artifacts = script["properties"]["artifacts"]
+    assert "C5.2" in artifacts["description"]
+    # The schema must not reject an artifact declaration before C5.2 owns its shape.
+    # In particular, C3.1 accepts and carries any value here verbatim.
+    assert set(artifacts) == {"description"}
+
+    # Preconditions (§6): one required `token`, an optional closed `on_unmet`.
+    requires = _resolve_ref(schema, {"$ref": "#/$defs/requires"})
+    assert requires["type"] == "array"
+    entry = requires["items"]
+    assert entry["additionalProperties"] is False
+    assert set(entry["properties"]) == set(REQUIRES_KEYS)
+    assert entry["required"] == ["token"]
+    assert entry["properties"]["on_unmet"]["enum"] == list(ON_UNMET)
 
 
 # --------------------------------------------------------------------------- #

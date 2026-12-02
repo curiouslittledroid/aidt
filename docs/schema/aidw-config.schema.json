@@ -66,7 +66,8 @@
     },
     "chains": {
       "type": "object",
-      "description": "C2.2 (design §17 Z36): configured `aidw run` chains, keyed by chain name. Requires schema_version 2. Deliberately permissive here: the loader carries the declared value verbatim and C3.1 owns the block shape (steps/inputs/tokens), which will tighten this node into a fixed object. No `additionalProperties: false` and no fixed keys until then."
+      "description": "C3.1 (design §17 Z38/Z40, docs/chain-contract.md §3): configured `aidw run` chains, keyed by chain name, so the map itself stays repo-defined while every object below it is fixed. Requires schema_version 2 (C2.2). The shape is `aidw/chain_registry.py`'s: `chain`/`chainInput` and the three per-type step objects below are the rules C3.1 enforces, and a violation is one load-time `Issue` on the value's dotted path.",
+      "additionalProperties": { "$ref": "#/$defs/chain" }
     },
     "github": {
       "type": "object",
@@ -92,6 +93,179 @@
     }
   },
   "$defs": {
+    "chain": {
+      "type": "object",
+      "description": "One chain: its typed inputs and its ordered steps (contract §§3–4). `ChainDefinition`.",
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "type": "object",
+          "description": "Chain inputs keyed by name (contract §4.1). `--set` is the only input channel; an input with no `default` is required.",
+          "additionalProperties": { "$ref": "#/$defs/chainInput" }
+        },
+        "steps": {
+          "type": "array",
+          "description": "The ordered steps, one at a time (contract §3).",
+          "items": { "$ref": "#/$defs/chainStep" }
+        }
+      }
+    },
+    "chainInput": {
+      "type": "object",
+      "description": "One declared input (contract §4.1): `type` is required and `default`, when present, is type-checked against it.",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["string", "int", "bool", "path"]
+        },
+        "default": {
+          "description": "Optional. Type-checked against `type` by C3.1; a missing `default` makes the input required."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "string" } } },
+          "then": { "properties": { "default": { "type": "string" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "int" } } },
+          "then": { "properties": { "default": { "type": "integer" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "bool" } } },
+          "then": { "properties": { "default": { "type": "boolean" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "path" } } },
+          "then": { "properties": { "default": { "type": "string" } } }
+        }
+      ]
+    },
+    "chainStep": {
+      "description": "Exactly one of the three hardcoded step types (contract §3). A repo cannot declare a fourth.",
+      "oneOf": [
+        { "$ref": "#/$defs/workflowStep" },
+        { "$ref": "#/$defs/gateStep" },
+        { "$ref": "#/$defs/scriptStep" }
+      ]
+    },
+    "workflowStep": {
+      "type": "object",
+      "description": "A whole workflow run (contract §3.1).\n\n`args:` values are one whole token (contract §5) or a literal; C3.2 validates the `args:` keys against the workflow's `run()` signature.",
+      "additionalProperties": false,
+      "required": ["id", "workflow"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "workflow": {
+          "type": "string",
+          "description": "A `stage_registry.DEFAULTS` key: `prompt`, `implement`, `review`, `fix` or `approve` — never the `approve-followups` command spelling (contract §3.1)."
+        },
+        "args": {
+          "type": "object",
+          "description": "That workflow's keyword arguments (contract §4.2)."
+        },
+        "gates": {
+          "type": "object",
+          "description": "The per-step gate policy (contract §7.2): only the four workflow gates are addressable here. C3.1 checks the names; the values and the protected-gate rule are C5.3's.",
+          "propertyNames": {
+            "enum": [
+              "approve-task-prompt",
+              "approve-implementation-pr",
+              "approve-fix-pr",
+              "approve-followups"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": ["approve", "deny", "ask"]
+          }
+        },
+        "requires": { "$ref": "#/$defs/requires" }
+      }
+    },
+    "gateStep": {
+      "type": "object",
+      "description": "A standalone human checkpoint (contract §3.2, §7.1). `gate:` is the chain's own free-form name, so it is deliberately not an enum: the four workflow gates belong to a `workflow` step's `gates:` policy, not here.",
+      "additionalProperties": false,
+      "required": ["id", "gate"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "gate": {
+          "type": "string",
+          "description": "The chain's own checkpoint name, printed by `gates.decide` (contract §7.1)."
+        },
+        "requires": { "$ref": "#/$defs/requires" }
+      }
+    },
+    "scriptStep": {
+      "type": "object",
+      "description": "A repo-owned executable invoked out-of-process (contract §3.3), never memoized.",
+      "additionalProperties": false,
+      "required": ["id", "script"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "script": { "$ref": "#/$defs/script" },
+        "requires": { "$ref": "#/$defs/requires" }
+      }
+    },
+    "script": {
+      "type": "object",
+      "description": "The `script` step's inner mapping (contract §3.3).",
+      "additionalProperties": false,
+      "required": ["run"],
+      "properties": {
+        "run": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "A declared argv list, never a shell string."
+        },
+        "cwd": {
+          "type": "string",
+          "enum": ["control_worktree", "task_worktree", "pr_worktree"]
+        },
+        "env": {
+          "type": "object",
+          "description": "The declared environment additions: literal strings only, never a token, and never one of the toolkit's reserved `AIDW_*` names.",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "AIDW_REPO_ROOT",
+                "AIDW_STATE_DIR",
+                "AIDW_SCRIPTS_DIR",
+                "AIDW_RUN_ID"
+              ]
+            }
+          },
+          "additionalProperties": { "type": "string" }
+        },
+        "artifacts": {
+          "description": "Declared `{<name>: <relpath>}` artifacts, exposed to later steps as `<step>.output.<name>`. Carried verbatim by C3.1: the script artifact contract is C5.2's, so no shape is validated here."
+        }
+      }
+    },
+    "requires": {
+      "type": "array",
+      "description": "Preconditions (contract §6): each entry is one token plus an optional outcome. Every entry is re-evaluated on every attempt.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "One whole token (contract §5.1): `$input.<name>`, `<step>.output.<key>` or a built-in. Shape is a load-time rule (§5.2); resolution is the engine's."
+          },
+          "on_unmet": {
+            "type": "string",
+            "enum": ["fail", "end"],
+            "description": "`fail` (the default) stops the chain at exit 4; `end` ends it by design at exit 0."
+          }
+        }
+      }
+    },
     "workflow": {
       "type": "object",
       "additionalProperties": false,
