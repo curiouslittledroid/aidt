@@ -137,9 +137,13 @@ quoting, no injection surface and no dependence on the operator's shell. `cwd` i
 `control_worktree`/`task_worktree`/`pr_worktree`. The environment is an **allowlist**, never a
 passthrough — `AIDW_REPO_ROOT`, `AIDW_STATE_DIR`, `AIDW_SCRIPTS_DIR`, `AIDW_RUN_ID`, plus the
 pairs the step declares — because `AGENTS.md`'s no-secrets rule applies to a repo-owned
-executable exactly as it applies to an agent. `stdout` and `stderr` are captured under the
-chain record's directory. A `script` step is a setup/extension hook, not a verification step
-(§12).
+executable exactly as it applies to an agent. The declared pairs live under `env:`, a map of
+name to **literal string**: a declared env value is **never a token**, because a token carries
+a value out of repo state while this environment is a closed allowlist, so a value written like
+one is an exit-2 issue rather than a value to resolve. A name that is already in the allowlist,
+a non-string name or value, and any other key inside the step are exit-2 issues on
+`chains.<chain>.steps[i].env`. `stdout` and `stderr` are captured under the chain record's
+directory. A `script` step is a setup/extension hook, not a verification step (§12).
 
 **Record.** The step's `chain.json` row plus the declared `artifacts: {<name>: <relpath>}`,
 resolved against `cwd` and exposed to later steps as typed `path` tokens
@@ -220,6 +224,12 @@ Resolution happens **before** a step is dispatched, so an unresolvable token is 
 refusal, not a half-run step. `--dry-run` resolves nothing that needs the network: those tokens
 render as `unknown (dry-run)`.
 
+The **shape** rules above are load-time rules, not resolution rules: a value that is not one of
+the three forms, a token embedded in a larger literal, `$input` naming an undeclared input, and
+a forward or self step reference are each refused at **exit 2** by the chain validator when the
+chain loads — never discovered mid-chain. Exit 2 is the malformed definition; exit 4 is a
+well-formed token whose value is absent (§6).
+
 ### 5.3 `<step>.output.<key>`
 
 The only output keys the contract fixes today are a `script` step's declared `artifacts:`
@@ -244,8 +254,8 @@ declares, and no built-in is writable. Under `--dry-run` the network-dependent b
 
 ## 6. Preconditions and `on_unmet`
 
-A step's `requires:` is a list of declared tokens (chain inputs, earlier steps' outputs, or
-built-ins). Each entry carries `on_unmet:` of:
+A step's `requires:` is a list of mappings, and each entry declares exactly one token (a chain
+input, an earlier step's output, or a built-in) under `token:`, plus an optional `on_unmet:` of:
 
 | Value | Effect |
 |---|---|
@@ -256,7 +266,11 @@ Every precondition is re-evaluated on **every** attempt: a resumed chain does no
 worktree or an artifact that was there when the failed step ran is still there, so a vanished
 precondition stops the chain again rather than being taken on trust. A `requires:` entry that
 names an unknown token or an `on_unmet` outside `{fail, end}` is an exit-2 issue on
-`chains.<chain>.steps[i].requires[j]`.
+`chains.<chain>.steps[i].requires[j]`. The entry's shape is part of that same rule: `token:` is
+its only token key and every other key inside the entry is an unknown key, so an entry that is
+not a mapping, declares no `token:`, or carries a second or misspelled key is one exit-2 issue
+on the same `chains.<chain>.steps[i].requires[j]` path. `on_unmet` is optional and defaults to
+`fail`; `token:` is not.
 
 ## 7. Gates and authority
 
