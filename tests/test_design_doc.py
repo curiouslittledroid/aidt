@@ -757,6 +757,71 @@ def test_chain_contract_vocabulary_uses_the_registry_key_for_approve() -> None:
     assert "approve-followups" not in DEFAULTS
 
 
+def test_the_contract_fixes_the_requires_entry_and_script_env_spellings() -> None:
+    """07-C3.1 (design §17 Z40): the two config spellings the validator must read.
+
+    The contract fixed the vocabulary and the issue paths but not how a ``requires:`` entry
+    is written or where a ``script`` step's declared environment lives. Both are public
+    config a repo types, so an implementer that guessed would ship a second spelling and a
+    validator that refuses the documented one. Pinned as phrases, whitespace-flattened, so a
+    rewrite cannot drop either.
+    """
+    contract = " ".join(_chain_contract().split())
+
+    # `requires:` entries are mappings with one `token:` and an optional `on_unmet:`.
+    assert "a list of mappings, and each entry declares exactly one token" in contract
+    assert "under `token:`" in contract
+    assert "`token:` is its only token key" in contract
+    assert "declares no `token:`" in contract
+
+    # The script step's declared pairs: `env:`, literal strings, never a token.
+    assert "The declared pairs live under `env:`" in contract
+    assert "a declared env value is **never a token**" in contract
+    assert "`chains.<chain>.steps[i].env`" in contract
+
+
+def test_the_contract_places_token_shape_validation_at_load_time() -> None:
+    """07-C3.1 (design §17 Z40): shape is exit 2 at load; an absent value is exit 4 at run.
+
+    §5.2's four shape rules (three forms, atomic, earlier-steps-only, never an expression)
+    are worthless if the engine is what discovers a malformed token, because by then earlier
+    steps have produced runs and worktrees. The seat is the validator, and the two codes are
+    the contract's own.
+    """
+    contract = _chain_contract()
+    start = contract.index("### 5.2 Resolution rules")
+    end = contract.index("### 5.3", start)
+    block = " ".join(contract[start:end].split())
+
+    assert "load-time rules, not resolution rules" in block
+    assert "refused at **exit 2**" in block
+    assert "exit 4 is a well-formed token whose value is absent" in block
+
+
+def test_z40_row_records_the_chain_schema_spellings() -> None:
+    """07-C3.1: one §17 row records the spellings, matched by task id + evidence.
+
+    Not by the ``Z`` number: ``aidw/conventions.md`` forbids reusing or renumbering an id,
+    and the row is looked up the way every other decision row is (task id + the contract
+    filename), so a renumber cannot silently detach the decision from its evidence.
+    """
+    design = _design_md()
+    decisions = _section(design, "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "07-C3.1" in line
+        and CHAIN_CONTRACT_REL in line
+    ]
+    assert len(rows) == 1, f"expected exactly one 07-C3.1 decision row, found {len(rows)}"
+    row = rows[0]
+    assert "`token:`" in row
+    assert "`env:`" in row
+    assert "never a token" in row
+    assert "load-time" in row
+
+
 def test_each_chain_step_type_has_execution_record_and_failure_contract() -> None:
     """The C1.1 contract must describe all three observable parts of every step type.
 
