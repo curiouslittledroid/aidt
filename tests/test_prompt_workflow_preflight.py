@@ -918,9 +918,10 @@ _UNSATISFIABLE_TOOLKIT = f">={int(__version__.split('.', 1)[0]) + 1}.0.0"
 @pytest.mark.parametrize(
     ("config_text", "expected_tokens"),
     [
+        # 07-C2.2 raised the supported version to 2, so 3 is the refused-newer value.
         pytest.param(
-            "schema_version: 2\n",
-            ("schema_version", "2", "1"),
+            "schema_version: 3\n",
+            ("schema_version", "3", "2"),
             id="newer-schema-version",
         ),
         pytest.param(
@@ -1062,7 +1063,7 @@ def test_e33_both_refusals_are_reported(
         tmp_path,
         monkeypatch,
         config_text=(
-            f'schema_version: 2\nrequires_toolkit: "{_UNSATISFIABLE_TOOLKIT}"\n'
+            f'schema_version: 3\nrequires_toolkit: "{_UNSATISFIABLE_TOOLKIT}"\n'
         ),
     )
     seen, fake = _fake_stages(TASK_REVIEW_CHANGES, approve_review=None)

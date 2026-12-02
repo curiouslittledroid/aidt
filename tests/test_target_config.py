@@ -57,7 +57,7 @@ import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from aidw.config import ERROR, load_all
+from aidw.config import ERROR, Issue, load_all
 from aidw.paths import (
     PROVENANCE_ABSENT,
     PROVENANCE_DEFAULT,
@@ -203,6 +203,8 @@ TOP_LEVEL_CONFIG_KEYS = {
     "paths",
     "workflows",
     "github",
+    # C2.2 (design §17 Z36): a recognised top-level key, carried verbatim.
+    "chains",
 }
 
 #: Fields ``TargetConfig`` carries for provenance/validation, not as config keys.
@@ -2110,9 +2112,9 @@ def _messages(issues: list[Any]) -> list[str]:
     return [issue.message for issue in issues]
 
 
-def test_supported_schema_version_is_one() -> None:
-    """The toolkit understands exactly the §3.4 schema in this module (E3.1's)."""
-    assert SUPPORTED_SCHEMA_VERSION == 1
+def test_supported_schema_version_is_two() -> None:
+    """C2.2: the toolkit understands schema version 2 (the `chains:` block's version)."""
+    assert SUPPORTED_SCHEMA_VERSION == 2
 
 
 def test_current_schema_version_with_no_pin_is_compatible(tmp_path: Path) -> None:
@@ -2144,13 +2146,14 @@ def test_newer_schema_version_refuses_naming_field_value_and_supported(
     tmp_path: Path,
 ) -> None:
     """Refusal 1: a newer ``schema_version`` names the field, the value and the ceiling."""
-    issues = _compat({"schema_version": 2}, tmp_path=tmp_path)
+    # C2.2: 3 is the first refused value now that ``SUPPORTED_SCHEMA_VERSION`` is 2.
+    issues = _compat({"schema_version": 3}, tmp_path=tmp_path)
 
     assert len(issues) == 1
     issue = issues[0]
     assert issue.level == ERROR
     assert issue.source == "config.yaml"
-    for token in ("schema_version", "2", str(SUPPORTED_SCHEMA_VERSION)):
+    for token in ("schema_version", "3", str(SUPPORTED_SCHEMA_VERSION)):
         assert token in issue.message
     # Actionable remedy, both directions (§3.11 "refuses to run ... clear, actionable").
     assert "upgrade `aidt`" in issue.message
@@ -2191,7 +2194,7 @@ def test_upper_bound_pin_also_refuses() -> None:
 def test_both_refusals_are_independent_issues(tmp_path: Path) -> None:
     """Requirement 1: a config violating both reports two issues, not just the first."""
     issues = _compat(
-        {"schema_version": 2, "requires_toolkit": ">=1.0.0"}, tmp_path=tmp_path
+        {"schema_version": 3, "requires_toolkit": ">=1.0.0"}, tmp_path=tmp_path
     )
 
     assert len(issues) == 2
@@ -2258,14 +2261,15 @@ def test_compatibility_issue_source_follows_the_loader_name_convention() -> None
     # A code-built config (no ``source_path``) still names ``config.yaml``, the loader's
     # ``path.name`` for the canonical location.
     issues = check_compatibility(
-        TargetConfig(schema_version=2), toolkit_version=TOOLKIT_VERSION
+        TargetConfig(schema_version=3), toolkit_version=TOOLKIT_VERSION
     )
 
     assert issues[0].source == CONFIG_FILENAME == "config.yaml"
 
 
 def test_compatibility_issue_source_uses_the_declared_source_path(tmp_path: Path) -> None:
-    declared = _load(tmp_path, {"schema_version": 2})
+    # C2.2: 3, not 2, is the refused-newer value now that schema version 2 is supported.
+    declared = _load(tmp_path, {"schema_version": 3})
 
     issues = check_compatibility(declared, toolkit_version=TOOLKIT_VERSION)
 
@@ -2280,7 +2284,7 @@ def test_check_compatibility_is_pure(
     declared = _load(
         tmp_path,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "requires_toolkit": ">=1.0.0",
             "repo": {"base_branch": "trunk"},
         },
@@ -2391,6 +2395,296 @@ def test_compatibility_refusal_property() -> None:
         assert issues is not check_compatibility(
             declared, toolkit_version=toolkit_version
         )
+
+
+# --------------------------------------------------------------------------- #
+# C2.2: schema version 2 and the `chains:` gate (design §17 Z36, contract §2.2)
+# --------------------------------------------------------------------------- #
+#
+# The gate has three edges, each pinned below by a hand-calculated vector: below the
+# supported version (one loader ERROR naming the key and both versions), at it (loads),
+# and above it (the pre-existing `>` compatibility refusal only, never doubled with a
+# chains error). Declared-ness is **key presence**, so a bare `chains:` is a declaration
+# of YAML `null` and round-trips as `"chains": None`.
+
+CHAINS_VALUE: dict[str, Any] = {"task-to-pr": {"steps": [{"id": "implement"}]}}
+
+
+def _chains_errors(config: TargetConfig) -> list[Issue]:
+    return [
+        issue
+        for issue in config.issues
+        if issue.level == ERROR and "`chains`" in issue.message
+    ]
+
+
+def test_v1_declaring_chains_is_refused_with_one_error_naming_key_and_versions(
+    tmp_path: Path,
+) -> None:
+    """C2.2 req 3: a v1 file declaring `chains:` yields exactly one loader ERROR."""
+    config = _load(tmp_path, {"schema_version": 1, "chains": CHAINS_VALUE})
+
+    errors = [issue for issue in config.issues if issue.level == ERROR]
+    assert len(errors) == 1
+    message = errors[0].message
+    for token in ("chains", "1", str(SUPPORTED_SCHEMA_VERSION)):
+        assert token in message
+    assert errors[0].source == "config.yaml"
+    assert all(isinstance(issue, Issue) for issue in config.issues)
+    assert "error: config.yaml:" in format_issues(errors)
+    # The D10 verdict is a different question and does not also refuse it: the version is
+    # older, not newer (E8.3's split keeps `compat status` OK for this file).
+    assert check_compatibility(config, toolkit_version=TOOLKIT_VERSION) == []
+    # The declared value is carried, not shape-validated: C3.1 owns the block shape.
+    assert config.chains == CHAINS_VALUE
+
+
+def test_v1_without_chains_loads_and_resolves_exactly_as_before(tmp_path: Path) -> None:
+    """C2.2 Done-when: a v1 file *without* `chains:` is untouched by the bump."""
+    config = _load(tmp_path, {"schema_version": 1})
+
+    assert config.issues == []
+    assert config.chains is None
+    assert config.to_dict() == {"schema_version": 1}
+    assert check_compatibility(config, toolkit_version=TOOLKIT_VERSION) == []
+    # Byte-identical resolution: a code-built v1 config resolves the same leaves.
+    assert (
+        resolve_config(config).to_dict()
+        == resolve_config(TargetConfig(schema_version=1)).to_dict()
+    )
+
+
+def test_v1_bare_chains_counts_as_declared_and_is_refused(tmp_path: Path) -> None:
+    """C2.2 req 2/3: a bare `chains:` is YAML null and still declares the key."""
+    path = _write_text(tmp_path, "schema_version: 1\nchains:\n")
+
+    config = load_target_config(path)
+
+    assert config.chains is None
+    errors = [issue for issue in config.issues if issue.level == ERROR]
+    assert len(errors) == 1
+    for token in ("chains", "1", str(SUPPORTED_SCHEMA_VERSION)):
+        assert token in errors[0].message
+
+
+def test_v2_declaring_chains_loads_and_round_trips_the_value_verbatim(
+    tmp_path: Path,
+) -> None:
+    """C2.2 req 2: v2 + `chains:` loads clean and survives the YAML round-trip."""
+    declaration = {"schema_version": 2, "chains": CHAINS_VALUE}
+
+    config = _load(tmp_path, declaration)
+
+    assert config.issues == []
+    assert config.chains == CHAINS_VALUE
+    assert config.to_dict() == declaration
+    # A reload of the dumped data is byte-identical: the block is carried, never
+    # re-encoded (E3.1's lossless round-trip).
+    reloaded = _load(tmp_path / "round-trip", config.to_dict())
+    assert reloaded.issues == []
+    assert reloaded.to_dict() == declaration
+    # `to_dict` returns a fresh container: mutating it cannot corrupt the loaded config.
+    dumped = config.to_dict()
+    dumped["chains"]["task-to-pr"]["steps"].clear()
+    assert config.chains == CHAINS_VALUE
+
+
+def test_v2_bare_chains_round_trips_as_null(tmp_path: Path) -> None:
+    """C2.2 req 2: declared-ness is key presence, so `chains:` emits `"chains": None`."""
+    path = _write_text(tmp_path, "schema_version: 2\nchains:\n")
+
+    config = load_target_config(path)
+
+    assert config.issues == []
+    assert config.chains is None
+    assert config.to_dict() == {"schema_version": 2, "chains": None}
+    reloaded = _load(tmp_path / "round-trip", config.to_dict())
+    assert reloaded.issues == []
+    assert reloaded.to_dict() == {"schema_version": 2, "chains": None}
+
+
+def test_v2_without_chains_loads_and_carries_no_chains(tmp_path: Path) -> None:
+    """The other v2 happy path: no declaration, no injected `chains` key."""
+    config = _load(tmp_path, {"schema_version": 2})
+
+    assert config.issues == []
+    assert config.chains is None
+    assert config.to_dict() == {"schema_version": 2}
+    assert check_compatibility(config, toolkit_version=TOOLKIT_VERSION) == []
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param({"schema_version": 3}, id="v3"),
+        pytest.param(
+            {"schema_version": 3, "chains": CHAINS_VALUE}, id="v3-with-chains"
+        ),
+    ],
+)
+def test_v3_is_refused_only_by_the_greater_than_compatibility_check(
+    tmp_path: Path, declaration: dict[str, Any]
+) -> None:
+    """C2.2 req 3 boundary: `< 2`, not `!= 2` — v3 + chains is never doubled."""
+    config = _load(tmp_path, declaration)
+
+    # The loader's chains gate does not fire above the supported version.
+    assert config.issues == []
+    assert config.to_dict() == declaration
+    issues = check_compatibility(config, toolkit_version=TOOLKIT_VERSION)
+    assert len(issues) == 1
+    assert "is newer than this toolkit understands" in issues[0].message
+    assert "`chains`" not in issues[0].message
+
+
+def test_configless_and_code_built_configs_carry_no_chains_and_are_compatible(
+    tmp_path: Path,
+) -> None:
+    """§3.4: no config file / `TargetConfig()` is the valid defaults case, no issues."""
+    declared = load_target_config(tmp_path / "target" / "aidw" / "config.yaml")
+
+    assert declared.issues == []
+    assert declared.chains is None
+    assert declared.to_dict() == {}
+    assert check_compatibility(TargetConfig(), toolkit_version=TOOLKIT_VERSION) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(7, id="int"),
+        pytest.param("nope", id="str"),
+        pytest.param([1], id="list"),
+    ],
+)
+def test_v2_carries_the_chain_block_verbatim_without_shape_validation(
+    tmp_path: Path, value: Any
+) -> None:
+    """C2.2 req 2: no shape validation — C3.1 owns the block, so any value loads at v2."""
+    config = _load(tmp_path, {"schema_version": 2, "chains": value})
+
+    assert config.issues == []
+    assert config.chains == value
+    assert config.to_dict() == {"schema_version": 2, "chains": value}
+
+
+def test_declared_chains_never_reaches_the_resolved_config_or_config_hash(
+    tmp_path: Path,
+) -> None:
+    """C2.2 trap: `chains` is declared-only, so resolution and `config_hash` do not move."""
+    plain = _load(tmp_path / "plain", {"schema_version": 2})
+    with_chains = _load(
+        tmp_path / "with-chains", {"schema_version": 2, "chains": CHAINS_VALUE}
+    )
+
+    assert resolve_config(with_chains).to_dict() == resolve_config(plain).to_dict()
+    assert config_identity(resolve_config(with_chains)) == config_identity(
+        resolve_config(plain)
+    )
+    assert all(not path.startswith("chains") for path in resolve_config(with_chains))
+
+
+def test_the_chains_gate_refusal_is_an_issue_not_an_exception_and_is_stable(
+    tmp_path: Path,
+) -> None:
+    """Fail-closed/purity: the gate returns ERROR issues and never raises or drifts."""
+    path = _write_text(tmp_path, "schema_version: 1\nchains: {}\n")
+
+    first = load_target_config(path)
+    second = load_target_config(path)
+
+    assert [issue.message for issue in first.issues] == [
+        issue.message for issue in second.issues
+    ]
+    assert all(isinstance(issue, Issue) for issue in first.issues)
+    assert all(issue.level == ERROR for issue in first.issues)
+
+
+#: Pinned seed and run count for C2.2's seeded property run (pytest only, no
+#: `hypothesis`: a fixed, reproducible sample with no shrinking — the repo's convention).
+CHAINS_PROPERTY_SEED = 2262
+CHAINS_PROPERTY_RUNS = 48
+
+#: Chain block samples, `None` included: the null case is a declaration, and the
+#: wrong-typed samples prove the loader validates no shape (C3.1's).
+_CHAINS_BLOCK_SAMPLES: tuple[Any, ...] = (
+    None,
+    {},
+    {"task-to-pr": {"steps": []}},
+    7,
+    ["a"],
+)
+
+
+def _random_chains_case(rng: random.Random) -> dict[str, Any]:
+    """One generated declaration: an optional version and an optional `chains:` key."""
+    declaration: dict[str, Any] = {}
+    schema_version = rng.choice([None, -1, 0, 1, 2, 3, 99])
+    if schema_version is not None:
+        declaration["schema_version"] = schema_version
+    if rng.random() < 0.5:
+        declaration["chains"] = copy.deepcopy(rng.choice(_CHAINS_BLOCK_SAMPLES))
+    return declaration
+
+
+def test_chains_schema_version_gate_property(tmp_path: Path) -> None:
+    """Seeded property run (seed/numRuns pinned above) over generated configs.
+
+    Invariants for every sample: the loader's chains gate fires **exactly** when `chains`
+    is declared *and* the declared version is below ``SUPPORTED_SCHEMA_VERSION`` (a
+    missing version keeps only its own missing-key refusal); the compatibility refusal
+    fires exactly when the version is above it; the two never fire together for one
+    version; a declared block round-trips verbatim while an absent key is never injected;
+    the input is unmutated; and a second load agrees with the first.
+    """
+    rng = random.Random(CHAINS_PROPERTY_SEED)
+
+    for index in range(CHAINS_PROPERTY_RUNS):
+        declaration = _random_chains_case(rng)
+        before = copy.deepcopy(declaration)
+        case_dir = tmp_path / f"case-{index}"
+
+        declared = _load(case_dir, declaration)
+
+        version = declaration.get("schema_version")
+        version_is_int = isinstance(version, int) and not isinstance(version, bool)
+        expects_gate = (
+            "chains" in declaration
+            and version_is_int
+            and version < SUPPORTED_SCHEMA_VERSION
+        )
+        chain_errors = _chains_errors(declared)
+        assert len(chain_errors) == int(expects_gate), declaration
+
+        compat = check_compatibility(declared, toolkit_version=TOOLKIT_VERSION)
+        expects_compat = version_is_int and version > SUPPORTED_SCHEMA_VERSION
+        assert len(compat) == int(expects_compat), declaration
+        # Disjoint: one declared version can never produce both refusals.
+        assert not (chain_errors and compat), declaration
+
+        dumped = declared.to_dict()
+        assert ("chains" in dumped) is ("chains" in declaration)
+        if "chains" in declaration:
+            assert dumped["chains"] == declaration["chains"]
+
+        assert declaration == before
+        again = _load(case_dir / "again", declaration)
+        assert _messages(again.issues) == _messages(declared.issues)
+
+
+def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
+    """C2.2 req 5: a permissive top-level `chains` node; C3.1 owns the block shape."""
+    schema = _load_schema()
+    top = _schema_node(schema, "")
+
+    assert "chains" in top["properties"]
+    node = top["properties"]["chains"]
+    assert node["type"] == "object"
+    # No fixed keys and no closed object yet: the loader carries the value verbatim.
+    assert "additionalProperties" not in node
+    assert "properties" not in node
+    # The fixed-object unknown-keys list is unchanged; the `chains` node joins it in C3.1.
+    assert top["additionalProperties"] is False
 
 
 # --------------------------------------------------------------------------- #

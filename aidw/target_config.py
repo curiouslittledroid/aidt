@@ -29,6 +29,10 @@ config:
 - The *loader* does not compare ``schema_version``/``requires_toolkit``: the fields are
   loaded and type-checked there. Interpreting them is :func:`check_compatibility`
   (E3.3, D10/§3.11), a separate pure pass a workflow preflight runs after the loader.
+  The one deliberate exception is C2.2's `_check_chains_schema_version` (design §17 Z36):
+  ``chains:`` below ``schema_version: 2`` is a *loader* error, because every consumer
+  reads the file through the loader while only the workflows pass a toolkit version to
+  the compatibility check. ``check_compatibility`` itself is unchanged.
 - It does not touch the filesystem beyond reading the one config file. Translating a
   ``paths:`` string into a filesystem check is :func:`validate_paths`/
   :func:`ensure_write_targets` (E3.7), which take a resolved config and a target root;
@@ -72,6 +76,7 @@ citations resolve against a root ``design.md``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Iterable, Iterator, Mapping
@@ -131,6 +136,11 @@ TOP_LEVEL_KEYS = (
     "paths",
     "workflows",
     "github",
+    # C2.2 (design §17 Z36, `docs/chain-contract.md` §2.2): the chains block is a
+    # recognised top-level key so a v2 file can declare it and a v1 file's refusal names
+    # the version gate rather than "unknown key `chains`". Its *shape* is C3.1's; the
+    # loader carries the declared value verbatim.
+    "chains",
 )
 
 REPO_FIELDS = ("base_branch", "branch_pattern")
@@ -214,6 +224,56 @@ def _flag_unknown(
     for key in raw:
         if str(key) not in allowed_set:
             issues.append(Issue(ERROR, source, f"unknown key `{_join(path, str(key))}`"))
+
+
+def _check_chains_schema_version(
+    raw: Mapping[str, Any],
+    declared_version: int | None,
+    source: str,
+    issues: list[Issue],
+) -> None:
+    """Refuse ``chains:`` below ``schema_version: 2`` (C2.2, design §17 Z36).
+
+    ``docs/chain-contract.md`` §2.2's second rule: a file declaring ``chains:`` must
+    declare ``schema_version`` :data:`SUPPORTED_SCHEMA_VERSION`. This is a **legibility**
+    gate, not a safety gate — unknown keys are already errors at every object level, so an
+    older toolkit refuses a ``chains:`` file either way; the gate exists so a file cannot
+    claim v1 compatibility while depending on v2 semantics.
+
+    Prompt-fixed placement and boundary (design §17 Z36):
+
+    * It lives in the **loader**, not :func:`check_compatibility`, because only the loader
+      runs for every consumer — ``aidw tasks``, ``aidw config show``, ``aidw doctor``'s
+      ``target config`` line and the workflow preflight all read the file through it,
+      whereas ``check_compatibility`` runs only when a toolkit version is passed. The
+      compatibility check stays the pure D10 verdict.
+    * The boundary is ``< SUPPORTED_SCHEMA_VERSION`` — **not** ``!=`` — so a
+      ``schema_version: 3`` file declaring ``chains:`` is refused by the ``>`` comparison
+      alone, never doubled with a chains error (contract §2.2).
+
+    Declared-ness is **key presence**, never value: a bare ``chains:`` parses to YAML
+    ``null`` and still declares the key. Exactly **one** ``ERROR`` names the key, the
+    declared version and the required one; a missing ``schema_version`` keeps its existing
+    "missing required key" refusal, and a wrong-typed one keeps its wrong-type refusal, so
+    neither is also reported here (``declared_version`` is ``None`` then).
+
+    Pure: no I/O, no mutation of ``raw``, and no new exception type — the refusal is an
+    :class:`aidw.config.Issue`, never a raise.
+    """
+    if "chains" not in raw:
+        return
+    if declared_version is None or declared_version >= SUPPORTED_SCHEMA_VERSION:
+        return
+    issues.append(
+        Issue(
+            ERROR,
+            source,
+            f"`chains` requires `schema_version` {SUPPORTED_SCHEMA_VERSION}, but this "
+            f"config declares {declared_version}; raise `schema_version` to "
+            f"{SUPPORTED_SCHEMA_VERSION} to declare `chains` (design §17 Z36, "
+            "`docs/chain-contract.md` §2.2)",
+        )
+    )
 
 
 def _mapping(
@@ -531,6 +591,15 @@ class TargetConfig:
     paths: PathsConfig | None = None
     workflows: dict[str, WorkflowConfig] = field(default_factory=dict)
     github: GitHubConfig | None = None
+    #: C2.2 (design §17 Z36): the declared ``chains:`` block, carried **verbatim** —
+    #: ``Any | None``, no shape validation (C3.1 owns the block shape and
+    #: :mod:`aidw.chain_registry`). Deliberately *not* resolved: ``chains`` has no toolkit
+    #: default, so it never reaches :func:`resolve_config`/:class:`ResolvedConfig`, and
+    #: ``config_hash`` (which hashes the resolved mapping) does not move. Declared-ness is
+    #: **key presence in the raw file, not value** — a bare ``chains:`` parses to YAML
+    #: ``null`` and is still a declaration, so :meth:`to_dict` must emit ``"chains": None``
+    #: for a v2 file that declared it.
+    chains: Any | None = None
     #: Where the config was read from, or ``None`` when no file existed. Excluded from
     #: equality so a config loaded from another path still compares equal (round-trip).
     source_path: Path | None = field(default=None, compare=False)
@@ -565,6 +634,14 @@ class TargetConfig:
             }
         if self.github is not None:
             data["github"] = self.github.to_dict()
+        # C2.2: declared-ness is key presence in the raw file (``_declared``), not value,
+        # because a bare ``chains:`` is a real declaration of YAML ``null`` and must
+        # round-trip as ``"chains": None`` (E3.1's lossless round-trip). A code-built
+        # config declaring a non-``None`` value serialises too, so the two declaration
+        # paths agree. The value is deep-copied: ``to_dict`` returns fresh containers and
+        # a caller mutating the result must never corrupt the loaded config.
+        if self.chains is not None or "chains" in self._declared:
+            data["chains"] = copy.deepcopy(self.chains)
         return data
 
 
@@ -932,10 +1009,15 @@ def _parse_target_config(
         )
         gates_heading = None
 
+    # C2.2: ``chains:`` is gated on the schema version *here*, beside ``_flag_unknown``.
+    # Read ``schema_version`` once so the gate and the field cannot disagree about it.
+    schema_version = _read_int(
+        raw, "schema_version", "", source, issues, required=True
+    )
+    _check_chains_schema_version(raw, schema_version, source, issues)
+
     return TargetConfig(
-        schema_version=_read_int(
-            raw, "schema_version", "", source, issues, required=True
-        ),
+        schema_version=schema_version,
         requires_toolkit=_read_str(raw, "requires_toolkit", "", source, issues),
         max_revisions=_read_int(raw, "max_revisions", "", source, issues),
         gates_heading=gates_heading,
@@ -945,6 +1027,9 @@ def _parse_target_config(
         github=github,
         source_path=source_path,
         issues=issues,
+        # C2.2: carried verbatim (``None`` for a bare ``chains:``); the key's presence in
+        # ``raw`` — recorded in ``_declared`` — is what makes it a declaration.
+        chains=raw.get("chains"),
         _declared=_declared_keys(raw),
     )
 
@@ -996,7 +1081,15 @@ def load_target_config(path: Path) -> TargetConfig:
 #: understands" / the roadmap's "newer than understood". Deliberately ``>`` and not
 #: ``state.py:load``'s ``!=``: an older number (``0``) is not what the spec names, and
 #: refusing it would fail repos the spec calls valid.
-SUPPORTED_SCHEMA_VERSION = 1
+#:
+#: C2.2 (design §17 Z36) raises it to ``2`` for the ``chains:`` block. The comparison in
+#: :func:`check_compatibility` is untouched, so a ``schema_version: 1`` file *without*
+#: ``chains:`` loads exactly as before and a ``schema_version: 3`` file is refused with
+#: the existing message. A file declaring ``chains:`` at a lower version is refused by
+#: the loader's :func:`_check_chains_schema_version`, one error naming the key and both
+#: versions — it is a legibility gate, not a safety gate (unknown keys are already
+#: errors at every level).
+SUPPORTED_SCHEMA_VERSION = 2
 
 #: The issue ``source`` for a config object built in code (``source_path is None``). The
 #: loader labels its issues with ``path.name``; this is that name for the canonical
