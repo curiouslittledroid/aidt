@@ -3,7 +3,7 @@
 **Branch:** `07-C3.1`
 **Date:** 2026-12-02
 **Spec:** `design.md` §12.1 (the resolved target config — fail-closed unknown keys at every level; the `chains:` block carried verbatim), `design.md` §12.2 (stage registry and value overrides), `design.md` §17 (resolved decisions, rows Z38/Z40/Z41), `docs/chain-contract.md` §3 (step types), §4.1 (typed inputs), §5.1–§5.4 (token forms, resolution, shape, built-ins), §6 (preconditions and the `requires` entry), §7.2 (per-step gate policy), `docs/tasks/07 - Configurable chains.md` (the C3.1 entry)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #208 — https://github.com/curiouslittledroid/aidt/pull/208
 
 ## Summary
 
