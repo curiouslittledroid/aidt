@@ -804,6 +804,11 @@ def test_z40_row_records_the_chain_schema_spellings() -> None:
     Not by the ``Z`` number: ``aidw/conventions.md`` forbids reusing or renumbering an id,
     and the row is looked up the way every other decision row is (task id + the contract
     filename), so a renumber cannot silently detach the decision from its evidence.
+
+    C3.1 adds a second row for the same task (``Z41``, the implementation), so the lookup
+    is narrowed to the *spellings* row by its own evidence ("a declared env value is never
+    a token", contract §3.3/§6) rather than by a row count that the implementation row
+    legitimately broke.
     """
     design = _design_md()
     decisions = _section(design, "## 17. Resolved decisions", "## 18. Risks")
@@ -813,8 +818,9 @@ def test_z40_row_records_the_chain_schema_spellings() -> None:
         if re.match(r"^\| Z\d+ \|", line)
         and "07-C3.1" in line
         and CHAIN_CONTRACT_REL in line
+        and "never a token" in line
     ]
-    assert len(rows) == 1, f"expected exactly one 07-C3.1 decision row, found {len(rows)}"
+    assert len(rows) == 1, f"expected exactly one 07-C3.1 spellings row, found {len(rows)}"
     row = rows[0]
     assert "`token:`" in row
     assert "`env:`" in row
