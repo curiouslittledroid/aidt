@@ -64,6 +64,10 @@
       "description": "Open map keyed by workflow name (D12 lets a repo add stages).",
       "additionalProperties": { "$ref": "#/$defs/workflow" }
     },
+    "chains": {
+      "type": "object",
+      "description": "C2.2 (design §17 Z36): configured `aidw run` chains, keyed by chain name. Requires schema_version 2. Deliberately permissive here: the loader carries the declared value verbatim and C3.1 owns the block shape (steps/inputs/tokens), which will tighten this node into a fixed object. No `additionalProperties: false` and no fixed keys until then."
+    },
     "github": {
       "type": "object",
       "description": "Markers and labels persisted to GitHub (D5 / §3.9).",

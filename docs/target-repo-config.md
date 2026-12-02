@@ -127,8 +127,10 @@ In the tables below:
 - **Default** is the *toolkit* default. `unset` means "no toolkit default exists": the value
   resolves unset (`null`, no source) unless the config declares it. `required` means the key has
   no default and must be present for the object it belongs to.
-- A container (`repo`, `paths`, `workflows`, `github`, `markers`, `labels`) is itself unset when
-  absent; its leaves resolve individually.
+- A container (`repo`, `paths`, `workflows`, `github`, `chains`, `markers`, `labels`) is itself
+  unset when absent; its leaves resolve individually. `chains` is the exception to that
+  leaf-resolution rule: it is **declared-only** — carried verbatim, never resolved, and
+  gated on `schema_version: 2`.
 - **Effect** names the consumer that reads the field. The consumer named there reads the
   **resolved** value — with one documented exception: the two `repo:` leaves, whose consumers
   hold the same literals on `aidw.paths.TargetRepo` (see "Override precedence" below).
@@ -137,7 +139,7 @@ In the tables below:
 
 | Key | Type | Default | Effect |
 |---|---|---|---|
-| `schema_version` | integer | unset | The version of this schema the file is written against. Required whenever the file exists. A value **greater than** the toolkit's `SUPPORTED_SCHEMA_VERSION` (`1`) is refused (D10, §3.11): upgrade `aidt`, or lower the value. |
+| `schema_version` | integer | unset | The version of this schema the file is written against. Required whenever the file exists. A value **greater than** the toolkit's `SUPPORTED_SCHEMA_VERSION` (`2`) is refused (D10, §3.11): upgrade `aidt`, or lower the value — a value **lower than** `2` still loads when the file declares no `chains:`. A file that declares `chains:` must declare `2`: declaring it at a lower version is refused with exactly one error naming the key, the declared version and the required one (C2.2, design §17 Z36, `docs/chain-contract.md` §2.2). The bump to `2` is a **legibility** gate, not a safety gate: unknown keys are already errors at every object level, so a v1 toolkit refuses a `chains:` file either way — the gate exists so a file cannot claim v1 compatibility while depending on v2 semantics. |
 | `requires_toolkit` | string | unset | An optional minimum toolkit version as a PEP 440 specifier (`">=1.0.0"`), compared with `packaging`; the toolkit refuses to run when its own version does not satisfy it, or when the specifier is not valid PEP 440 (D10, §3.11). |
 | `max_revisions` | integer | `3` | The revision budget of the `prompt` workflow (design §12): how many author→review→fix rounds run before the run blocks. `aidw prompt --max-revisions` overrides it; see the precedence section. |
 | `gates_heading` | string | unset | An additional heading that introduces the target's gate commands, recognised beside the two built-in headings `## Gates` and `## Gate commands` (C1.2, design §7.3 step 4). The value is the **full heading line including its `## ` prefix** — for example `gates_heading: "## Verification gates"` — matched verbatim by the same prefix rule, never a bare title the code prefixes. It is read from `<target>/AGENTS.md` and `<target>/aidw/conventions.md` by `aidw/prompts.py:resolved_gate_block`, the one resolution both consumers use: the prompt workflow's evidence-bundle gate list (`aidw/workflows/prompt.py:_gate_block`, which maps a miss to `unavailable`) and the resolved gate block injected into the five gate-recording prompts (C1.3, design §7.3 step 5); an empty string is an error naming the field. A non-standard heading that is neither built-in nor declared leaves the bundle's gate list `unavailable` (a normal degraded state) and `aidw doctor` reports it as a `gates heading` WARN. |
@@ -145,6 +147,7 @@ In the tables below:
 | `paths` | mapping | unset | Per-repo path conventions (seven fields below). |
 | `workflows` | mapping, open | unset | Workflow overrides keyed by workflow name. An open map, so a repo may override `prompt`/`implement` (D12). A name with no workflow entry point loads as an unused key — nothing runs it, because the five workflows are code — so a repo that needs new behaviour wires it in as a `script` step of a chain (design §8.6, `docs/chain-contract.md`). |
 | `github` | mapping | unset | The strings persisted to GitHub (D5, §3.9). |
+| `chains` | mapping | unset | Configured `aidw run` chains, keyed by chain name. **Requires `schema_version: 2`**: a file declaring `chains:` at a lower version is refused (C2.2, design §17 Z36, `docs/chain-contract.md` §2.2), and a bare `chains:` with no value counts as declared. Declared-ness is key presence, not value. Has no toolkit default and is never resolved, so it does not appear in `aidw config show`'s resolved leaves or in `config_hash`. The block's shape (steps, inputs, tokens, preconditions) is `docs/chain-contract.md`'s, owned by C3.1. |
 
 ### `repo:` — repository and branch conventions
 

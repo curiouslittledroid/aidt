@@ -61,6 +61,7 @@ from aidw.paths import TargetRepo, WorkspacePaths
 # the doctor now shares with the prompt workflow — never from ``aidw.workflows.prompt``.
 from aidw.specs import spec_document_number
 from aidw.target_config import (
+    SUPPORTED_SCHEMA_VERSION,
     check_compatibility,
     format_issues,
     load_target_config,
@@ -1047,7 +1048,8 @@ COMPAT_STATUS_CASES = [
         "requires_toolkit",
         id="unsatisfied-requires-toolkit",
     ),
-    pytest.param("schema_version: 2\n", FAIL, "schema_version", id="newer-schema"),
+    # C2.2: schema version 2 is supported now, so 3 is the refused-newer value.
+    pytest.param("schema_version: 3\n", FAIL, "schema_version", id="newer-schema"),
 ]
 
 
@@ -1087,7 +1089,8 @@ def test_collect_checks_evaluates_compatibility_once(
 ) -> None:
     """E8.3: moving the verdict creates one compatibility evaluation, not two."""
     _bare, control = _make_supported(tmp_path)
-    _write_target_config(control, "schema_version: 2\n")
+    # C2.2: 3 (not 2) is incompatible now; the test only counts evaluations.
+    _write_target_config(control, "schema_version: 3\n")
     calls: list[tuple[object, str]] = []
     real_check_compatibility = doctor.check_compatibility
 
@@ -1177,7 +1180,8 @@ def test_cli_doctor_reports_non_utf8_target_config_and_exits_non_zero(
 
 
 INCOMPATIBLE_CONFIG_CASES = [
-    pytest.param("schema_version: 2\n", "schema_version", id="newer-schema"),
+    # C2.2: the refused-newer value moves with `SUPPORTED_SCHEMA_VERSION` (now 2).
+    pytest.param("schema_version: 3\n", "schema_version", id="newer-schema"),
     pytest.param(
         'schema_version: 1\nrequires_toolkit: ">=99.0.0"\n',
         "requires_toolkit",
@@ -1221,7 +1225,8 @@ def test_malformed_and_incompatible_errors_are_both_reported(
     surface naming only its own field path — never both on both lines.
     """
     _bare, control = _make_supported(tmp_path)
-    _write_target_config(control, "schema_version: 2\nbogus: true\n")
+    # C2.2: 3 is the refused-newer value now that schema version 2 is supported.
+    _write_target_config(control, "schema_version: 3\nbogus: true\n")
     checks = collect_checks(explicit=control)
 
     target = _named(checks, "target config")
@@ -1229,10 +1234,75 @@ def test_malformed_and_incompatible_errors_are_both_reported(
 
     assert target.status == FAIL
     assert "unknown key `bogus`" in target.detail
-    assert "`schema_version` 2 is newer" not in target.detail
+    assert "`schema_version` 3 is newer" not in target.detail
     assert compat.status == FAIL
-    assert "`schema_version` 2 is newer" in compat.detail
+    assert "`schema_version` 3 is newer" in compat.detail
     assert "bogus" not in compat.detail
+    assert run_doctor(explicit=control) == 1
+
+
+# ---------------------------------------------------------------------------
+# C2.2: the `chains:` gate is a loader error on `target config`, not a verdict
+# ---------------------------------------------------------------------------
+
+
+def test_c22_v1_with_chains_fails_target_config_while_compat_status_stays_ok(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """Design §17 Z36: doctor reports the mismatch on `target config`, not `compat status`.
+
+    The gate is a *loader* error, so it flows through ``load_and_resolve`` onto the
+    `target config` line; the pure D10 verdict is untouched and still says the v1 config is
+    compatible (E8.3's exactly-one-check invariant).
+    """
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(control, "schema_version: 1\nchains:\n")
+    checks = collect_checks(explicit=control)
+
+    target = _named(checks, "target config")
+    compat = _named(checks, "compat status")
+
+    assert target.status == FAIL, target.detail
+    for token in ("chains", "1", str(SUPPORTED_SCHEMA_VERSION)):
+        assert token in target.detail
+    assert "unknown key" not in target.detail
+    assert compat.status == OK, compat.detail
+    # The verdict line names the file and the toolkit, never the gate's message.
+    assert "`chains` requires" not in compat.detail
+    assert run_doctor(explicit=control) == 1
+
+
+def test_c22_v2_with_chains_passes_both_target_side_lines(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """The v2 happy path: `chains:` is a legal declaration and doctor is green."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control, "schema_version: 2\nchains:\n  task-to-pr:\n    steps: []\n"
+    )
+    checks = collect_checks(explicit=control)
+
+    assert _named(checks, "target config").status == OK
+    assert "schema version 2 (config)" in _named(checks, "target config").detail
+    assert _named(checks, "compat status").status == OK
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c22_v3_fails_compat_status_while_target_config_stays_ok(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """The `>` boundary is unchanged: a too-new version is the D10 verdict only."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(control, "schema_version: 3\nchains:\n")
+    checks = collect_checks(explicit=control)
+
+    target = _named(checks, "target config")
+    compat = _named(checks, "compat status")
+
+    assert target.status == OK, target.detail
+    assert "chains" not in target.detail
+    assert compat.status == FAIL
+    assert "is newer than this toolkit understands" in compat.detail
     assert run_doctor(explicit=control) == 1
 
 
@@ -1846,7 +1916,7 @@ def test_c21_target_config_renders_the_pointer_provenance(tmp_path: Path) -> Non
     """`pointer` names `<dir>/config.yaml`, and the schema version is the relocated one."""
     _bare, control = _pointer_target(tmp_path, config_text="schema_version: 1\n")
     # A decoy at the default location must not be read (it declares a newer schema).
-    _write_target_config(control, "schema_version: 2\n")
+    _write_target_config(control, "schema_version: 3\n")
 
     check = _check_target_config(control)
 

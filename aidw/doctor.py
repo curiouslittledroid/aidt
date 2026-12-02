@@ -409,8 +409,13 @@ def _check_target_config(root: Path) -> Check:
     The failure decision is the loader's ``ERROR`` issues unioned with
     :func:`aidw.target_config.validate_paths` (E3.7: a §3.4 read-path that does not
     exist, named by the config *or* by a toolkit default — under an ``aidw.config.yaml``
-    pointer that includes the ``<aidw_dir>/agent-configs/`` default). It never comes from
-    the merged output: ``resolve_config``'s contract is that callers refuse a broken
+    pointer that includes the ``<aidw_dir>/agent-configs/`` default). One of those loader
+    ``ERROR`` issues is C2.2's ``chains:`` gate (design §17 Z36, `docs/chain-contract.md`
+    §2.2): a file declaring ``chains:`` below ``schema_version: 2`` FAILs here naming the
+    key and both versions, which is how ``aidw doctor`` reports the mismatch — while
+    :func:`_check_compat` stays the pure D10 verdict and keeps reporting ``OK`` for that
+    same file (its refusal is a loader error, not a compatibility verdict). It never comes
+    from the merged output: ``resolve_config``'s contract is that callers refuse a broken
     config *before* resolving, so discovery runs exactly once through
     :func:`aidw.target_config.load_and_resolve` — the same primitive ``aidw tasks``,
     ``aidw config show`` and the workflow preflight use — and the same resolution feeds the

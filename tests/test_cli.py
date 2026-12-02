@@ -1141,6 +1141,23 @@ def test_config_show_does_not_refuse_an_incompatible_config(
     assert config["requires_toolkit"] == {"value": ">=99.0.0", "source": "config"}
 
 
+def test_config_show_refuses_v1_chains_at_the_loader_boundary(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """C2.2: ``config show`` surfaces the loader gate, not an unknown-key fallback."""
+    _target_cwd(tmp_path, monkeypatch)
+    _init_repo(tmp_path)
+    _write_target_config(tmp_path, "schema_version: 1\nchains:\n")
+
+    result = _config_show_json()
+
+    assert result.exit_code == EXIT_STAGE_FAILURE
+    assert result.stdout == ""
+    assert "chains" in result.stderr
+    assert "1" in result.stderr and "2" in result.stderr
+    assert "unknown key `chains`" not in result.stderr
+
+
 def test_config_show_config_file_directory_fails_closed(tmp_path: Path, monkeypatch) -> None:
     """E3.2 flips E1.6's ``none``: a directory passes ``exists()`` but cannot be read.
 
@@ -1508,6 +1525,25 @@ def test_tasks_default_roadmap_dir_still_lists_with_no_config(
     assert result.exit_code == 0, result.output
     assert "Implement Total Defense" in result.stdout
     assert not (tmp_path / "aidw").exists()
+
+
+def test_tasks_refuses_v1_chains_before_listing_the_roadmap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """C2.2: ``tasks`` uses the same loader refusal as ``config show`` and workflows."""
+    _target_cwd(tmp_path, monkeypatch)
+    _init_repo(tmp_path)
+    _write_roadmap(tmp_path / "docs" / "tasks", {"03 - Test Phase.md": ROADMAP_FIXTURE})
+    _write_target_config(tmp_path, "schema_version: 1\nchains:\n")
+
+    result = runner.invoke(app, ["tasks"])
+
+    assert result.exit_code == EXIT_STAGE_FAILURE
+    assert result.stdout == ""
+    assert "chains" in result.stderr
+    assert "1" in result.stderr and "2" in result.stderr
+    assert "Implement Total Defense" not in result.stderr
+    assert "unknown key `chains`" not in result.stderr
 
 
 def test_tasks_malformed_config_fails_closed(tmp_path: Path, monkeypatch) -> None:

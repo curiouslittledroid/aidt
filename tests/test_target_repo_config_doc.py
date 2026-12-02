@@ -114,6 +114,9 @@ EXPECTED_DEFAULTS: dict[str, str] = {
     "paths": "unset",
     "workflows": "unset",
     "github": "unset",
+    # C2.2: the `chains:` block has no toolkit default and is never resolved, so its
+    # documented default is `unset` — not a seed and not a shape.
+    "chains": "unset",
     # repo:
     "base_branch": f"`{TOOLKIT_DEFAULTS.repo.base_branch}`",
     "branch_pattern": f"`{TOOLKIT_DEFAULTS.repo.branch_pattern}`",
@@ -491,6 +494,41 @@ def test_documented_defaults_are_the_toolkit_defaults():
         assert rows[key][1] == expected, (
             f"{key}: doc says default {rows[key][1]!r}, code resolves {expected!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# 07-C2.2: schema version 2 and the `chains:` gate
+# ---------------------------------------------------------------------------
+
+
+def test_c22_schema_version_row_documents_v2_and_the_legibility_rationale() -> None:
+    """C2.2 req 5: the version table states `2` and *why* the bump exists.
+
+    The value is pinned as a literal (not re-derived from
+    ``SUPPORTED_SCHEMA_VERSION``): a later bump must edit the doc deliberately rather
+    than have the drift test follow the code silently.
+    """
+    effect = _inventory_rows()["schema_version"][2]
+
+    assert "`2`" in effect
+    assert "chains:" in effect
+    # The rationale: legibility, not safety.
+    assert "legibility" in effect
+    assert "not a safety gate" in effect
+    assert "docs/chain-contract.md" in effect
+
+
+def test_c22_chains_row_documents_type_default_and_the_v2_requirement() -> None:
+    """C2.2 req 5: a `chains` row with type `mapping`, default `unset`, gated on v2."""
+    type_cell, default_cell, effect_cell = _inventory_rows()["chains"]
+
+    assert type_cell == "mapping"
+    assert default_cell == EXPECTED_DEFAULTS["chains"] == "unset"
+    assert "schema_version: 2" in effect_cell
+    assert "chains" in DOCUMENTED_KEYS
+    # The block's shape belongs to C3.1 and the contract, not to this document.
+    assert "docs/chain-contract.md" in effect_cell
+    assert "C3.1" in effect_cell
 
 
 # ---------------------------------------------------------------------------
