@@ -3,7 +3,7 @@
 **Branch:** `07-C2.2`
 **Date:** 2026-12-01
 **Spec:** `design.md` §12.5 (Distribution, version, and compatibility — D9/D10), `design.md` §17 (resolved decisions, rows Z36/Z38), `docs/chain-contract.md` §2.2 (schema version and the `chains:` gate), `docs/migration/EXTRACTION.md` §3.11 (version and compatibility — D10), `docs/tasks/07 - Configurable chains.md` (the C2.2 entry)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#205](https://github.com/curiouslittledroid/aidt/pull/205)
 
 ## Summary
 
@@ -87,7 +87,7 @@ second suite run was bought to manufacture one.
 - **Two test files changed outside the prompt's Deliverables list** — `tests/test_prompt_workflow_preflight.py` was named in the prompt's traps (its `schema_version: 2`-as-refused pins had to move to `3`) and `tests/test_cli.py` was not named at all; it gained two cases (`config show`, `tasks`) proving the loader refusal reaches the inspection commands. Both are recorded in design §17 Z38's file list. No source, config or document outside the deliverable list was touched.
 - **The full suite was not re-run for this document** — the gate was already recorded for tree `4d286915c5b9` by `update-traceability` with the identical `--ignore` scope, so `aidw gate run suite` reported `reused: … (2820 passed in 49.97s)` and the row cites that origin rather than a second paid run.
 - **No lint gate exists in this repository** — the resolved gate block names only `uv sync --frozen`, `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw agents validate --strict` and `uv run aidw prompts check`; `AGENTS.md` states a linter/formatter/type-checker must not be added inside an unrelated task, so no lint row reports a run.
-- **No pull request exists yet** — `gh pr view 07-C2.2` returned no number, so the header records the not-yet-opened note rather than a guessed reference.
+- **The PR was opened manually, outside the workflow** — the `implement` run withheld `/pr` on the Deliverables-path criterion above, so the branch was committed, pushed and opened by hand as [#205](https://github.com/curiouslittledroid/aidt/pull/205). The blocking criterion was a literal path-scope check, not a test or behaviour failure: all task-scoped and full-suite runs were green before delivery.
 
 ---
 
@@ -98,4 +98,4 @@ second suite run was bought to manufacture one.
 - ❌ C7.2 — no `aidw.config.yaml` dogfooding in this repository; this repo still has no target config, so `aidw doctor` reports `absent`
 - ❌ `docs/chain-contract.md` untouched (it already states the rule; C2.2 implements it)
 - ❌ No new checker, status vocabulary, prompt/agent id, CLI surface or CI gate
-- ❌ No pull request opened, no commit or push — the `/pr` stage owns delivery
+- ❌ No workflow-opened pull request — the `/pr` stage was withheld by the run's `Fail` verdict; [#205](https://github.com/curiouslittledroid/aidt/pull/205) was opened manually instead
