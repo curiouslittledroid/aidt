@@ -7,7 +7,7 @@
 - Branch: main
 - Base commit: 1757cc7
 - Focus: —
-- Decision: owner accepted **Option A** (all nine engine-supplied parameters excluded, `dry_run` and `stream` included) and the **`ChainFieldError`** seam rule; written to `docs/chain-contract.md` §4.2, `design.md` §17 `Z42` and the C3.2 entry on branch `07-C3.2-decisions` (commit `990afba`), not on `main`.
+- Decision: owner accepted **Option A** (all nine engine-supplied parameters excluded, `dry_run` and `stream` included) and the **`ChainFieldError`** seam rule; written to `docs/chain-contract.md` §4.2, `design.md` §17 `Z42` and the C3.2 entry on branch `07-C3.2-decisions` (commits `990afba` and `89a0579`), not on `main`.
 
 ## 1. Verdict
 
@@ -151,7 +151,7 @@ VALID_CHAINS[0].args keys not in implement.run(): ['iterations', 'phase']
 engine-owned-looking params accepted by every workflow: ['aidt', 'approve_all', 'deny_gates', 'dry_run', 'gate_default', 'repo', 'skip_gates', 'stream', 'workspace']
 ```
 
-## 5. Entry text as applied (branch `07-C3.2-decisions`, commit `990afba`)
+## 5. Entry text as applied (branch `07-C3.2-decisions`, commits `990afba`, `89a0579`)
 
 This is no longer a proposal: the four field lines below are what the branch carries, so the printed route
 to future changes is the same one — `aidw run`'s `update-roadmap` stage, or the owner's own edit; `I7` owns
