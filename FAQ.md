@@ -130,6 +130,11 @@ commit** stamp — read the stamp before trusting a claim.
   tree, `--ignore` scope, the two-writer `state.json` lock), the stages people call "gated" that
   are not gates, and `mythical-forge`'s `## Gate commands` file as the worked example of a target
   repo's contract.
+- [The test stage and TDD — does `/test` just write passing tests, and can a repo do tests-first?](docs/faq/test-stage-and-tdd.md)
+  — why `/test` runs a different model than the implementer and is read-only with respect to
+  implementation code, why a `Fail` verdict blocks the PR (`Q1.1`/`Z10`), why literal TDD is not
+  the shipped shape, and how a target repo sets up red → green → independent-proof TDD via a
+  repo-added stage in `workflows.implement.stages` (not a chain step type).
 
 ---
 
