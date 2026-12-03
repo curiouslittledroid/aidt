@@ -8,7 +8,7 @@
 - Base commit: 9e8ae9b
 - Focus: —
 - Supersedes: — (first preflight for this entry)
-- Decision: A — `allow_unattended_gates` is a **top-level**, `schema_version: 2`-gated key landed by 07-C3.4 (owner, 2026-12-03); applied to `docs/chain-contract.md` §7.3 and `design.md` §17 Z47 in `dbc3ebc`. The entry is **READY WITH NOTES** once F2/F3 are corrected in the roadmap entry (which this pass never edits).
+- Decision: A — `allow_unattended_gates` is a **top-level**, `schema_version: 2`-gated key landed by 07-C3.4 (owner, 2026-12-03); applied to `docs/chain-contract.md` §7.3 and `design.md` §17 Z47 in `dbc3ebc`, and to the roadmap entry in `08306f5` at the owner's instruction. The entry now **matches** Z47: verdict cleared to READY WITH NOTES (the remaining notes are prompt content, not entry defects).
 
 ## 1. Verdict and why
 
@@ -97,42 +97,37 @@ resolves the entry to `07 - Configurable chains.md:144` with `[ ]` and `Specs: D
 | `git rev-parse --short HEAD` | `9e8ae9b` | same commit as `main` |
 | `git worktree list` | `bare.git` (bare), `07-C3.3` @ `8ec7410`, `07-C3.4-preflight` @ `9e8ae9b`, `main` @ `9e8ae9b` | no pre-existing `07-C3.4` branch or worktree, so the real run will create one (`worktree add -b 07-C3.4 … main`), exactly as the dry run planned |
 
-## 5. Proposed entry replacement (proposal only — do not apply)
+## 5. Entry replacement — APPLIED in `08306f5` (owner's instruction)
 
 The roadmap is `update-roadmap`'s file (`I7`; design §17 Z13; `aidw/conventions.md`) and its
-postcondition is a byte-exact single checkbox flip. Route: the owner's own edit, or the
-`update-roadmap` stage. Re-run `uv run aidw prompt 07 C3 C3.4 --dry-run` after any edit —
-the added citation must still resolve.
+postcondition is a byte-exact single checkbox flip, which is why this pass never applied an entry
+edit itself. The owner then instructed the edit directly, on `07-C3.4-preflight` only (never
+`main`). It is a **five-line change to one entry** — no neighbouring entry, no reflow — and the
+checkbox is still `[ ]`.
 
-**Headline — mechanical, independent of the decision** (roadmap line 144):
+| Line | Correction |
+|---|---|
+| 144 headline | `(Design 6, Design 17, docs/chain-contract.md §7.3)` — F2. This is the **doc-ref channel** (`docs/roadmap-format.md` §8), not the parser's `Specs:` field: `CITATION_RE` collects only `Design N` (`aidw/roadmap.py:45`), so `aidw tasks --show` still prints `Specs: Design 17, Design 6` — exactly as C3.2's `docs/chain-contract.md §4.2` citation behaves. The prompt preflight now also resolves §7.3 (output below). |
+| 145 Done-when | the flag is "the repo-wide `allow_unattended_gates: true` … (the key this task adds beside `chains:`, `schema_version: 2`-gated per design §17 Z47)" — F1 applied. |
+| 146 Deliverable | gains `aidw/target_config.py` (`TOP_LEVEL_KEYS`), `docs/schema/aidw-config.schema.json`, `docs/target-repo-config.md` — **F6**, the correction the decision created: without it the prompt author plans a doctor check whose WARN names a key no loader accepts. |
+| 147 Tests | gains `tests/test_target_config.py` (the v2 gate on the key, mirroring C2.2's `chains:` cases) and `tests/test_target_repo_config_doc.py` (the inventory/`EXPECTED_DEFAULTS` re-baseline). |
+| 148 Notes | appends the `Gate impact (H10)` line naming all three drift-checked homes — F3. |
 
-```
-- [ ] **C3.4. Validate chains in `aidw doctor` and warn on unattended gates** (Design 6, Design 17, docs/chain-contract.md §7.3)
-```
+Verified after the edit: `uv run aidw tasks --validate` exit 0; parser guard `198 tasks, none
+collapsed`; `uv run aidw prompt 07 C3 C3.4 --dry-run --no-fetch` reports no cited-spec-section
+problems, so §7.3 now resolves; `tests/test_roadmap.py`, `test_roadmap_format.py`,
+`test_roadmap_validate.py`, `test_roadmap_tick.py` → exit 0.
 
-**Done-when clause naming the flag — depends on the F1 decision.** Replace
-"with `allow_unattended_gates: true` named as the way to accept it" with one of:
+## 6. Amendment text — status of each part
 
-- *if the flag lands with this task:*
-  `with the repo-wide `allow_unattended_gates: true` named as the way to accept it (the key this task adds beside `chains:`);`
-- *if the flag stays C5.3's:*
-  `with `allow_unattended_gates: true` named as the way to accept it and that the load-time refusal landing in C5.3 will honour;`
-
-**Notes — append a Gate impact line** (`- Notes (cont.):` continuation, as C1.1 does):
-
-```
-- Notes (cont.): Gate impact (H10): `aidw doctor` gains one `chains` check line and its WARN/FAIL accounting, so `tests/test_doctor.py` gains the new cases and `tests/test_chain_registry.py` the predicate cases; no stage id, `when=` token, prompt, agent id or CI gate moves. `docs/workflow-stages.md` does not move (no stage changes). If the `allow_unattended_gates` decision lands the key with this task, `aidw/target_config.py` (`TOP_LEVEL_KEYS`), `docs/schema/aidw-config.schema.json` and `docs/target-repo-config.md` move in the same PR and `tests/test_target_repo_config_doc.py` (`test_field_inventory_documents_exactly_the_loader_keys`, `EXPECTED_DEFAULTS`) re-baselines with them; `uv.lock` is untouched.
-```
-
-## 6. Proposed amendment text (offer, do not apply)
-
-**(a) `docs/chain-contract.md` §7.3, second paragraph** — replace
+**(a) `docs/chain-contract.md` §7.3, second paragraph** — **APPLIED** in `dbc3ebc`. The text
+that was replaced, and the replacement that landed:
 
 > The flag's position in the config tree and its entry in the field inventory are
 > `docs/target-repo-config.md`'s; the predicate itself is one function shared by the loader and
 > `aidw doctor`, so the warning and the refusal cannot drift.
 
-with (the option this report recommends — a top-level, v2-gated key):
+→
 
 > The flag is the **top-level** key `allow_unattended_gates: true`, beside `chains:` and
 > repo-wide rather than per chain or per step, and like `chains:` it requires
@@ -141,25 +136,27 @@ with (the option this report recommends — a top-level, v2-gated key):
 > `docs/schema/aidw-config.schema.json` carries its node. The predicate itself is one function
 > shared by the loader and `aidw doctor`, so the warning and the refusal cannot drift.
 
-**(b) `docs/target-repo-config.md`, `### Top level` table** — add one row, shaped like the
-`chains` row (which the drift test reads as a 3-cell row: type, default, effect):
+**(b) `docs/target-repo-config.md`, `### Top level` table** — **NOT APPLIED, and not applicable
+without the code**: this is the one row whose only home is a drift-checked set. The exact row to
+add, shaped like the `chains` row (the drift test reads it as a 3-cell row: type, default,
+effect):
 
 ```
 | `allow_unattended_gates` | boolean | unset | Licenses a chain step to auto-approve the three **protected** gates (`approve-implementation-pr`, `approve-fix-pr`, `approve-task-prompt`), which are otherwise refused at load (07-C5.3, `docs/chain-contract.md` §7.3); `approve-followups` never needs it. **Requires `schema_version: 2`**, like `chains:`. `aidw doctor` warns, naming the chain and the gate, whenever a chain approves a protected gate — the warning is the accepted cost of the lever, not a fault. |
 ```
 
-Also add `"allow_unattended_gates": "unset"` to `tests/test_target_repo_config_doc.py`'s
-`EXPECTED_DEFAULTS` and the key to `aidw/target_config.py`'s `TOP_LEVEL_KEYS` and the schema's
-top-level `properties` — the drift test pins all four lists together
+It is **07-C3.4's** to land, together with `"allow_unattended_gates": "unset"` in
+`tests/test_target_repo_config_doc.py`'s `EXPECTED_DEFAULTS`, the key in
+`aidw/target_config.py`'s `TOP_LEVEL_KEYS` and the schema's top-level `properties` — the drift test
+pins all four lists together
 (`tests/test_target_repo_config_doc.py:477-489`: "Every accepted key is documented, and no
 rejected one is documented as a field" / `set(EXPECTED_DEFAULTS) == DOCUMENTED_KEYS`).
 
-**(c) `design.md` §17** — Z34 already records the rule and needs no amendment; the key's
-*position* is a new settled fact, and the conventions say a new decision is appended rather than
-folded in, so if the owner wants it in §17 it is a **new row Z47** (highest existing row is Z46,
-verified), naming this task, `docs/chain-contract.md` §7.3 and `docs/target-repo-config.md`, and
-citing `tests/test_target_repo_config_doc.py` as its proof. If the owner is content with §7.3
-being the only home, no row is needed — §7.3 is the authority §8.6 points at.
+**(c) `design.md` §17** — **APPLIED** in `dbc3ebc` as the new row **Z47** (the next free number;
+Z46 was the highest, verified), naming this task, `docs/chain-contract.md` §7.3 and
+`docs/target-repo-config.md`, with `tests/test_target_repo_config_doc.py::test_field_inventory_documents_exactly_the_loader_keys`
+as its evidence. **Z34 is untouched** — rows are appended, never folded into, renumbered or reused
+(`aidw/conventions.md`), and `tests/test_design_doc.py` pins rows by task id, never by `Z` number.
 
 **(d) `design.md` §6** — no change proposed. §6 is the gate inventory; the protected-gate rule
 correctly lives in §8.6 I1, §17 Z34 and contract §7.3. The only trap §6 creates is F2's fifth
@@ -266,5 +263,13 @@ Verified after the change: `uv run --frozen pytest tests/test_design_doc.py test
   stage: `build-results.md` belongs to `record-implementation-results` and `docs/tasks/*.md` to
   `update-roadmap`; nothing in AIDW reads or writes `preflight.md`.
 
-**Verdict after the decision:** the entry is **READY WITH NOTES** once §5's two mechanical entry
-corrections (F2, F3) are made. F1's blocker is cleared; nothing else about the entry is false.
+**Entry corrections applied** at the owner's instruction, after the decision, in **`08306f5`**
+(see §5): F2 (the §7.3 citation), F3 (the `Gate impact (H10)` line), and **F6** — the correction the
+decision itself created, since option A hands C3.4 the key's three homes and the `Deliverable`/
+`Tests` lines did not list them. The checkbox is untouched (`[ ]`), no neighbouring entry moved, and
+`aidw tasks --validate`, the parser guard and the four roadmap suites all pass.
+
+**Verdict after the decision and the entry correction:** the entry is **READY WITH NOTES** — every
+claim in it now resolves, and the remaining notes are the prompt-content traps of §7 (the four
+`GATE_NAMES`, unvalidated `gates:` values, the already-shipped absent-`chains:` state, the
+doctor config-reload idiom), not defects in the entry.
