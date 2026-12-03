@@ -1,5 +1,5 @@
 ---
-description: Preflight one roadmap task before `aidw prompt` renders its prompt — verify its citations, premises and prerequisites against this repository, and return a readiness verdict with the blockers named
+description: Preflight one roadmap task before `aidw prompt` renders its prompt — verify its citations, premises and prerequisites against this repository, return a readiness verdict with the blockers named, and save the report to docs/implementation-results/<phase>-<task>/preflight.md
 argument-hint: "<phase> <task> [focus]"
 ---
 
@@ -32,7 +32,10 @@ for human-run diagnostics, and this file is the second kind. It must never be ad
 - **Preserve unrelated work.** `git status --short` first. Never stash, reset `--hard`, `git
   clean`, force-push, merge, or commit. This repo never merges a PR; the delivery pipeline does.
 - **Read-only outside the repo's tracked files.** `gh` only for reads. Run state (`runs/`,
-  `.aidw/`) is machine-local and never committed.
+  `.aidw/`) is machine-local and never committed. Exactly **one** write is this prompt's own:
+  the preflight report at `docs/implementation-results/<phase>-<task>/preflight.md` (§9). Every
+  other path is read-only, and one write means one file — creating its directory is the only
+  other filesystem mutation permitted.
 - **Never invoke a real Pi model.** No `aidw <workflow>` run without `--dry-run`, no
   `aidw exec`, no plain `pi`. A preflight that spends tokens has already failed its own rule.
 
@@ -279,6 +282,9 @@ One of four, stated in the first line of the report:
 
 ## 8. Deliver
 
+These eight items are streamed to the screen, in this order; §9 then persists the same report to
+the task's implementation-results folder.
+
 1. **Verdict**, then a one-paragraph why.
 2. **Findings table** (§5's classes), every row with evidence.
 3. **Premises verified** — the claims you checked that held, with `path:line`, so the next run
@@ -296,6 +302,72 @@ One of four, stated in the first line of the report:
 8. **What I did not check** — the honest list: anything needing a real Pi invocation, a live
    GitHub read, a full suite run, deployed behaviour, and anything the user's focus argument
    excluded.
+
+## 9. Save the report
+
+A verdict that exists only in a scrollback is lost by the next run, so the report you just
+streamed is also written to disk — one file, and nothing else:
+
+```text
+docs/implementation-results/<phase>-<task>/preflight.md
+```
+
+`<phase>` and `<task>` are the **normalised** ids from *Variables*: `07-C3.1`, never `7-C3.1`,
+`Phase 7-C3.1` or `07 - C3.1`. This is the same folder `record-implementation-results` uses for
+`build-results.md`, under `paths.implementation_results_dir` (the default `docs/implementation-results`
+per §0 — resolve it if a config has since changed it). Create the directory when it is missing:
+
+```bash
+mkdir -p docs/implementation-results/07-C3.1
+```
+
+Then write the body as the report you delivered — the **same** verdict, the same findings and
+premises tables, the same verbatim command output, the same proposals. The file *is* the report,
+not a summary of it: no "see above", no elided table, no "full output in the chat". A reader
+holding only the repository must get what the screen got.
+
+Prepend a provenance header — a verdict without the tree it judged cannot be re-read later —
+and take every value from a command, never from memory:
+
+```bash
+date -u +%Y-%m-%dT%H:%M:%SZ
+git branch --show-current
+git rev-parse --short HEAD
+```
+
+```markdown
+# Preflight — 07-C3.1
+
+- Verdict: <READY | READY WITH NOTES | NEEDS A DECISION FIRST | BLOCKED>
+- Phase: 07
+- Task: C3.1
+- Date: <the `date -u` value>
+- Branch: <`git branch --show-current`>
+- Base commit: <`git rev-parse --short HEAD`>
+- Focus: <`$3` verbatim, or `—` when none was given>
+- Supersedes: <only when replacing an earlier preflight.md — see below>
+```
+
+Rules for this file:
+
+- **Only a completed report is written.** The stop-and-ask paths — `$1` or `$2` missing, an
+  ambiguous `$2` match, an already-ticked entry — end the run before a verdict exists, so they
+  write nothing at all. Say *that* in the chat instead of an empty file.
+- **Re-running replaces it.** The file is a snapshot of the tree as it is now, so a second
+  preflight overwrites it rather than appending a second verdict. When it does replace one, carry
+  the old verdict into the new header as `- Supersedes: BLOCKED (2026-12-02) — <what changed>` so
+  the earlier judgement is recorded rather than vanishing.
+- **No AIDW stage owns it.** `build-results.md` belongs to `record-implementation-results`
+  and `docs/tasks/*.md` to `update-roadmap`; nothing in AIDW reads or writes `preflight.md`. Never
+  edit either neighbour to mention it, and never add it to a conventions list, an inventory
+  (`REQUIRED_PROMPTS`) or a drift-checked document.
+- **Never commit it, and never let it contaminate the report.** §0's `git status --short`
+  describes the tree *before* this run; the new untracked path is this prompt's own output, so do
+  not list it as an environment finding, and do not stage, commit or push it.
+
+Name the path once in the chat, with the verdict: `saved to
+docs/implementation-results/07-C3.1/preflight.md`. If the write fails, say so and paste the
+real error — a silent failure leaves the reader believing a file exists.
 
 ## Recurring failure modes this prompt exists to catch
 
@@ -316,7 +388,8 @@ One of four, stated in the first line of the report:
 ## Non-goals
 
 - Do not implement the task, author its prompt, tick its checkbox, or record implementation
-  results.
+  results. Writing `preflight.md` (§9) is not recording implementation results: that is
+  `build-results.md`, and this prompt never creates, edits or mentions it.
 - Do not resolve an ambiguous spec by choosing the reading the code already has — that is the
   failure this preflight exists to prevent.
 - Do not run the full suite, `uv run aidw doctor` or any workflow for real "to check the repo is
