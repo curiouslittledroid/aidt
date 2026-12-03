@@ -3,7 +3,7 @@
 **Branch:** `07-C3.2`
 **Date:** 2026-12-03
 **Spec:** `design.md` §8.6 (the chain layer — the `gates:` channel and why `args:` must not set a gate parameter), `design.md` §17 (resolved decisions — rows Z32, Z41, Z42 and the appended Z43), `docs/chain-contract.md` §4.2 (`args:` are validated against the workflow signature, including the engine-supplied exclusion), `docs/tasks/07 - Configurable chains.md` (the C3.2 entry)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #210 — https://github.com/curiouslittledroid/aidt/pull/210
 
 ## Summary
 
