@@ -1,4 +1,4 @@
-"""Contract tests for the chain vocabulary and its fail-closed validator (07-C3.1).
+"""Contract tests for the chain vocabulary and its fail-closed validator (07-C3.1/C3.2).
 
 These tests are the executable specification of :mod:`aidw.chain_registry`, one test per
 rule the task prompt's requirements 2–9 state, against ``docs/chain-contract.md``
@@ -22,6 +22,13 @@ rule the task prompt's requirements 2–9 state, against ``docs/chain-contract.m
 - every violation is **one** ``Issue(ERROR, …)`` on the value's dotted path, the chain
   set is ``None`` when anything is wrong, and the validator is pure.
 
+C3.2's rule (§4.2, design §17 Z42) is pinned by the ``§4.2`` section below: every ``args:``
+key must be a keyword parameter of that workflow's real ``run()` minus ``ENGINE_SUPPLIED``;
+the accepted sets are **hand-calculated literals** (:data:`ACCEPTED_BY_WORKFLOW`) so a
+signature that grows a caller-supplied parameter fails loudly instead of being exposed to
+config; and a ``DEFAULTS`` workflow missing from the injected ``workflows`` mapping raises
+``ChainFieldError`` rather than producing an ``Issue``.
+
 The hand-mutated cases all start from :data:`VALID_CHAINS` and break exactly one rule, so
 a validator that ignored its input would fail the "no issues" half rather than pass
 vacuously. ``tests/test_target_config.py`` owns the JSON-Schema half of the block shape.
@@ -34,6 +41,7 @@ import copy
 import inspect
 import random
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 import pytest
@@ -42,7 +50,9 @@ import yaml
 from aidw.chain_registry import (
     BUILTIN_TOKENS,
     CHAIN_KEYS,
+    ENGINE_SUPPLIED,
     GATE_NAMES,
+    GATE_PARAMETERS,
     INPUT_TYPES,
     ON_UNMET,
     REQUIRES_KEYS,
@@ -57,6 +67,7 @@ from aidw.chain_registry import (
     ChainInput,
     StepDefinition,
     UnknownChainError,
+    _accepted_args,
     load_chains,
 )
 from aidw.config import ERROR, Issue
@@ -67,10 +78,74 @@ from aidw.workflows import approve as approve_workflow
 from aidw.workflows import fix as fix_workflow
 from aidw.workflows import implement as implement_workflow
 from aidw.workflows import prompt as prompt_workflow
+from aidw.workflows import review as review_workflow
 
 #: The chain name every case below uses, so an expected dotted path reads as the declared
 #: one (``chains.deliver.steps[1].args``).
 CHAIN = "deliver"
+
+#: The five workflow modules, keyed by the registry name a chain declares. The real mapping
+#: the loader is injected with (``aidw/chain_registry.py`` may not import a workflow module —
+#: the workflows import the config/runner layer, so that direction cycles). Importing them
+#: *here* is the precedent the four-gate-names pin already set.
+WORKFLOWS: dict[str, Any] = {
+    "prompt": prompt_workflow,
+    "implement": implement_workflow,
+    "review": review_workflow,
+    "fix": fix_workflow,
+    "approve": approve_workflow,
+}
+
+#: One hand-calculated accepted set per workflow: its ``run()`` keyword parameters minus
+#: :data:`ENGINE_SUPPLIED`. These are **literals, never derived live from
+#: ``inspect.signature``** in the pin test below — both sides of such a comparison move
+#: together when a workflow's signature grows, which would let §4.2's growth rule pass
+#: silently. A workflow that adds a parameter therefore fails the pin test until its line
+#: here is updated deliberately.
+ACCEPTED_BY_WORKFLOW: dict[str, frozenset[str]] = {
+    # prompt.run: phase, epic, task, repo, aidt, workspace, label, approve_all, skip_gates,
+    # deny_gates, gate_default, require_approval, strict, dry_run, no_fetch,
+    # allow_incomplete_prereqs, max_revisions, resume, from_stage, from_prompt, stream.
+    "prompt": frozenset(
+        {
+            "allow_incomplete_prereqs",
+            "epic",
+            "from_prompt",
+            "from_stage",
+            "label",
+            "max_revisions",
+            "no_fetch",
+            "phase",
+            "require_approval",
+            "resume",
+            "strict",
+            "task",
+        }
+    ),
+    # implement.run: task_prompt_path, repo, aidt, workspace, pr, resume, from_stage,
+    # parallel, approve_all, skip_gates, deny_gates, gate_default, strict, dry_run, stream.
+    "implement": frozenset(
+        {
+            "from_stage",
+            "parallel",
+            "pr",
+            "resume",
+            "strict",
+            "task_prompt_path",
+        }
+    ),
+    # review.run: pr, repo, aidt, workspace, approve_all, strict, dry_run, force_model,
+    # stream — no skip_gates/deny_gates/gate_default, which is the intersection case.
+    "review": frozenset({"force_model", "pr", "strict"}),
+    # fix.run: pr, repo, aidt, workspace, max_iterations, fix_batch, approve_all, skip_gates,
+    # deny_gates, gate_default, strict, dry_run, force_model, stream.
+    "fix": frozenset(
+        {"fix_batch", "force_model", "max_iterations", "pr", "strict"}
+    ),
+    # approve.run: pr, repo, aidt, workspace, approve_all, skip_gates, deny_gates,
+    # gate_default, strict, dry_run, stream.
+    "approve": frozenset({"pr", "strict"}),
+}
 
 #: A **valid** chain block covering all three step types, a token in ``args``, a built-in
 #: precondition, a script step with ``cwd``/``env``/``artifacts`` and all four input types.
@@ -87,11 +162,14 @@ VALID_CHAINS: dict[str, Any] = {
             {
                 "id": "implement",
                 "workflow": "implement",
+                # Every key here is one `implement.run()` accepts (C3.2, §4.2): a declared
+                # `$input` token, a built-in token, and two literals. `repo`/`dry_run`
+                # would be engine-supplied keys and are refused.
                 "args": {
-                    "phase": "$input.task",
+                    "task_prompt_path": "$input.task",
                     "pr": "pr_number",
-                    "dry_run": "$input.dry_run",
-                    "iterations": 3,
+                    "resume": False,
+                    "strict": False,
                 },
                 "gates": {"approve-implementation-pr": "approve"},
                 "requires": [{"token": "$input.spec"}],
@@ -126,8 +204,14 @@ def _declared() -> dict[str, Any]:
     return copy.deepcopy(VALID_CHAINS)
 
 
-def _load(chains: Any) -> tuple[dict[str, ChainDefinition] | None, list[Issue]]:
-    return load_chains(TargetConfig(schema_version=2, chains=chains), workflows={})
+def _load(
+    chains: Any, workflows: Mapping[str, Any] | None = None
+) -> tuple[dict[str, ChainDefinition] | None, list[Issue]]:
+    """Load with the real five-module mapping (C3.2: the seam is now consumed)."""
+    return load_chains(
+        TargetConfig(schema_version=2, chains=chains),
+        workflows=WORKFLOWS if workflows is None else workflows,
+    )
 
 
 def _chain(chains: dict[str, Any]) -> dict[str, Any]:
@@ -252,8 +336,10 @@ PATH_CASES: tuple[tuple[str, _MUTATION, str], ...] = (
         f"chains.{CHAIN}.steps[0].args",
     ),
     (
+        # An *accepted* key, so only the malformed-token rule can report (an unknown key
+        # would be a second, different issue — §4.2's).
         "step-arg-token",
-        _update(_step_path(0, "args"), phase="docs/$input.task/x.md"),
+        _update(_step_path(0, "args"), task_prompt_path="docs/$input.task/x.md"),
         f"chains.{CHAIN}.steps[0].args",
     ),
     (
@@ -375,35 +461,35 @@ def test_load_chains_does_not_re_check_the_schema_version_gate() -> None:
     """
     declared = _declared()
     chains, issues = load_chains(
-        TargetConfig(schema_version=1, chains=declared), workflows={}
+        TargetConfig(schema_version=1, chains=declared), workflows=WORKFLOWS
     )
     assert issues == []
     assert chains is not None and list(chains) == [CHAIN]
 
 
-def test_the_workflows_seam_is_accepted_and_deliberately_unused() -> None:
-    """Requirement 1: ``workflows`` exists for C3.2's ``inspect.signature`` and is inert here.
+def test_the_workflows_seam_is_keyword_only_required_and_consumed() -> None:
+    """Requirements 1/5: the seam C3.1 left inert is now the source of truth.
 
-    Dropping the parameter would move C3.2's callers; *using* it here would start C3.2.
-    Passing an arbitrary mapping therefore cannot change a load's outcome.
+    It stays keyword-only and required (C3.2's callers were written against that shape), and
+    consuming it means the mapping decides what loads: the real five modules load the valid
+    fixture, while a mapping that omits a name the registry declares is a caller bug and
+    raises rather than loading something it cannot run.
     """
-    from aidw.chain_registry import load_chains as _load_chains
-
-    parameters = inspect.signature(_load_chains).parameters
+    parameters = inspect.signature(load_chains).parameters
     assert list(parameters) == ["config", "workflows"]
     assert parameters["workflows"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["workflows"].default is inspect.Parameter.empty
 
-    declared = _declared()
-    without, without_issues = load_chains(
-        TargetConfig(schema_version=2, chains=declared), workflows={}
-    )
-    with_seam, with_issues = load_chains(
-        TargetConfig(schema_version=2, chains=declared),
-        workflows={"implement": object(), "no-such-workflow": object()},
-    )
-    assert without_issues == with_issues == []
-    assert without == with_seam
+    loaded, issues = _load(_declared())
+    assert issues == [] and loaded is not None
+
+    missing = {
+        name: module for name, module in WORKFLOWS.items() if name != "implement"
+    }
+    with pytest.raises(ChainFieldError):
+        load_chains(
+            TargetConfig(schema_version=2, chains=_declared()), workflows=missing
+        )
 
 
 def test_a_non_string_chain_name_is_refused_once() -> None:
@@ -490,6 +576,9 @@ def test_a_workflow_names_a_stage_registry_key_not_the_command_spelling() -> Non
 
     correct = _declared()
     _set(_step_path(0, "workflow"), "approve")(correct)
+    # `approve.run()` accepts {pr, strict}, so the implement-shaped args are replaced
+    # (C3.2, §4.2): only the workflow-name rule is under test here.
+    _set(_step_path(0, "args"), {"pr": 7})(correct)
     assert _load(correct)[1] == []
 
     command = _declared()
@@ -940,6 +1029,317 @@ def test_the_four_gate_names_are_pinned_against_the_workflows_own_constants() ->
 
 
 # --------------------------------------------------------------------------- #
+# 07-C3.2 — `args:` keys against the real workflow signatures
+# (§4.2, design §17 Z42)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_injected_mapping_covers_every_registered_workflow() -> None:
+    """The fixture is the registry: five modules, keyed as a chain declares them."""
+    assert set(WORKFLOWS) == set(DEFAULTS)
+    assert all(callable(module.run) for module in WORKFLOWS.values())
+
+
+def test_the_accepted_key_table_is_hand_calculated_for_all_five_workflows() -> None:
+    """§4.2/Z42: pin every accepted set against a hand-written literal, and nothing else.
+
+    The expectation on the right is typed (:data:`ACCEPTED_BY_WORKFLOW`), never derived
+    live from ``inspect.signature``: a derived comparison would move both sides together the
+    moment a workflow grows a parameter, so a grown *caller-supplied* parameter would become
+    settable by config silently. One table, so the update is one deliberate line.
+    """
+    derived = {name: _accepted_args(module.run) for name, module in WORKFLOWS.items()}
+    assert derived == ACCEPTED_BY_WORKFLOW
+
+    # `prompt` keeps 12 accepted names after the engine-supplied exclusion; a refusal
+    # message names all of them (never truncated).
+    assert len(ACCEPTED_BY_WORKFLOW["prompt"]) == 12
+    # The hand calculation the intersection case rests on:
+    # review.run = pr, repo, aidt, workspace, approve_all, strict, dry_run, force_model,
+    # stream → accepted {pr, strict, force_model}.
+    assert ACCEPTED_BY_WORKFLOW["review"] == frozenset({"pr", "strict", "force_model"})
+    # No accepted set shares a name with the engine-supplied set — the subtraction is total.
+    for accepted in ACCEPTED_BY_WORKFLOW.values():
+        assert accepted.isdisjoint(ENGINE_SUPPLIED)
+
+
+def test_signature_inspection_is_confined_to_accepted_args() -> None:
+    """Requirement 1: signature extraction has exactly one implementation site."""
+    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
+    parents: dict[ast.AST, ast.AST] = {
+        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
+    }
+    callers: list[str] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "inspect"
+            and node.func.attr == "signature"
+        ):
+            continue
+        owner: ast.AST = node
+        while not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner = parents[owner]
+        callers.append(owner.name)
+    assert callers == ["_accepted_args"]
+
+
+def test_the_engine_supplied_set_is_the_nine_names() -> None:
+    """Z42: the nine caller-owned names, with the four gate parameters a subset."""
+    assert ENGINE_SUPPLIED == frozenset(
+        {
+            "repo",
+            "aidt",
+            "workspace",
+            "approve_all",
+            "skip_gates",
+            "deny_gates",
+            "gate_default",
+            "dry_run",
+            "stream",
+        }
+    )
+    assert len(ENGINE_SUPPLIED) == 9
+    assert GATE_PARAMETERS == frozenset(
+        {"approve_all", "skip_gates", "deny_gates", "gate_default"}
+    )
+    assert GATE_PARAMETERS < ENGINE_SUPPLIED
+    # The five non-gate names: the three roots plus the two mode/display flags.
+    assert ENGINE_SUPPLIED - GATE_PARAMETERS == frozenset(
+        {"repo", "aidt", "workspace", "dry_run", "stream"}
+    )
+
+
+def test_an_args_key_the_workflow_does_not_accept_is_refused() -> None:
+    """Requirement 3: an unknown key is one issue naming the step, the key and the set."""
+    chains = _declared()
+    _set(_step_path(0, "id"), "author")(chains)  # distinct from the workflow name
+    _update(_step_path(0, "args"), phase="07")(chains)  # implement.run has no `phase`
+
+    issue = _assert_one(chains, f"chains.{CHAIN}.steps[0].args.phase")
+    assert "`author`" in issue.message  # the step id
+    assert "`phase`" in issue.message  # the key
+    assert "`implement.run()`" in issue.message
+    assert "no such keyword parameter" in issue.message
+    for accepted in ACCEPTED_BY_WORKFLOW["implement"]:
+        assert f"`{accepted}`" in issue.message, accepted
+    # Never the aggregated `…args` path the value-token errors use.
+    assert not issue.source.endswith(".args")
+
+
+#: One case per engine-supplied name: the name, a workflow that actually declares it (so the
+#: refusal is §4.2's engine-supplied rule, not an unknown key) and whether the message must
+#: name the owning `gates:` key. `review` has no `skip_gates`/`deny_gates`/`gate_default`, so
+#: those cases use a workflow that has them.
+ENGINE_SUPPLIED_CASES: tuple[tuple[str, str, bool], ...] = (
+    ("repo", "implement", False),
+    ("aidt", "prompt", False),
+    ("workspace", "review", False),
+    ("dry_run", "fix", False),
+    ("stream", "approve", False),
+    ("approve_all", "review", True),
+    ("skip_gates", "implement", True),
+    ("deny_gates", "fix", True),
+    ("gate_default", "approve", True),
+)
+
+
+def test_every_engine_supplied_name_has_a_declaring_workflow_case() -> None:
+    """Non-vacuity: the table covers the nine names, each on a workflow that declares it."""
+    assert {key for key, _, _ in ENGINE_SUPPLIED_CASES} == ENGINE_SUPPLIED
+    for key, workflow, names_gates in ENGINE_SUPPLIED_CASES:
+        parameters = inspect.signature(WORKFLOWS[workflow].run).parameters
+        assert key in parameters, (key, workflow)
+        # A gate parameter is refused with its owner named; the five others without.
+        assert names_gates is (key in GATE_PARAMETERS), key
+
+
+@pytest.mark.parametrize(
+    ("key", "workflow", "names_gates"),
+    ENGINE_SUPPLIED_CASES,
+    ids=[key for key, _, _ in ENGINE_SUPPLIED_CASES],
+)
+def test_each_engine_supplied_arg_is_refused_in_its_own_issue(
+    key: str, workflow: str, names_gates: bool
+) -> None:
+    """Requirement 3: nine refusals, one per key, and `gates:` named for the four."""
+    chains = _declared()
+    _set(_step_path(0, "workflow"), workflow)(chains)
+    _set(_step_path(0, "id"), "author")(chains)
+    _set(_step_path(0, "args"), {key: "x"})(chains)
+
+    issue = _assert_one(chains, f"chains.{CHAIN}.steps[0].args.{key}")
+    assert "`author`" in issue.message
+    assert f"`{key}`" in issue.message
+    for accepted in ACCEPTED_BY_WORKFLOW[workflow]:
+        assert f"`{accepted}`" in issue.message, accepted
+    assert "supplied" in issue.message
+    # The gate parameters point at the only channel that owns them.
+    assert ("`gates:`" in issue.message) is names_gates, issue.message
+
+
+def test_a_gate_parameter_review_does_not_declare_is_still_refused() -> None:
+    """Requirement 3 (intersection): `review` has no `skip_gates`, so the one check refuses.
+
+    Hand-calculated: ``review.run`` declares ``pr, repo, aidt, workspace, approve_all,
+    strict, dry_run, force_model, stream``, so its accepted set is ``{pr, strict,
+    force_model}``. ``skip_gates``/``deny_gates``/``gate_default`` are *not* engine-supplied
+    for it (the intersection is empty), and no `review` special case exists: the derived-set
+    subtraction is the whole rule.
+    """
+    for key in ("skip_gates", "deny_gates", "gate_default"):
+        assert key not in ACCEPTED_BY_WORKFLOW["review"], key
+
+        chains = _declared()
+        _set(_step_path(0, "workflow"), "review")(chains)
+        _set(_step_path(0, "id"), "rev")(chains)
+        _set(_step_path(0, "args"), {"pr": 7, key: "x"})(chains)
+
+        issue = _assert_one(chains, f"chains.{CHAIN}.steps[0].args.{key}")
+        assert "`rev`" in issue.message
+        assert "`force_model`" in issue.message
+        assert "`pr`" in issue.message and "`strict`" in issue.message
+
+
+def test_a_chain_may_supply_a_subset_of_the_accepted_keywords() -> None:
+    """Requirement 4: one-directional — the workflow's own defaults fill the rest."""
+    subsets: tuple[frozenset[str], ...] = (
+        frozenset(),
+        frozenset({"pr"}),
+        frozenset({"pr", "strict"}),
+        ACCEPTED_BY_WORKFLOW["prompt"],
+    )
+    for keys in subsets:
+        for workflow in ("prompt", "implement"):
+            chains = _declared()
+            _set(_step_path(0, "workflow"), workflow)(chains)
+            _set(_step_path(0, "id"), "first")(chains)
+            usable = ACCEPTED_BY_WORKFLOW[workflow]
+            _set(_step_path(0, "args"), {key: "x" for key in keys if key in usable})(
+                chains
+            )
+            loaded, issues = _load(chains)
+            assert issues == [], (workflow, keys, [str(i) for i in issues])
+            assert loaded is not None
+
+
+#: A stand-in workflow ``run()``: two keys a chain may set, two the engine owns.
+def _stub_run(
+    *, pr: int, repo: Any, dry_run: bool = False, strict: bool = False
+) -> None:
+    """A synthetic ``run()`` with ``{pr, strict}`` accepted."""
+
+
+#: The same callable after its signature grew a **caller-supplied** parameter.
+def _grown_run(
+    *,
+    pr: int,
+    repo: Any,
+    dry_run: bool = False,
+    strict: bool = False,
+    worker_tag: str = "",
+) -> None:
+    """The grown signature: ``{pr, strict, worker_tag}`` accepted."""
+
+
+def test_a_synthetic_growth_moves_the_derived_set_and_the_loader_follows() -> None:
+    """Requirement 4: the derivation is live — growth is caught, never silently exposed.
+
+    The real-workflow half of the growth rule is the hand-calculated table above (a grown
+    caller-supplied parameter fails it loudly). This half proves refusal and admission both
+    read the **injected** module's signature: a stub injected under a registry name can
+    accept a brand-new keyword, and a keyword it lacks is refused with *its* accepted set.
+    """
+    assert _accepted_args(_stub_run) == frozenset({"pr", "strict"})
+    assert _accepted_args(_grown_run) == frozenset({"pr", "strict", "worker_tag"})
+    # The engine-supplied subtraction still applies to the grown signature.
+    assert "repo" not in _accepted_args(_grown_run)
+    assert "dry_run" not in _accepted_args(_grown_run)
+
+    grown = dict(WORKFLOWS) | {"implement": SimpleNamespace(run=_grown_run)}
+    chains = _declared()
+    _set(_step_path(0, "args"), {"pr": 7, "worker_tag": "w-1"})(chains)
+    loaded, issues = _load(chains, grown)
+    assert issues == [] and loaded is not None
+
+    stub_only = dict(WORKFLOWS) | {"implement": SimpleNamespace(run=_stub_run)}
+    chains = _declared()
+    _set(_step_path(0, "id"), "author")(chains)
+    _set(_step_path(0, "args"), {"worker_tag": "w-1"})(chains)
+    loaded, issues = _load(chains, stub_only)
+    assert loaded is None
+    issue = _only(issues)
+    assert issue.source == f"chains.{CHAIN}.steps[0].args.worker_tag"
+    assert "`worker_tag`" in issue.message
+    # The **stub's** accepted set, not the real `implement` workflow's.
+    assert "`pr`, `strict`" in issue.message, issue.message
+    assert "`task_prompt_path`" not in issue.message
+
+
+def test_a_declared_workflow_absent_from_the_injected_mapping_raises() -> None:
+    """Requirement 5: a caller contract violation is `ChainFieldError`, never an `Issue`."""
+    chains = _declared()
+    _set(_step_path(0, "workflow"), "review")(chains)
+    _set(_step_path(0, "args"), {"pr": 7})(chains)
+    missing = {
+        name: module for name, module in WORKFLOWS.items() if name != "review"
+    }
+
+    with pytest.raises(ChainFieldError) as raised:
+        load_chains(TargetConfig(schema_version=2, chains=chains), workflows=missing)
+    message = str(raised.value)
+    assert "review" in message
+    assert "does not provide" in message
+    assert isinstance(raised.value, ChainError)
+
+
+def test_the_missing_mapping_raise_is_eager_but_a_renamed_workflow_is_an_issue() -> None:
+    """Requirement 5 precedence: the non-`DEFAULTS` name `Issue` fires first and wins.
+
+    A renamed workflow must still refuse at exit 2 as a formatted issue; only a name that
+    passed that check reaches the mapping lookup, and there the raise is immediate (a later
+    step's issue cannot delay it).
+    """
+    renamed = _declared()
+    _set(_step_path(0, "workflow"), "assess")(renamed)
+    _update(_step_path(2, "script"), shell=True)(renamed)
+    loaded, issues = load_chains(
+        TargetConfig(schema_version=2, chains=renamed), workflows={}
+    )
+    assert loaded is None
+    assert [issue.source for issue in issues] == [
+        f"chains.{CHAIN}.steps[0].workflow",
+        f"chains.{CHAIN}.steps[2].script",
+    ]
+
+    eager = _declared()
+    _update(_step_path(2, "script"), shell=True)(eager)
+    with pytest.raises(ChainFieldError):
+        load_chains(TargetConfig(schema_version=2, chains=eager), workflows={})
+
+
+def test_an_args_key_issue_is_one_per_key_never_aggregated() -> None:
+    """Requirement 3: three bad keys are three issues on three own paths."""
+    chains = _declared()
+    _set(_step_path(0, "workflow"), "review")(chains)
+    _set(
+        _step_path(0, "args"),
+        {"pr": 7, "phase": "07", "repo": "owner/name", "skip_gates": "x"},
+    )(chains)
+
+    loaded, issues = _load(chains)
+    assert loaded is None
+    assert [issue.source for issue in issues] == [
+        f"chains.{CHAIN}.steps[0].args.phase",
+        f"chains.{CHAIN}.steps[0].args.repo",
+        f"chains.{CHAIN}.steps[0].args.skip_gates",
+    ]
+    assert all(issue.level == ERROR for issue in issues)
+
+
+# --------------------------------------------------------------------------- #
 # Requirement 8 — token shape is a load-time rule
 # --------------------------------------------------------------------------- #
 
@@ -986,21 +1386,27 @@ MALFORMED_ARG_TOKENS: tuple[str, ...] = tuple(
 def test_an_args_value_that_tries_to_be_a_token_is_refused(value: str) -> None:
     """§5.2: a token inside a larger literal (or an expression) is never a token."""
     chains = _declared()
-    _update(_step_path(0, "args"), phase=value)(chains)
+    _update(_step_path(0, "args"), task_prompt_path=value)(chains)
 
     issue = _assert_one(chains, f"chains.{CHAIN}.steps[0].args")
     assert value in issue.message
 
 
 def test_an_args_literal_is_not_treated_as_a_token() -> None:
-    """§4.2: a workflow argument may be a plain literal; only token attempts are inspected."""
+    """§4.2: a workflow argument may be a plain literal; only token attempts are inspected.
+
+    Every key here is one ``implement.run()`` accepts (C3.2's §4.2 rule), so this test
+    isolates the token rule from the signature rule.
+    """
     chains = _declared()
     _update(
         _step_path(0, "args"),
-        base_branch="main",
-        max_revisions=3,
-        force=False,
-        label="7 - Configurable chains",
+        task_prompt_path="docs/task-prompts/07-x.md",
+        pr=7,
+        resume=False,
+        strict=True,
+        from_stage="test",
+        parallel=False,
     )(chains)
 
     assert _load(chains)[1] == []
@@ -1018,7 +1424,7 @@ def test_an_input_token_must_name_a_declared_input() -> None:
     """§5.2: ``$input`` naming an undeclared input is refused at load."""
     for field, setter in (
         ("requires", _set(_step_path(1, "requires"), [{"token": "$input.unknown"}])),
-        ("args", _update(_step_path(0, "args"), phase="$input.unknown")),
+        ("args", _update(_step_path(0, "args"), task_prompt_path="$input.unknown")),
     ):
         chains = _declared()
         setter(chains)
@@ -1198,8 +1604,10 @@ def test_every_hand_mutated_break_is_non_vacuous() -> None:
         assert issue.message, name
 
 
-def test_the_reserved_exception_types_exist_and_none_is_raised() -> None:
-    """Requirement 1: the hierarchy mirrors ``stage_registry`` and is reserved in C3.1."""
+def test_the_reserved_exception_types_exist_and_only_the_caller_bug_raises() -> None:
+    """Requirement 1/5: the hierarchy mirrors ``stage_registry``; only §4.2's raise fires."""
+    # C3.2's one raise site is the missing-`workflows`-entry caller bug (§4.2 test below);
+    # every *config* violation in this table is still a returned `Issue`.
     assert issubclass(ChainError, ValueError)
     assert issubclass(UnknownChainError, ChainError)
     assert issubclass(ChainFieldError, ChainError)
@@ -1233,10 +1641,15 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def test_the_module_imports_only_config_and_stage_registry() -> None:
-    """Done-when: no workflow module, no target-config module, no I/O module."""
+    """Done-when: no workflow module, no target-config module, no I/O module.
+
+    C3.2 admits ``inspect`` (the signature seam) and nothing else: the comparison is by
+    equality, so a second standard-library import is a failure, not a note.
+    """
     assert _imported_modules(MODULE_PATH) == {
         "__future__",
         "dataclasses",
+        "inspect",
         "types",
         "typing",
         "aidw.config",
@@ -1313,15 +1726,24 @@ def _property_mutations(
                 f"chains.{chain_name}.steps[0].gate",
             )
         )
-        # A malformed token in an args value.
+
+        # An unknown `args:` key — C3.2's rule, on the key's own path.
         mutations.append(
             (
                 lambda c: c[chain_name]["steps"][0]
                 .setdefault("args", {})
-                .update(phase="$input.n + 1"),
-                f"chains.{chain_name}.steps[0].args",
+                .update(not_a_keyword=1),
+                f"chains.{chain_name}.steps[0].args.not_a_keyword",
             )
         )
+
+        # A malformed token in an *accepted* args value, so only §5.2's rule reports.
+        def _malformed_token(c: dict[str, Any], name: str = chain_name) -> None:
+            workflow = c[name]["steps"][0]["workflow"]
+            key = sorted(ACCEPTED_BY_WORKFLOW[workflow])[0]
+            c[name]["steps"][0].setdefault("args", {}).update({key: "$input.n + 1"})
+
+        mutations.append((_malformed_token, f"chains.{chain_name}.steps[0].args"))
     else:
         # `args:` on a non-workflow step is dead config, refused on its own field.
         mutations.append(
@@ -1359,11 +1781,16 @@ def _random_chain(rng: random.Random) -> dict[str, Any]:
                 | ({"on_unmet": rng.choice(ON_UNMET)} if rng.random() < 0.5 else {})
             ]
         if step_type == "workflow":
-            step["workflow"] = rng.choice(sorted(DEFAULTS))
+            workflow = rng.choice(sorted(DEFAULTS))
+            step["workflow"] = workflow
             if rng.random() < 0.6:
+                # Only keys `workflow.run()` accepts (C3.2, §4.2) — a token value or a
+                # plain literal, from the hand-calculated accepted set above.
+                accepted = sorted(ACCEPTED_BY_WORKFLOW[workflow])
+                keys = rng.sample(accepted, rng.randint(1, min(2, len(accepted))))
                 step["args"] = {
-                    "phase": rng.choice(available),
-                    "iterations": rng.randint(1, 5),
+                    key: rng.choice(available) if rng.random() < 0.5 else "main"
+                    for key in keys
                 }
             if rng.random() < 0.5:
                 step["gates"] = {rng.choice(GATE_NAMES): rng.choice(["approve", "ask"])}
