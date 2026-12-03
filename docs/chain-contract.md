@@ -318,11 +318,19 @@ unconditionally and reproduces today's decision-I1 behaviour, including the
 `allow_unattended_gates: true`, and then produces one `aidw doctor` WARN naming the chain and
 the gate. That is the whole exception: the flag never makes any *other* gate approvable, it
 licenses exactly those three, and it is the reason the toolkit can still promise that a chain
-cannot publish a PR or push to one unattended by default. The flag's position in the config
-tree and its entry in the field inventory are `docs/target-repo-config.md`'s; the predicate
-itself is one function shared by the loader and `aidw doctor`, so the warning and the refusal
-cannot drift. `deny` still wins over an approval: `--deny-gates approve-followups` continues to
-refuse the auto-approval.
+cannot publish a PR or push to one unattended by default. The flag is the **top-level** key
+`allow_unattended_gates: true`, declared beside `chains:` and **repo-wide** rather than per
+chain or per step, so one reviewable line licenses the three protected gates for the whole
+repository; like `chains:` it requires `schema_version: 2` (§2.2), so an older toolkit refuses
+a file that depends on v2 semantics instead of failing on an unknown key. Its three homes move
+as one change, never separately: `TOP_LEVEL_KEYS` in `aidw/target_config.py`, the top-level
+`properties` node in `docs/schema/aidw-config.schema.json`, and the `docs/target-repo-config.md`
+field-inventory row with its `EXPECTED_DEFAULTS` entry — because
+`tests/test_target_repo_config_doc.py` pins that inventory to exactly the keys the loader
+accepts, a documented-but-unaccepted key (or the reverse) is a red gate rather than a wording
+choice. The predicate itself is one function shared by the loader and `aidw doctor`, so the
+warning and the refusal cannot drift. `deny` still wins over an approval: `--deny-gates
+approve-followups` continues to refuse the auto-approval.
 
 ## 8. The chain record
 
