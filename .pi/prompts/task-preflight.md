@@ -1,5 +1,5 @@
 ---
-description: Preflight one roadmap task before `aidw prompt` renders its prompt — verify its citations, premises and prerequisites against this repository, return a readiness verdict with the blockers named, and save the report to docs/implementation-results/<phase>-<task>/preflight.md
+description: Preflight one roadmap task before `aidw prompt` renders its prompt — verify its citations, premises and prerequisites against this repository, return a readiness verdict with the blockers named, save the report to docs/implementation-results/<phase>-<task>/preflight.md, and then ask the owner whatever decision the verdict could not make itself
 argument-hint: "<phase> <task> [focus]"
 ---
 
@@ -24,7 +24,8 @@ for human-run diagnostics, and this file is the second kind. It must never be ad
 - **Diagnose, do not fix.** Do not implement, do not author the prompt, do not record
   implementation results, and **do not edit the roadmap entry** — `docs/tasks/*.md` is byte-
   exclusively owned by `update-roadmap` (`I7`), design §17 Z13 and `aidw/conventions.md`. When a
-  finding needs one, propose the exact text and stop.
+  finding needs one, propose the exact text and stop. Asking the owner to settle a decision (§10) is
+  in scope and is not fixing: the answer is recorded in the report, never applied to the roadmap.
 - **Never assert a state from memory.** Every claim carries `path:line`, a spec quote, or a
   command you actually ran. "The tests pass" is not evidence; the command and its output are.
 - **Record what held, not only what broke.** The premises you checked and found correct are half
@@ -33,9 +34,12 @@ for human-run diagnostics, and this file is the second kind. It must never be ad
   clean`, force-push, merge, or commit. This repo never merges a PR; the delivery pipeline does.
 - **Read-only outside the repo's tracked files.** `gh` only for reads. Run state (`runs/`,
   `.aidw/`) is machine-local and never committed. Exactly **one** write is this prompt's own:
-  the preflight report at `docs/implementation-results/<phase>-<task>/preflight.md` (§9). Every
-  other path is read-only, and one write means one file — creating its directory is the only
-  other filesystem mutation permitted.
+  the preflight report at `docs/implementation-results/<phase>-<task>/preflight.md` (§9, which §10
+  may update in place). Every other path is read-only, and one write means one file — creating its
+  directory is the only other filesystem mutation permitted — **unless** the owner answers a §10
+  question by asking for the changes to be made: then, and only then, the amendment texts the
+  report proposed may be written to a branch and committed there (never to `main`, never pushed,
+  never merged), and nothing else.
 - **Never invoke a real Pi model.** No `aidw <workflow>` run without `--dry-run`, no
   `aidw exec`, no plain `pi`. A preflight that spends tokens has already failed its own rule.
 
@@ -276,14 +280,15 @@ One of four, stated in the first line of the report:
 - **READY WITH NOTES** — buildable now; stale text or traps to carry into the prompt.
 - **NEEDS A DECISION FIRST** — the specs do not fix a decision the implementation needs. Name
   the decision, the section of `design.md` (or of `docs/chain-contract.md`) that must state it,
-  and the §17 row — next free `Z` — that must record it. Do not settle it here.
+  and the §17 row — next free `Z` — that must record it. Do not settle it here — §10 asks the
+  owner and records their answer.
 - **BLOCKED** — a prerequisite is unticked, a cited section is missing, or a premise is false in
   a way the task cannot work around.
 
 ## 8. Deliver
 
 These eight items are streamed to the screen, in this order; §9 then persists the same report to
-the task's implementation-results folder.
+the task's implementation-results folder, and §10 asks the decisions the pass could not make.
 
 1. **Verdict**, then a one-paragraph why.
 2. **Findings table** (§5's classes), every row with evidence.
@@ -361,6 +366,9 @@ Rules for this file:
   and `docs/tasks/*.md` to `update-roadmap`; nothing in AIDW reads or writes `preflight.md`. Never
   edit either neighbour to mention it, and never add it to a conventions list, an inventory
   (`REQUIRED_PROMPTS`) or a drift-checked document.
+- **§10 edits this file in place.** A recorded decision is an added `## Decision` section and one
+  `- Decision:` header line in the *same* file — never a second path, a second file or an appendix
+  under another directory.
 - **Never commit it, and never let it contaminate the report.** §0's `git status --short`
   describes the tree *before* this run; the new untracked path is this prompt's own output, so do
   not list it as an environment finding, and do not stage, commit or push it.
@@ -368,6 +376,63 @@ Rules for this file:
 Name the path once in the chat, with the verdict: `saved to
 docs/implementation-results/07-C3.1/preflight.md`. If the write fails, say so and paste the
 real error — a silent failure leaves the reader believing a file exists.
+
+## 10. Ask the decisions, then record the answers
+
+A report that says **NEEDS A DECISION FIRST** and then stops has done half its job. The owner is the
+only one who can settle it, the next run pays for the whole pass again, and the decision is exactly
+the kind of thing that gets lost in a scrollback. So once §8 is streamed and §9 is written, ask
+**one** message of questions — never a second investigation, never a question the tree already
+answers.
+
+**What gets a question, and what does not.**
+
+| Finding | Ask? |
+|---|---|
+| *Owner decision* — two settled sections disagree, or a term like "non-accepted" is undefined | **Yes**, always; this is what the verdict is named after |
+| *Spec silence* on a mechanism the implementation must pick (a missing-mapping case, a precedence rule) | **Yes** |
+| *Stale task text*, a wrong citation, a missing `Gate impact:` line | Only when the fix has a genuine choice (which of two citations, which of two homes); a mechanical correction gets no question |
+| A trap or fixture re-baseline | Only when including or excluding it changes the verdict, or when the owner's answer decides whether the task is buildable |
+| **BLOCKED** — unticked prerequisite, missing cited section, false premise | No question: say what must happen first. There is nothing for the owner to decide |
+| Anything the preflight itself settled — `--dry-run` output, a `path:line`, a command | No |
+
+**How to ask.** One numbered list, at most five questions, each of this shape:
+
+```text
+1. <the decision, in one sentence> — blocks: <what the task cannot write without it>
+   A) <option>  cost: <what it forecloses, what it costs to maintain, who lives with it>
+   B) <option>  cost: …
+   → recommended: <A|B>, because <the evidence, not a preference>
+```
+
+Rules for the questions:
+
+- **Options come from the report**, not from new research. Each carries its real cost, and the
+  reading the specs already imply is labelled as such rather than offered as neutral.
+- **Give a recommendation** and say what it rests on (`path:line`, a spec quote, a command). An
+  owner choosing between unlabelled options is being asked to redo the preflight.
+- **One decision per question.** Never split one across two, never ask one whose answer only
+  changes wording, and never ask what a `Tests:` row or a fixture already implies.
+- **Say what is already settled**, in one line after the list, so the owner knows the list is
+  complete.
+- **When nothing needs deciding**, say exactly that — "no decision needed; the proposals are
+  mechanical" — and stop. A **READY** or **READY WITH NOTES** run always ends here.
+
+**After the owner answers** — in the same run, or when they reply later:
+
+- **Restate the choice in one line**, then record it in `preflight.md` (same file, edited in place):
+  a `## Decision` section with the date, the owner, the chosen option, the rejected ones and why,
+  and the exact texts to apply. Keep the header's verdict line — it describes the tree the pass
+  judged — and add `- Decision: <option> — <one line>` plus what clears the verdict ("merge the
+  amendment and the entry correction; the entry is then READY").
+- **Do not apply what the answer does not license**, and never apply the roadmap entry: §5's rule
+  and `I7`'s ownership do not soften because the owner spoke. When the owner says "make the
+  changes" to the spec, the maximum is the amendments the report proposed — a `design.md` §17 row,
+  a `docs/chain-contract.md` §N paragraph, the entry text — on a **branch**, committed there, never
+  on `main`, never pushed, never merged, with the files and the commit named back to the owner.
+- **If the answer is "not yet"**, leave the report as written and say the verdict stands.
+- **On a later re-run**, re-derive the decision section from the tree: if the spec now carries the
+  rule, say so and record that the earlier decision was applied instead of asking again.
 
 ## Recurring failure modes this prompt exists to catch
 
@@ -391,7 +456,8 @@ real error — a silent failure leaves the reader believing a file exists.
   results. Writing `preflight.md` (§9) is not recording implementation results: that is
   `build-results.md`, and this prompt never creates, edits or mentions it.
 - Do not resolve an ambiguous spec by choosing the reading the code already has — that is the
-  failure this preflight exists to prevent.
+  failure this preflight exists to prevent. Ask the owner in §10 and record the answer; asking is
+  not the same as settling it yourself.
 - Do not run the full suite, `uv run aidw doctor` or any workflow for real "to check the repo is
   healthy"; run only the commands a finding needs, and only `--dry-run` for workflows.
 - Do not preflight an already-implemented task — preflight a **future** one.
