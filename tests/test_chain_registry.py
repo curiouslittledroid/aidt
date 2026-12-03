@@ -54,6 +54,7 @@ from aidw.chain_registry import (
     ENGINE_SUPPLIED,
     GATE_NAMES,
     GATE_PARAMETERS,
+    PROTECTED_GATE_NAMES,
     INPUT_TYPES,
     ON_UNMET,
     REQUIRES_KEYS,
@@ -68,6 +69,7 @@ from aidw.chain_registry import (
     ChainInput,
     StepDefinition,
     UnknownChainError,
+    approved_protected_gates,
     _accepted_args,
     coerce_input,
     load_chains,
@@ -457,9 +459,9 @@ def test_a_chain_that_is_not_a_mapping_is_refused_on_its_own_path() -> None:
 def test_load_chains_does_not_re_check_the_schema_version_gate() -> None:
     """Requirement 2: the ``chains:``-requires-``schema_version: 2`` gate stays the loader's.
 
-    ``aidw/target_config.py:_check_chains_schema_version`` already refused a v1 file that
-    declares ``chains:``, and it is the *only* refusal for it (Z38: one error, never
-    doubled). ``load_chains`` therefore reads no version at all: handed the same valid
+    ``aidw/target_config.py:_check_schema_version_gated_keys`` already refused a v1 file
+    that declares ``chains:`` (or, since 07-C3.4, ``allow_unattended_gates``), and it is
+    the *only* refusal for either (Z38/Z47: one error per declared key, never doubled). ``load_chains`` therefore reads no version at all: handed the same valid
     block under ``schema_version: 1``, it must not invent a second complaint.
     """
     declared = _declared()
@@ -2101,3 +2103,142 @@ def test_int_coercion_is_metamorphic_under_int_spelling_changes() -> None:
 
         assert coerce_input(padded, "int") == value, (case, padded)
         assert coerce_input(zeroed, "int") == value, (case, zeroed)
+
+
+# --------------------------------------------------------------------------- #
+# 07-C3.4: the protected-gate predicate (docs/chain-contract.md §7.3,
+# design §17 Z34/Z47)
+# --------------------------------------------------------------------------- #
+#
+# One function, two consumers: `aidw doctor` warns with it and C5.3's load-time refusal
+# will call it, so the warning and the refusal cannot drift. The hand-calculated vectors
+# pin *which* gates are protected (GATE_NAMES minus `approve-followups`, in GATE_NAMES
+# order), that only the literal `approve` counts (`deny`/`ask`/a bogus value never widen
+# the boundary — `gates:` values are still C5.3's to validate), and that the result is
+# gate-level so a WARN or a refusal can name the gate. The seeded sweep after them pins
+# the same rule over generated policies.
+
+#: The three protected gates, hand-calculated (never derived in the test) so a change to
+#: `PROTECTED_GATE_NAMES` has to be an explicit edit here too.
+PROTECTED = (
+    "approve-task-prompt",
+    "approve-implementation-pr",
+    "approve-fix-pr",
+)
+
+
+def test_the_protected_gate_set_is_the_four_minus_approve_followups() -> None:
+    """§7.3: `approve-followups` is approvable by config unconditionally (decision I1)."""
+    assert set(PROTECTED) < set(GATE_NAMES)
+    assert "approve-followups" not in PROTECTED
+    # `GATE_NAMES` order, not alphabetical and not declaration order of some other set.
+    assert PROTECTED_GATE_NAMES == PROTECTED
+    assert PROTECTED_GATE_NAMES == tuple(n for n in GATE_NAMES if n != "approve-followups")
+
+
+@pytest.mark.parametrize("gate", PROTECTED)
+def test_each_protected_gate_alone_is_returned(gate: str) -> None:
+    """One `approve` on any single protected gate yields exactly that gate."""
+    assert approved_protected_gates({gate: "approve"}) == (gate,)
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({"approve-followups": "approve"}, id="approve-followups"),
+        pytest.param({"approve-implementation-pr": "deny"}, id="deny"),
+        pytest.param({"approve-implementation-pr": "ask"}, id="ask"),
+        # `gates:` *values* are C5.3's until then: a bogus value is not this predicate's
+        # to refuse, and it must not be mistaken for an approval.
+        pytest.param({"approve-implementation-pr": "bogus"}, id="bogus-value"),
+        pytest.param({"approve-implementation-pr": True}, id="bool-value"),
+        pytest.param({"approve-followups": "approve", "approve-fix-pr": "ask"}, id="mixed"),
+    ],
+)
+def test_nothing_but_the_literal_approve_counts(policy: Mapping[str, Any]) -> None:
+    """§7.3: only `approve` widens the boundary; `approve-followups` is never protected."""
+    assert approved_protected_gates(policy) == ()
+
+
+def test_a_step_approving_two_protected_gates_returns_both_in_gate_order() -> None:
+    """One step, two protected gates: both names, in `GATE_NAMES` order."""
+    policy = {"approve-fix-pr": "approve", "approve-task-prompt": "approve"}
+
+    assert approved_protected_gates(policy) == (
+        "approve-task-prompt",
+        "approve-fix-pr",
+    )
+
+
+def test_all_three_protected_gates_are_returned_together() -> None:
+    """The full protected set, plus the unprotected gate the predicate ignores."""
+    policy = {name: "approve" for name in GATE_NAMES}
+
+    assert approved_protected_gates(policy) == PROTECTED
+
+
+def test_the_predicate_reads_a_loaded_steps_gates_without_mutation() -> None:
+    """Purity: the loaded `StepDefinition.gates` is read, never mutated, and is deterministic.
+
+    `VALID_CHAINS`' first step declares `approve-implementation-pr: approve`, so this runs
+    the predicate on the mapping the real validator carries — the same object C5.3 will
+    hand it at load time.
+    """
+    chains = _declared()
+    loaded, issues = _load(chains)
+    assert issues == []
+    assert loaded is not None
+
+    step = loaded[CHAIN].steps[0]
+    before = dict(step.gates)
+    assert approved_protected_gates(step.gates) == ("approve-implementation-pr",)
+    assert approved_protected_gates(step.gates) == (
+        "approve-implementation-pr",
+    )  # deterministic
+    assert dict(step.gates) == before
+    # A `gate`/`script` step carries no `gates:` policy at all: the empty mapping.
+    assert approved_protected_gates(loaded[CHAIN].steps[1].gates) == ()
+
+
+#: Pinned `seed` + `numRuns` for the seeded sweep below (same discipline as the rest of
+#: this module: pytest only, a fixed reproducible sample, no shrinking).
+PROTECTED_PROPERTY_SEED = 3417
+PROTECTED_PROPERTY_RUNS = 64
+
+#: The values a generated policy may carry: the literal `approve`, the two values C5.3
+#: will accept, and one this predicate must not mistake for an approval.
+_POLICY_VALUES: tuple[Any, ...] = ("approve", "deny", "ask", "bogus")
+
+
+def test_approved_protected_gates_property() -> None:
+    """Seeded property run (seed/numRuns pinned above) over generated gate policies.
+
+    Invariants for every sample: the result equals exactly the `GATE_NAMES` entries
+    excluding `approve-followups` whose policy is the literal `approve`, in `GATE_NAMES`
+    order; every returned name is protected; the result is a tuple with no duplicates; the
+    input mapping is unmutated and a second call agrees (purity/determinism).
+    """
+    rng = random.Random(PROTECTED_PROPERTY_SEED)
+
+    for case in range(PROTECTED_PROPERTY_RUNS):
+        policy: dict[str, Any] = {
+            name: rng.choice(_POLICY_VALUES)
+            for name in GATE_NAMES
+            if rng.random() < 0.5
+        }
+        before = dict(policy)
+
+        result = approved_protected_gates(policy)
+
+        expected = tuple(
+            name
+            for name in GATE_NAMES
+            if name != "approve-followups" and policy.get(name) == "approve"
+        )
+        assert result == expected, (case, policy)
+        assert all(name in PROTECTED for name in result), (case, policy)
+        assert len(set(result)) == len(result), (case, policy)
+        assert isinstance(result, tuple), (case, policy)
+        assert policy == before, (case, policy)
+        assert approved_protected_gates(policy) == result, (case, policy)

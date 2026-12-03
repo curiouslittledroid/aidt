@@ -11,7 +11,9 @@ incompatible).
 
 E8.3 splits the D10 verdict out of ``target config``: ``compat status`` is the only
 check that calls ``check_compatibility``, so an incompatible config is exactly one
-FAIL. The seeded sweep at the bottom pins that split over generated configs.
+FAIL. The seeded sweep at the bottom pins that split over generated configs. 07-C3.4
+adds one more target-side line, ``chains``: the C3.1 validator's shape FAILs and one WARN
+per approving (chain, protected gate), both pinned in their own section below.
 
 The repo fixtures are deliberately local: E2.9's ``worktree_repo`` fixture covers only
 the bare + ``main`` + ``task`` layout, while these tests add the bare-only, trap and
@@ -1303,6 +1305,250 @@ def test_c22_v3_fails_compat_status_while_target_config_stays_ok(
     assert "chains" not in target.detail
     assert compat.status == FAIL
     assert "is newer than this toolkit understands" in compat.detail
+    assert run_doctor(explicit=control) == 1
+
+
+# ---------------------------------------------------------------------------
+# 07-C3.4: the `chains` check — shape FAILs and the protected-gate WARN
+# (design §17 Z34/Z47, docs/chain-contract.md §7.3)
+# ---------------------------------------------------------------------------
+#
+# One line named `chains`, separate from `target config`/`compat status`: it validates the
+# declared block through `load_chains` (FAIL, each issue's dotted path rendered by
+# `format_issues`) and warns once per approving (chain, protected gate). The WARN keeps
+# `run_doctor` at exit 0 and a shape refusal keeps it non-zero.
+
+#: A v2 chain whose single step approves one protected gate, plus the lever's name.
+CHAINS_PROTECTED_CONFIG = (
+    "schema_version: 2\n"
+    "chains:\n"
+    "  release:\n"
+    "    steps:\n"
+    "      - id: implement\n"
+    "        workflow: implement\n"
+    "        gates: {approve-implementation-pr: approve}\n"
+)
+
+CHAINS_LEVER = "allow_unattended_gates: true"
+
+
+@pytest.mark.parametrize(
+    ("body", "dotted_path"),
+    [
+        pytest.param(
+            "      - id: implement\n"
+            "        workflow: implement\n"
+            "        gate: merge-check\n",
+            "chains.release.steps[0].gate",
+            id="two-step-types",
+        ),
+        pytest.param(
+            "      - id: implement\n        workflow: implement\n        bogus: 1\n",
+            "chains.release.steps[0]",
+            id="unknown-step-key",
+        ),
+    ],
+)
+def test_c34_an_invalid_chains_block_fails_the_chains_line_with_its_dotted_path(
+    tmp_path: Path,
+    fake_external_clis: None,  # noqa: ARG001
+    body: str,
+    dotted_path: str,
+) -> None:
+    """The C3.1 validator's FAIL lands on `chains`, naming the violation's dotted path.
+
+    `target config` stays OK because the loader carries the block verbatim (Z38) — the
+    block's shape is this line's job, so the two never report the same violation.
+    """
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control, f"schema_version: 2\nchains:\n  release:\n    steps:\n{body}"
+    )
+
+    checks = collect_checks(explicit=control)
+    chains = _named(checks, "chains")
+
+    assert chains.status == FAIL, chains.detail
+    # Rendered by `format_issues`: "error: <dotted path>: …", so the path is named.
+    assert f"error: {dotted_path}" in chains.detail
+    assert _named(checks, "target config").status == OK
+    assert run_doctor(explicit=control) == 1
+
+
+def test_c34_absent_and_empty_chains_are_ok_and_never_warn(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """`load_chains`' `({}, [])` is the normal "no chains declared" state, never a WARN."""
+    _bare, control = _make_supported(tmp_path)
+
+    # 1. No config at all (§3.4's valid defaults case).
+    absent = _named(collect_checks(explicit=control), "chains")
+    assert absent.status == OK, absent.detail
+    assert absent.detail == "no chains declared"
+    assert run_doctor(explicit=control) == 0
+
+    # 2. A bare `chains:` (YAML null) and 3. an explicit empty mapping.
+    for text in ("schema_version: 2\nchains:\n", "schema_version: 2\nchains: {}\n"):
+        _write_target_config(control, text)
+        chains = _named(collect_checks(explicit=control), "chains")
+
+        assert chains.status == OK, (text, chains.detail)
+        assert chains.detail == "no chains declared"
+        assert CHAINS_LEVER not in chains.detail
+        assert run_doctor(explicit=control) == 0
+
+
+def test_c34_a_bad_pointer_fails_the_chains_line_with_the_discovery_refusal(
+    tmp_path: Path,
+) -> None:
+    """A config that could not be discovered is a FAIL, never an OK about an unread file.
+
+    The refusal is the same one `target config` renders (`_check_compat`'s bad-pointer
+    branch), so all three target-side lines agree about which file they could not read.
+    """
+    _bare, control = _make_supported(tmp_path)
+    missing = control / "docs" / "aidw"
+    (control / "aidw.config.yaml").write_text(
+        "aidw_dir: docs/aidw\n", encoding="utf-8"
+    )
+    # A decoy at the default location must not be read or judged.
+    _write_target_config(control, CHAINS_PROTECTED_CONFIG)
+
+    checks = collect_checks(explicit=control)
+    chains = _named(checks, "chains")
+    target = _named(checks, "target config")
+
+    assert chains.status == FAIL
+    assert chains.detail == target.detail
+    assert str(control / "aidw.config.yaml") in chains.detail
+    assert str(missing.resolve()) in chains.detail
+    assert run_doctor(explicit=control) == 1
+
+
+def test_c34_a_protected_gate_approval_warns_naming_chain_gate_and_lever(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """One WARN naming the chain, the gate and the repo-wide lever; exit stays 0."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(control, CHAINS_PROTECTED_CONFIG)
+
+    checks = collect_checks(explicit=control)
+    chains = _named(checks, "chains")
+
+    assert chains.status == WARN, chains.detail
+    assert "`release`" in chains.detail
+    assert "`approve-implementation-pr`" in chains.detail
+    assert CHAINS_LEVER in chains.detail
+    assert len(chains.detail.splitlines()) == 1
+    # The WARN fires on the predicate, never on the flag: the approval loads clean.
+    assert _named(checks, "target config").status == OK
+    assert _named(checks, "compat status").status == OK
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c34_approve_followups_alone_never_warns(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """Decision I1: `approve-followups` is approvable by config unconditionally."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control,
+        "schema_version: 2\n"
+        "chains:\n"
+        "  release:\n"
+        "    steps:\n"
+        "      - id: approve\n"
+        "        workflow: approve\n"
+        "        gates: {approve-followups: approve}\n",
+    )
+
+    chains = _named(collect_checks(explicit=control), "chains")
+
+    assert chains.status == OK, chains.detail
+    assert CHAINS_LEVER not in chains.detail
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c34_two_steps_approving_the_same_gate_warn_once(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """The union is taken per chain first: a second step adds no second WARN."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control,
+        "schema_version: 2\n"
+        "chains:\n"
+        "  release:\n"
+        "    steps:\n"
+        "      - id: first\n"
+        "        workflow: implement\n"
+        "        gates: {approve-implementation-pr: approve}\n"
+        "      - id: second\n"
+        "        workflow: fix\n"
+        "        gates: {approve-implementation-pr: approve}\n",
+    )
+
+    chains = _named(collect_checks(explicit=control), "chains")
+
+    assert chains.status == WARN, chains.detail
+    assert len(chains.detail.splitlines()) == 1
+    assert chains.detail.count("approve-implementation-pr") == 1
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c34_one_step_approving_two_gates_warns_once_per_gate(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """Two protected gates in one step are two WARNs, one per gate, in GATE_NAMES order."""
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control,
+        "schema_version: 2\n"
+        "chains:\n"
+        "  release:\n"
+        "    steps:\n"
+        "      - id: implement\n"
+        "        workflow: implement\n"
+        "        gates: {approve-fix-pr: approve, approve-implementation-pr: approve}\n",
+    )
+
+    chains = _named(collect_checks(explicit=control), "chains")
+    lines = chains.detail.splitlines()
+
+    assert chains.status == WARN, chains.detail
+    assert len(lines) == 2
+    # `approve-implementation-pr` precedes `approve-fix-pr` in GATE_NAMES.
+    assert "`approve-implementation-pr`" in lines[0]
+    assert "`approve-fix-pr`" in lines[1]
+    assert run_doctor(explicit=control) == 0
+
+
+def test_c34_the_chains_line_does_not_re_check_the_loader_version_gate(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """Z47/req 7: the loader's v1 refusal stays on `target config`, never here.
+
+    A v1 file's block is still carried and still shaped correctly, so this line validates
+    it and reports OK; re-reporting the version gate would double the loader's one refusal.
+    """
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(
+        control,
+        CHAINS_PROTECTED_CONFIG.replace("schema_version: 2", "schema_version: 1"),
+    )
+
+    checks = collect_checks(explicit=control)
+    target = _named(checks, "target config")
+    chains = _named(checks, "chains")
+
+    assert target.status == FAIL
+    assert "`allow_unattended_gates` requires" not in target.detail
+    assert "`chains` requires" in target.detail
+    # The shape is valid and the WARN still fires: the version gate is not re-checked and
+    # the flag's value never suppresses the predicate.
+    assert chains.status == WARN, chains.detail
+    assert CHAINS_LEVER in chains.detail
+    assert "schema_version" not in chains.detail
     assert run_doctor(explicit=control) == 1
 
 

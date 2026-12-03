@@ -117,6 +117,9 @@ EXPECTED_DEFAULTS: dict[str, str] = {
     # C2.2: the `chains:` block has no toolkit default and is never resolved, so its
     # documented default is `unset` — not a seed and not a shape.
     "chains": "unset",
+    # 07-C3.4: the protected-gate lever is declared-only too — absent means "not
+    # licensed", so its documented default is `unset`, never `false`.
+    "allow_unattended_gates": "unset",
     # repo:
     "base_branch": f"`{TOOLKIT_DEFAULTS.repo.base_branch}`",
     "branch_pattern": f"`{TOOLKIT_DEFAULTS.repo.branch_pattern}`",
@@ -529,6 +532,39 @@ def test_c22_chains_row_documents_type_default_and_the_v2_requirement() -> None:
     # The block's shape belongs to C3.1 and the contract, not to this document.
     assert "docs/chain-contract.md" in effect_cell
     assert "C3.1" in effect_cell
+
+
+# ---------------------------------------------------------------------------
+# 07-C3.4: `allow_unattended_gates`, the declared-only protected-gate lever
+# ---------------------------------------------------------------------------
+
+
+def test_c34_allow_unattended_gates_row_documents_type_default_and_its_consumers() -> None:
+    """Z47 req 3: one boolean row, default `unset`, naming both consumers and the gate.
+
+    The row is the operator-facing half of the lever, so it has to state all three things a
+    reader needs: that `aidw doctor` warns (the accepted cost of widening the boundary),
+    that C5.3's loader refuses a protected-gate `approve` without it, and that it is gated
+    on `schema_version: 2` like `chains:` — the three claims design §17 Z34/Z47 and
+    `docs/chain-contract.md` §7.3 make.
+    """
+    type_cell, default_cell, effect_cell = _inventory_rows()["allow_unattended_gates"]
+
+    assert type_cell == "boolean"
+    assert default_cell == EXPECTED_DEFAULTS["allow_unattended_gates"] == "unset"
+    # The doctor WARN, named with its consumer.
+    assert "aidw doctor" in effect_cell
+    assert "WARN" in effect_cell
+    # C5.3's load-time refusal of a protected-gate `approve` without the flag.
+    assert "C5.3" in effect_cell
+    assert "refused at load" in effect_cell
+    # The version gate it shares with `chains:`.
+    assert "schema_version: 2" in effect_cell
+    # Declared-only: the resolution/`config_hash` promise is stated, not implied.
+    assert "config_hash" in effect_cell
+    # The three protected gates are named, and `approve-followups` is not protected.
+    assert "approve-implementation-pr" in effect_cell
+    assert "protected" in effect_cell
 
 
 # ---------------------------------------------------------------------------

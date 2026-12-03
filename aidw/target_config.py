@@ -29,10 +29,12 @@ config:
 - The *loader* does not compare ``schema_version``/``requires_toolkit``: the fields are
   loaded and type-checked there. Interpreting them is :func:`check_compatibility`
   (E3.3, D10/§3.11), a separate pure pass a workflow preflight runs after the loader.
-  The one deliberate exception is C2.2's `_check_chains_schema_version` (design §17 Z36):
-  ``chains:`` below ``schema_version: 2`` is a *loader* error, because every consumer
-  reads the file through the loader while only the workflows pass a toolkit version to
-  the compatibility check. ``check_compatibility`` itself is unchanged.
+  The one deliberate exception is C2.2's `_check_schema_version_gated_keys` (design §17
+  Z36; 07-C3.4 adds `allow_unattended_gates` beside `chains:`, design §17 Z47): a key
+  that depends on v2 semantics, declared below ``schema_version: 2``, is a *loader*
+  error, because every consumer reads the file through the loader while only the
+  workflows pass a toolkit version to the compatibility check. ``check_compatibility``
+  itself is unchanged.
 - It does not touch the filesystem beyond reading the one config file. Translating a
   ``paths:`` string into a filesystem check is :func:`validate_paths`/
   :func:`ensure_write_targets` (E3.7), which take a resolved config and a target root;
@@ -141,7 +143,18 @@ TOP_LEVEL_KEYS = (
     # the version gate rather than "unknown key `chains`". Its *shape* is C3.1's; the
     # loader carries the declared value verbatim.
     "chains",
+    # 07-C3.4 (design §17 Z47, `docs/chain-contract.md` §7.3): the repo-wide lever that
+    # licenses a chain step to `approve` the three protected gates. Declared beside
+    # `chains:` and gated on the same `schema_version: 2`; declared-only, so it never
+    # reaches `ResolvedConfig`/`config_hash`.
+    "allow_unattended_gates",
 )
+
+#: The top-level keys that depend on ``schema_version: 2`` semantics (design §17 Z36
+#: C2.2's ``chains:``; 07-C3.4 adds ``allow_unattended_gates`` beside it, Z47). One table
+#: so the loader's legibility gate and the key's documentation cannot drift apart, and so
+#: a third v2-only key is one entry rather than a second gate function.
+SCHEMA_VERSION_GATED_KEYS: tuple[str, ...] = ("chains", "allow_unattended_gates")
 
 REPO_FIELDS = ("base_branch", "branch_pattern")
 
@@ -226,19 +239,22 @@ def _flag_unknown(
             issues.append(Issue(ERROR, source, f"unknown key `{_join(path, str(key))}`"))
 
 
-def _check_chains_schema_version(
+def _check_schema_version_gated_keys(
     raw: Mapping[str, Any],
     declared_version: int | None,
     source: str,
     issues: list[Issue],
 ) -> None:
-    """Refuse ``chains:`` below ``schema_version: 2`` (C2.2, design §17 Z36).
+    """Refuse each v2-only key below ``schema_version: 2`` (C2.2, design §17 Z36/Z47).
 
-    ``docs/chain-contract.md`` §2.2's second rule: a file declaring ``chains:`` must
-    declare ``schema_version`` :data:`SUPPORTED_SCHEMA_VERSION`. This is a **legibility**
-    gate, not a safety gate — unknown keys are already errors at every object level, so an
-    older toolkit refuses a ``chains:`` file either way; the gate exists so a file cannot
-    claim v1 compatibility while depending on v2 semantics.
+    ``docs/chain-contract.md`` §2.2's second rule: a file declaring a v2-only key must
+    declare ``schema_version`` :data:`SUPPORTED_SCHEMA_VERSION`. The keys are
+    :data:`SCHEMA_VERSION_GATED_KEYS` — ``chains:`` and, since 07-C3.4, the repo-wide
+    ``allow_unattended_gates`` lever of ``docs/chain-contract.md`` §7.3 (design §17 Z47,
+    which fixes the flag's position and reuses this gate rather than adding a second one).
+    This is a **legibility** gate, not a safety gate — unknown keys are already errors at
+    every object level, so an older toolkit refuses such a file either way; the gate
+    exists so a file cannot claim v1 compatibility while depending on v2 semantics.
 
     Prompt-fixed placement and boundary (design §17 Z36):
 
@@ -248,32 +264,34 @@ def _check_chains_schema_version(
       whereas ``check_compatibility`` runs only when a toolkit version is passed. The
       compatibility check stays the pure D10 verdict.
     * The boundary is ``< SUPPORTED_SCHEMA_VERSION`` — **not** ``!=`` — so a
-      ``schema_version: 3`` file declaring ``chains:`` is refused by the ``>`` comparison
-      alone, never doubled with a chains error (contract §2.2).
+      ``schema_version: 3`` file declaring a gated key is refused by the ``>`` comparison
+      alone, never doubled with a gated-key error (contract §2.2).
 
     Declared-ness is **key presence**, never value: a bare ``chains:`` parses to YAML
-    ``null`` and still declares the key. Exactly **one** ``ERROR`` names the key, the
-    declared version and the required one; a missing ``schema_version`` keeps its existing
-    "missing required key" refusal, and a wrong-typed one keeps its wrong-type refusal, so
-    neither is also reported here (``declared_version`` is ``None`` then).
+    ``null`` and still declares the key. Exactly **one** ``ERROR`` per declared gated key
+    names that key, the declared version and the required one; a missing
+    ``schema_version`` keeps its existing "missing required key" refusal, and a
+    wrong-typed one keeps its wrong-type refusal, so neither is also reported here
+    (``declared_version`` is ``None`` then).
 
     Pure: no I/O, no mutation of ``raw``, and no new exception type — the refusal is an
     :class:`aidw.config.Issue`, never a raise.
     """
-    if "chains" not in raw:
-        return
     if declared_version is None or declared_version >= SUPPORTED_SCHEMA_VERSION:
         return
-    issues.append(
-        Issue(
-            ERROR,
-            source,
-            f"`chains` requires `schema_version` {SUPPORTED_SCHEMA_VERSION}, but this "
-            f"config declares {declared_version}; raise `schema_version` to "
-            f"{SUPPORTED_SCHEMA_VERSION} to declare `chains` (design §17 Z36, "
-            "`docs/chain-contract.md` §2.2)",
+    for key in SCHEMA_VERSION_GATED_KEYS:
+        if key not in raw:
+            continue
+        issues.append(
+            Issue(
+                ERROR,
+                source,
+                f"`{key}` requires `schema_version` {SUPPORTED_SCHEMA_VERSION}, but "
+                f"this config declares {declared_version}; raise `schema_version` to "
+                f"{SUPPORTED_SCHEMA_VERSION} to declare `{key}` (design §17 Z36/Z47, "
+                "`docs/chain-contract.md` §2.2)",
+            )
         )
-    )
 
 
 def _mapping(
@@ -346,6 +364,45 @@ def _read_bool(
             Issue(ERROR, source, f"`{path}` must be a boolean, got {_type_name(value)}")
         )
         return default
+    return value
+
+
+def _read_declared_bool(
+    raw: Mapping[str, Any],
+    key: str,
+    parent: str,
+    source: str,
+    issues: list[Issue],
+) -> bool | None:
+    """Read a **declared-only** boolean: ``True``/``False``, or ``None`` (07-C3.4).
+
+    The third shape beside :func:`_read_str` (absent and refused both ``None``) and
+    :func:`_read_bool` (which must return a ``bool`` because its callers have a resolved
+    default). ``None`` means *nothing to honour* and covers both "not declared" and
+    "declared wrong-typed and refused", which is exactly what a declared-only field needs:
+    it never reaches :func:`resolve_config`/:class:`ResolvedConfig`, so there is no default
+    to merge and a stored ``False`` must mean *declared ``false``* rather than *refused*
+    (design §17 Z47: C5.3 reads this field to decide whether a protected-gate ``approve``
+    is licensed, and conflating the two would silently license it).
+
+    A non-boolean value — **including a bare key, which parses to YAML ``null``** — is one
+    ``ERROR`` naming the dotted path and the type, the standard wrong-type contract; the
+    value is then dropped so a refused config never carries a half-read flag. ``bool`` is
+    checked with ``isinstance``, so ``1``/``0`` are refused too (YAML ``yes``/``no`` do
+    parse to ``bool`` and are accepted, as everywhere else in this loader).
+    """
+    if key not in raw:
+        return None
+    value = raw[key]
+    if not isinstance(value, bool):
+        issues.append(
+            Issue(
+                ERROR,
+                source,
+                f"`{_join(parent, key)}` must be a boolean, got {_type_name(value)}",
+            )
+        )
+        return None
     return value
 
 
@@ -600,6 +657,15 @@ class TargetConfig:
     #: ``null`` and is still a declaration, so :meth:`to_dict` must emit ``"chains": None``
     #: for a v2 file that declared it.
     chains: Any | None = None
+    #: 07-C3.4 (design §17 Z47, `docs/chain-contract.md` §7.3): the repo-wide lever that
+    #: licenses a chain step's `gates: {<protected gate>: approve}`. ``bool | None`` and
+    #: **declared-only** — absent *and* refused are both ``None`` (:func:`_read_declared_bool`),
+    #: because a stored ``False`` must keep meaning "declared false"; it is absent from
+    #: :data:`TOOLKIT_DEFAULTS`/:func:`resolve_config` so `aidw config show` and
+    #: `config_hash` do not move. :meth:`to_dict` emits it only when a bool was stored, so
+    #: every accepted config round-trips losslessly and a refused value is never re-emitted
+    #: as ``null``.
+    allow_unattended_gates: bool | None = None
     #: Where the config was read from, or ``None`` when no file existed. Excluded from
     #: equality so a config loaded from another path still compares equal (round-trip).
     source_path: Path | None = field(default=None, compare=False)
@@ -642,6 +708,11 @@ class TargetConfig:
         # a caller mutating the result must never corrupt the loaded config.
         if self.chains is not None or "chains" in self._declared:
             data["chains"] = copy.deepcopy(self.chains)
+        # 07-C3.4: the bool decides, not key presence — a refused value is stored as
+        # ``None`` and is deliberately **not** re-emitted, so an accepted config
+        # round-trips losslessly and a refused one cannot look declared-but-null.
+        if self.allow_unattended_gates is not None:
+            data["allow_unattended_gates"] = self.allow_unattended_gates
         return data
 
 
@@ -1009,12 +1080,13 @@ def _parse_target_config(
         )
         gates_heading = None
 
-    # C2.2: ``chains:`` is gated on the schema version *here*, beside ``_flag_unknown``.
-    # Read ``schema_version`` once so the gate and the field cannot disagree about it.
+    # C2.2/07-C3.4: the v2-only keys are gated on the schema version *here*, beside
+    # ``_flag_unknown``. Read ``schema_version`` once so the gate and the fields cannot
+    # disagree about it.
     schema_version = _read_int(
         raw, "schema_version", "", source, issues, required=True
     )
-    _check_chains_schema_version(raw, schema_version, source, issues)
+    _check_schema_version_gated_keys(raw, schema_version, source, issues)
 
     return TargetConfig(
         schema_version=schema_version,
@@ -1030,6 +1102,10 @@ def _parse_target_config(
         # C2.2: carried verbatim (``None`` for a bare ``chains:``); the key's presence in
         # ``raw`` — recorded in ``_declared`` — is what makes it a declaration.
         chains=raw.get("chains"),
+        # 07-C3.4: declared-only, so absent and refused both store ``None``.
+        allow_unattended_gates=_read_declared_bool(
+            raw, "allow_unattended_gates", "", source, issues
+        ),
         _declared=_declared_keys(raw),
     )
 
@@ -1085,10 +1161,11 @@ def load_target_config(path: Path) -> TargetConfig:
 #: C2.2 (design §17 Z36) raises it to ``2`` for the ``chains:`` block. The comparison in
 #: :func:`check_compatibility` is untouched, so a ``schema_version: 1`` file *without*
 #: ``chains:`` loads exactly as before and a ``schema_version: 3`` file is refused with
-#: the existing message. A file declaring ``chains:`` at a lower version is refused by
-#: the loader's :func:`_check_chains_schema_version`, one error naming the key and both
-#: versions — it is a legibility gate, not a safety gate (unknown keys are already
-#: errors at every level).
+#: the existing message. A file declaring a v2-only key (:data:`SCHEMA_VERSION_GATED_KEYS`
+#: — ``chains:`` or, since 07-C3.4, ``allow_unattended_gates``) at a lower version is
+#: refused by the loader's :func:`_check_schema_version_gated_keys`, one error per key
+#: naming the key and both versions — it is a legibility gate, not a safety gate (unknown
+#: keys are already errors at every level).
 SUPPORTED_SCHEMA_VERSION = 2
 
 #: The issue ``source`` for a config object built in code (``source_path is None``). The
