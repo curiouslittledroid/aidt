@@ -173,12 +173,12 @@ A chain declares `inputs:` — a map of `name` to `{type, default}` — with `ty
 declared type. An input with no `default` is **required**. Every other key is refused at every
 level with one issue on its dotted path (`chains.<chain>.inputs.<name>`).
 
-`--set k=v` is the **only** input channel: positional arguments are not accepted, and there are
-no per-input flags (that is how `run` grew fourteen options). A chain invocation refuses at
-**exit 2**, before any chain record exists, on an unknown input name, a value that does not
-parse as the declared type, or a missing required input, naming the chain, the input, the value
-and the expected type. `bool` accepts `true`/`false`/`yes`/`no`/`1`/`0` and refuses anything
-else; a `path` input resolves against the control worktree and must exist.
+`--set k=v` is the **only** input channel: the chain name is the sole positional argument
+accepted, and there are no per-input flags (that is how `run` grew fourteen options). A chain
+invocation refuses at **exit 2**, before any chain record exists, on an unknown input name, a
+value that does not parse as the declared type, or a missing required input, naming the chain,
+the input, the value and the expected type. `bool` accepts `true`/`false`/`yes`/`no`/`1`/`0` and
+refuses anything else; a `path` input resolves against the control worktree and must exist.
 
 ### 4.2 `args:` are validated against the workflow signature
 
@@ -376,6 +376,7 @@ The operator story is therefore: chain `--resume` redoes the failed step; chain 
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
 | **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain/inputs do not match. |
+| **2** | the chain layer itself, **until C4.2 ships** (07-C3.3) | The inputs parse, but this build has no engine: one message names C4.2 and nothing runs. **Temporary** — C4.2 deletes this row. |
 
 `--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
 invents one, and a step's own code is never rewritten.
@@ -388,11 +389,15 @@ aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
 ```
 
 - `--list` prints every configured chain with its declared inputs, each input's type and
-  whether it is required, in a stable order, and exits 0. `--list --json` emits the same
-  content as one JSON object. This output is the discoverability replacement for the three
-  chains that used to appear in `--help`, so it is complete, not best-effort.
-- `<chain>` is a declared chain name. Positional arguments are not accepted; `--set` is the only
-  input channel (§4.1).
+  whether it is required, and exits 0. The order is **declaration order** — the order the
+  `chains:` mapping declares and `load_chains` returns — never alphabetical and never otherwise
+  re-sorted, so the output follows the config the operator reads. `--list --json` emits exactly
+  the same content and order as one JSON object:
+  `{"chains": [{"name": …, "inputs": [{"name": …, "type": …, "required": …}]}]}` (neither
+  form prints `default`). This output is the discoverability replacement for the three chains
+  that used to appear in `--help`, so it is complete, not best-effort.
+- `<chain>` is a declared chain name and the only positional argument accepted; `--set` is the
+  only input channel (§4.1).
 - `--dry-run` prints the ordered plan — step id, type, workflow, resolved arguments or
   `unknown (dry-run)` for anything needing the network — spawns nothing, writes no chain record
   and exits 0.
