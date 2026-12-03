@@ -1,4 +1,4 @@
-"""The declared chain vocabulary and its fail-closed validator (07-C3.1).
+"""The declared chain vocabulary and its fail-closed validator (07-C3.1, 07-C3.2).
 
 This module is the *shape* half of the chain layer: it turns the declared ``chains:``
 block of a target config into frozen :class:`ChainDefinition` models, or into the one
@@ -7,7 +7,21 @@ stop at exit 2. It implements design §§8.6, 12.1 and §17 Z38/Z40 (the rules Z
 implementation of) against
 ``docs/chain-contract.md`` §§3–7.2 — the step types and their per-type key allowlists
 (§3), typed inputs (§4.1), the three token forms and their shape rules (§5.1–§5.4),
-preconditions (§6) and the closed set of four workflow gate names (§7.2).
+preconditions (§6) and the closed set of four workflow gate names (§7.2) — and, since
+07-C3.2, §4.2's rule that every ``args:`` key is validated against the workflow's real
+``run()`` signature (design §17 Z42).
+
+**The ``args:`` key set is derived, never curated** (§4.2, design §17 Z42): a ``workflow``
+step's every ``args:`` key must be a keyword parameter of that workflow's ``run()`` minus
+:data:`ENGINE_SUPPLIED` — the nine names the engine assigns (the three roots, the four gate
+parameters, ``dry_run`` and ``stream``). :func:`_accepted_args` is the one function that
+calls ``inspect.signature``, so no call site re-derives the subtraction: a workflow whose
+signature grows a parameter is settable by a chain the same day, and one that grows a
+*caller-supplied* parameter fails this module's hand-calculated pin test rather than
+silently exposing it to config. The five workflow modules arrive through the injected
+``workflows`` mapping (importing one would cycle: the workflows import the config/runner
+layer), and a name the registry declares but the mapping omits is a caller bug —
+:class:`ChainFieldError`, raised eagerly, never an ``Issue``.
 
 **Why the shape is here and not in the loader.** ``aidw/target_config.py`` carries the
 declared ``chains:`` value **verbatim** (Z38: it is a declared-only field, absent from
@@ -17,13 +31,15 @@ move) and refuses a file that declares ``chains:`` below ``schema_version: 2`` i
 it would double one refusal, and the block arrives already gated. Only the block *shape*
 is this module's.
 
-Dependency direction (design §17 Z40, EXTRACTION.md §3.5): the imports are exactly
-:mod:`aidw.config` (``Issue``/``ERROR``, so a chain refusal renders through the same
-formatter as every other config refusal) and :mod:`aidw.stage_registry` (``DEFAULTS``, so
-``workflow:`` names a registry key). A **workflow module may not be imported** — the
-workflows import the config/runner layer, so importing one would cycle — which is why the
-four gate names are a deliberate second copy of the workflows' ``GATE``/``GATE_FIX_PR``
-constants, pinned in ``tests/test_chain_registry.py`` against the real constants.
+Dependency direction (design §17 Z40, EXTRACTION.md §3.5): the non-stdlib imports are
+exactly :mod:`aidw.config` (``Issue``/``ERROR``, so a chain refusal renders through the
+same formatter as every other config refusal) and :mod:`aidw.stage_registry` (``DEFAULTS``,
+so ``workflow:`` names a registry key); the only standard-library addition C3.2 makes is
+``inspect`` (the signature seam requirement 1 names), pinned by test. A **workflow module
+may not be imported** — the workflows import the config/runner layer, so importing one
+would cycle — which is why the four gate names are a deliberate second copy of the
+workflows' ``GATE``/``GATE_FIX_PR`` constants, pinned in ``tests/test_chain_registry.py``
+against the real constants.
 
 **Pure.** No I/O, no subprocess, no mutation of the declared config, no resolver: exit 4
 (the engine's well-formed-token-with-an-absent-value case) is C4's, and ``--set``
@@ -47,18 +63,18 @@ Three rules worth stating because a lenient validator is the tempting mistake:
   ``workflow`` step's output key are all refused here, before a chain record or a worktree
   exists.
 
-Boundaries deliberately left to later tasks: C3.2 validates ``args:`` **keys** against each
-workflow's ``run()`` signature (this module takes the ``workflows`` seam and does not use
-it); C3.3 parses/coerces ``--set`` values; C5.2 owns a ``script`` step's ``artifacts:`` map,
-whose shape is accepted verbatim here; C5.3 owns ``gates`` **values** and the
-protected-gate rule. The model and errors are reserved beyond that: ``ChainError`` /
-``UnknownChainError`` / ``ChainFieldError`` are declared (the UI a downstream consumer
-expects, mirroring ``stage_registry``'s hierarchy) and **none is raised in C3.1** — every
-load-time violation is a returned ``Issue``.
+Boundaries deliberately left to later tasks: C3.2 validates ``args:`` **keys** only (never
+resolves their values — exit 4 is the engine's, C4.2/C4.3); C3.3 parses/coerces ``--set``
+values; C5.2 owns a ``script`` step's ``artifacts:`` map, whose shape is accepted verbatim
+here; C5.3 owns ``gates`` **values** and the protected-gate rule. The error hierarchy is
+mirrored from ``stage_registry``'s: every *config* violation is a returned ``Issue``, and
+the one raise site is :func:`_workflow_run`'s missing-mapping entry — a caller contract
+violation, not config a repo could fix.
 """
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping, Protocol, Sequence
@@ -118,6 +134,37 @@ GATE_NAMES: tuple[str, ...] = (
     "approve-implementation-pr",
     "approve-fix-pr",
     "approve-followups",
+)
+
+#: The nine ``run()`` keyword parameters the **engine** assigns, never config (§4.2, Z42):
+#: the three roots (resolved by the engine, and no §5.1 token form can produce a
+#: ``TargetRepo``/``ToolkitPaths``/``WorkspacePaths``), the four gate parameters (compiled
+#: from a step's ``gates:`` policy, §7.2) and the two mode/display flags (``--dry-run`` on
+#: the chain, the global ``--verbose``). Excluded from every accepted set, so a chain that
+#: names one is refused exactly like an unknown key — the exclusion is a subtraction, never
+#: a per-workflow whitelist.
+ENGINE_SUPPLIED: frozenset[str] = frozenset(
+    {
+        "repo",
+        "aidt",
+        "workspace",
+        "approve_all",
+        "skip_gates",
+        "deny_gates",
+        "gate_default",
+        "dry_run",
+        "stream",
+    }
+)
+
+#: The engine-supplied subset that a step's ``gates:`` policy owns (§7.2, Z42): a refusal
+#: naming one of these must point at the ``gates:`` key as the channel that may set it.
+#: Refusal of a gate parameter a workflow does not declare stays the same one check — the
+#: intersection ``ENGINE_SUPPLIED ∩ run()`` is realized by :func:`_accepted_args`'s
+#: subtraction, so ``review`` (no ``skip_gates``/``deny_gates``/``gate_default``) needs no
+#: special case.
+GATE_PARAMETERS: frozenset[str] = frozenset(
+    {"approve_all", "skip_gates", "deny_gates", "gate_default"}
 )
 
 #: §6's two precondition outcomes; ``fail`` is the default.
@@ -238,6 +285,19 @@ class _HasChains(Protocol):
 # --------------------------------------------------------------------------- #
 
 
+def _accepted_args(run: Any) -> frozenset[str]:
+    """The ``args:`` keys a workflow accepts: its ``run()`` keywords minus the engine's.
+
+    Implements ``docs/chain-contract.md`` §4.2 and design §17 Z42. The set is **derived, not
+    curated**: every keyword the workflow declares is settable by a chain unless the caller
+    owns it (:data:`ENGINE_SUPPLIED`), so a signature that grows a caller-supplied parameter
+    is caught by the module's hand-calculated pin test rather than silently exposed. This is
+    the **only** function that calls :func:`inspect.signature`, so no call site re-derives
+    the subtraction.
+    """
+    return frozenset(inspect.signature(run).parameters) - ENGINE_SUPPLIED
+
+
 def _kind(value: Any) -> str:
     """The value's kind for a message (``null``, ``str``, ``dict``, …)."""
     if value is None:
@@ -326,9 +386,11 @@ def load_chains(
     defaults, no resolution) and the ``chains:``-requires-``schema_version: 2`` gate is
     *not* re-checked — that refusal is the loader's and re-raising it here would double it.
 
-    ``workflows`` is the caller-injected seam C3.2 consumes for ``inspect.signature``:
-    C3.1 accepts it and does not use it, so C3.2 adds signature validation without moving
-    this signature's callers.
+    ``workflows`` is the caller-injected mapping C3.2 consumes for
+    ``inspect.signature(workflows[name].run)``: every ``workflow`` step's ``args:`` keys are
+    validated against its accepted set (§4.2), and a name the registry declares that the
+    mapping omits raises :class:`ChainFieldError` on the first lookup — a caller bug is not
+    config, so it is never collected as an ``Issue``.
 
     Returns ``(chains, [])`` — a name → :class:`ChainDefinition` mapping, ``{}`` when the
     config declares no chains (``None``/absent is the ordinary "no chains" state) — or
@@ -369,7 +431,7 @@ def load_chains(
                 )
             )
             continue
-        chain, chain_issues = _parse_chain(key, raw_chain)
+        chain, chain_issues = _parse_chain(key, raw_chain, workflows)
         issues.extend(chain_issues)
         if chain is not None:
             chains[key] = chain
@@ -379,8 +441,10 @@ def load_chains(
     return chains, issues
 
 
-def _parse_chain(name: str, raw: Any) -> tuple[ChainDefinition | None, list[Issue]]:
-    """One chain: its key set, its inputs and its steps (§3, §4.1)."""
+def _parse_chain(
+    name: str, raw: Any, workflows: Mapping[str, Any]
+) -> tuple[ChainDefinition | None, list[Issue]]:
+    """One chain: its key set, its inputs and its steps (§3, §4.1, §4.2)."""
     source = f"chains.{name}"
     issues: list[Issue] = []
     if not isinstance(raw, Mapping):
@@ -398,7 +462,7 @@ def _parse_chain(name: str, raw: Any) -> tuple[ChainDefinition | None, list[Issu
             issues.append(Issue(ERROR, source, f"unknown key `{source}.{key}`"))
 
     inputs = _parse_inputs(name, raw.get("inputs"), issues)
-    steps = _parse_steps(name, raw.get("steps"), inputs, issues)
+    steps = _parse_steps(name, raw.get("steps"), inputs, workflows, issues)
     if issues:
         return None, issues
     return ChainDefinition(name=name, inputs=inputs, steps=steps), issues
@@ -476,6 +540,7 @@ def _parse_steps(
     chain: str,
     raw: Any,
     inputs: Mapping[str, ChainInput],
+    workflows: Mapping[str, Any],
     issues: list[Issue],
 ) -> tuple[StepDefinition, ...]:
     """``steps:`` — an ordered list of exactly-one-type steps, then their tokens (§3, §5)."""
@@ -495,7 +560,7 @@ def _parse_steps(
     records: list[StepDefinition | None] = []
     first_seen: dict[str, int] = {}
     for index, entry in enumerate(raw):
-        step = _parse_step(chain, index, entry, first_seen, issues)
+        step = _parse_step(chain, index, entry, first_seen, workflows, issues)
         records.append(step)
 
     _check_step_tokens(chain, records, inputs, issues)
@@ -507,9 +572,10 @@ def _parse_step(
     index: int,
     entry: Any,
     first_seen: dict[str, int],
+    workflows: Mapping[str, Any],
     issues: list[Issue],
 ) -> StepDefinition | None:
-    """One step's type, id, per-type key set and per-type values (§§3.1–3.3, §6)."""
+    """One step's type, id, per-type key set and per-type values (§§3.1–3.3, §4.2, §6)."""
     source = f"chains.{chain}.steps[{index}]"
     if not isinstance(entry, Mapping):
         issues.append(
@@ -562,6 +628,17 @@ def _parse_step(
         workflow = _parse_workflow(entry, source, issues)
         args = _parse_args(entry, source, issues)
         gates = _parse_gates(entry, source, issues)
+        if workflow is not None:
+            # Only a name that passed the `DEFAULTS` check reaches the mapping lookup, so a
+            # renamed workflow is still an `Issue` (exit 2) and never this raise.
+            _check_args_keys(
+                workflow,
+                step_id if isinstance(step_id, str) else repr(step_id),
+                args,
+                source,
+                workflows,
+                issues,
+            )
     elif step_type == "gate":
         gate = _parse_gate(entry, source, issues)
     else:
@@ -646,9 +723,8 @@ def _parse_args(
 ) -> Mapping[str, Any]:
     """``args:`` is a mapping of a workflow's keyword arguments (§3.1, §4.2).
 
-    Only the *values* are this task's business (as tokens, §5); the **keys** are validated
-    against the workflow's ``run()`` signature by C3.2, so an unknown keyword is not a
-    C3.1 issue.
+    The shape is this function's; the **keys** are validated against the workflow's real
+    ``run()`` signature by :func:`_check_args_keys` (C3.2, §4.2), one issue per key.
     """
     if "args" not in entry:
         return MappingProxyType({})
@@ -664,6 +740,82 @@ def _parse_args(
         )
         return MappingProxyType({})
     return _view(raw)
+
+
+def _workflow_run(
+    workflows: Mapping[str, Any], name: str, source: str
+) -> Any:
+    """The injected module for ``name``; :class:`ChainFieldError` when it is absent.
+
+    A caller that declares a workflow in one place and omits it from the mapping it injects
+    has broken its own contract, so this is the module's **one raise site** (C3.2,
+    requirement 5) rather than an ``Issue``: there is no config edit that would fix it. It
+    is eager — on the first lookup — because collecting the other issues first would only
+    delay a failure the caller can already see.
+    """
+    try:
+        return workflows[name]
+    except KeyError:
+        available = _format(sorted(str(key) for key in workflows))
+        raise ChainFieldError(
+            f"`{source}.workflow` names `{name}`, which the injected `workflows` mapping "
+            f"does not provide (it provides {available or 'nothing'})"
+        ) from None
+
+
+def _check_args_keys(
+    workflow: str,
+    step_id: str,
+    args: Mapping[str, Any],
+    source: str,
+    workflows: Mapping[str, Any],
+    issues: list[Issue],
+) -> None:
+    """Every ``args:`` key must be in the workflow's accepted set (§4.2, design §17 Z42).
+
+    One issue per offending key — never aggregated and never a shortened chain, the
+    ``validate_stage_list`` discipline — on ``chains.<chain>.steps[i].args.<key>``; the
+    ``…args`` path belongs to the *value*-token errors and mixing the two would make
+    ``format_issues`` output non-uniform. Both refusal kinds are the one check
+    ``key not in`` the derived set: an unknown keyword and an engine-supplied one are
+    refused identically, and the message says which one it was (naming the step's ``gates:``
+    key for a gate parameter, §7.2). The full accepted set is named, never truncated.
+    """
+    if not args:
+        # Still resolve the module: a caller that omitted a declared workflow is broken
+        # whether or not this step happens to pass arguments.
+        _workflow_run(workflows, workflow, source)
+        return
+
+    module = _workflow_run(workflows, workflow, source)
+    accepted = _accepted_args(module.run)
+    accepted_text = _format(sorted(accepted))
+    for key in args:
+        name = str(key)
+        if name in accepted:
+            continue
+        if name in GATE_PARAMETERS:
+            reason = (
+                f"the four gate parameters ({_format(sorted(GATE_PARAMETERS))}) are "
+                f"supplied by the engine from the step's `gates:` policy and are never "
+                f"settable from a chain (docs/chain-contract.md §7.2)"
+            )
+        elif name in ENGINE_SUPPLIED:
+            reason = (
+                f"`{name}` is engine-supplied — `repo`, `aidt` and `workspace` are "
+                f"resolved by the engine and `dry_run`/`stream` belong to the invocation "
+                f"(docs/chain-contract.md §4.2)"
+            )
+        else:
+            reason = f"`{workflow}.run()` declares no such keyword parameter"
+        issues.append(
+            Issue(
+                ERROR,
+                f"{source}.args.{name}",
+                f"step `{step_id}`: `args` key `{name}` is refused — {reason}; "
+                f"`{workflow}.run()` accepts {accepted_text}",
+            )
+        )
 
 
 def _parse_gates(
