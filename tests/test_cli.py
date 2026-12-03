@@ -16,10 +16,12 @@ from typer.testing import CliRunner
 from aidw import __version__, github, inventory
 from aidw.config import ERROR, Issue
 from aidw import state as state_mod
+from aidw.chain_registry import ChainDefinition, ChainFieldError, ChainInput
 from aidw.cli import (
     EXIT_REFUSED,
     EXIT_STAGE_FAILURE,
     EXIT_USAGE,
+    _resolve_chain_inputs,
     app,
     misplaced_global_option,
     task_prompt_argument,
@@ -195,10 +197,20 @@ def test_run_chain_prompt_to_fix_requires_arguments() -> None:
     assert "prompt-to-fix requires" in result.stderr
 
 
-def test_run_chain_rejects_unknown_name() -> None:
-    result = runner.invoke(app, ["run", "unknown-chain"])
+def test_run_chain_rejects_unknown_name(tmp_path: Path) -> None:
+    """Re-baselined by 07-C3.3: the refusal is config-driven, not the legacy three only."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "unknown-chain"])
+
     assert result.exit_code == 2
+    assert "Traceback" not in result.output
+    assert "unknown chain `unknown-chain`" in result.stderr
+    # The configured chains are named, and so are the legacy names that `--list` cannot
+    # show until C7.1 deletes them.
+    assert "`zulu`" in result.stderr
     assert "prompt-to-fix" in result.stderr
+    _assert_no_chain_record(target)
 
 
 #: Typer's highlighter splits a long option into several styled spans, so on a colour run
@@ -226,6 +238,519 @@ def test_run_chain_accepts_allow_incomplete_prereqs() -> None:
     `--allow-incomplete-prereqs`" advice is only actionable if the chain accepts it.
     """
     assert "--allow-incomplete-prereqs" in _plain_help(["run"])
+
+
+# --------------------------------------------------------------------------- #
+# 07-C3.3: `aidw run --list` and typed `--set` inputs (contract §4.1, §11)
+# --------------------------------------------------------------------------- #
+#
+# This repo declares no `chains:` (and no `aidw.config.yaml`) until C7.2, so every case
+# below builds its own target. `zulu` is declared **first** and `alpha` second, so a
+# sorted listing fails the declaration-order assertion; `zulu` declares all four input
+# types (two required, two defaulted) and `alpha` none.
+
+CHAINS_CONFIG = """\
+schema_version: 2
+chains:
+  zulu:
+    inputs:
+      phase:
+        type: string
+      revisions:
+        type: int
+        default: 2
+      unattended:
+        type: bool
+        default: false
+      prompt_file:
+        type: path
+    steps:
+      - id: author
+        workflow: implement
+        args:
+          task_prompt_path: $input.prompt_file
+  alpha:
+    steps:
+      - id: review
+        workflow: review
+        args:
+          pr: 7
+"""
+
+#: An invalid `chains:` block: one unknown chain key, so `load_chains` reports one issue on
+#: the dotted path `chains.broken` — the §10 "invalid chain definition" refusal.
+BROKEN_CHAINS_CONFIG = """\
+schema_version: 2
+chains:
+  broken:
+    inputs:
+      phase:
+        type: string
+    nonsense: true
+"""
+
+#: A pointer repo's `<aidw_dir>/config.yaml`: one chain the default location does not have.
+POINTER_CHAINS_CONFIG = """\
+schema_version: 2
+chains:
+  moved:
+    inputs:
+      phase:
+        type: string
+"""
+
+#: What `<target>/aidw/config.yaml` would declare in the pointer repo. It must never be read
+#: while the pointer resolves (§2.1: a bad/absent pointer file has no fallback).
+SHADOW_CHAINS_CONFIG = """\
+schema_version: 2
+chains:
+  shadow:
+    steps: []
+"""
+
+
+def _init_chain_repo(path: Path, config: str = CHAINS_CONFIG) -> Path:
+    """A tmp target repo whose `<target>/aidw/config.yaml` declares ``config``."""
+    _init_repo(path)
+    aidw_dir = path / "aidw"
+    aidw_dir.mkdir()
+    (aidw_dir / "config.yaml").write_text(config, encoding="utf-8")
+    return path
+
+
+def _init_pointer_chain_repo(path: Path) -> Path:
+    """A tmp target whose `aidw.config.yaml` moves the whole convention to `docs/aidw`.
+
+    The default location's ``aidw/config.yaml`` is written too, with a chain the pointer
+    file does not declare: a listing or an invocation that reads it is the silent fallback
+    §2.1 forbids.
+    """
+    _init_repo(path)
+    moved = path / "docs" / "aidw"
+    moved.mkdir(parents=True)
+    (moved / "config.yaml").write_text(POINTER_CHAINS_CONFIG, encoding="utf-8")
+    (path / "aidw.config.yaml").write_text("aidw_dir: docs/aidw\n", encoding="utf-8")
+    shadow = path / "aidw"
+    shadow.mkdir()
+    (shadow / "config.yaml").write_text(SHADOW_CHAINS_CONFIG, encoding="utf-8")
+    return path
+
+
+def _input_line(text: str, name: str) -> str:
+    """The one listing line whose first token is ``name`` (§11 fixes content, not layout)."""
+    matches = [line for line in text.splitlines() if line.split()[:1] == [name]]
+    assert len(matches) == 1, text
+    return matches[0]
+
+
+def _assert_no_chain_record(target: Path) -> None:
+    """No chain record directory exists under the target's state root (§8, §10)."""
+    state_root = WorkspacePaths.resolve(TargetRepo.resolve(target)).state_root
+    assert list(state_root.rglob("chains")) == []
+
+
+def test_run_list_prints_declaration_order_types_and_requiredness(tmp_path: Path) -> None:
+    """Requirement 1/§11: declaration order, every input's name, type and required-ness."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "--list"])
+
+    assert result.exit_code == 0, result.output
+    text = result.stdout
+    # Declaration order — never alphabetical (`alpha` is declared second) and never sorted.
+    assert text.index("zulu") < text.index("alpha")
+    phase = _input_line(text, "phase")
+    assert "string" in phase and "required" in phase
+    revisions = _input_line(text, "revisions")
+    assert "int" in revisions and "optional" in revisions
+    unattended = _input_line(text, "unattended")
+    assert "bool" in unattended and "optional" in unattended
+    prompt_file = _input_line(text, "prompt_file")
+    assert "path" in prompt_file and "required" in prompt_file
+    # Neither form prints `default` (§11), and no legacy name is a configured chain.
+    assert "default" not in text
+    for legacy in ("task-to-pr", "prompt-to-fix", "review-and-fix"):
+        assert legacy not in text
+
+
+def test_run_list_json_is_the_one_fixed_shape(tmp_path: Path) -> None:
+    """Requirement 2/Z44 (b): one object, same content and order as the text form."""
+    target = _init_chain_repo(tmp_path)
+
+    text = runner.invoke(app, ["--repo", str(target), "run", "--list"])
+    result = runner.invoke(app, ["--repo", str(target), "run", "--list", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert list(payload) == ["chains"]
+    assert payload["chains"] == [
+        {
+            "name": "zulu",
+            "inputs": [
+                {"name": "phase", "type": "string", "required": True},
+                {"name": "revisions", "type": "int", "required": False},
+                {"name": "unattended", "type": "bool", "required": False},
+                {"name": "prompt_file", "type": "path", "required": True},
+            ],
+        },
+        {"name": "alpha", "inputs": []},
+    ]
+    assert "default" not in json.dumps(payload)
+    # The same order as the text form: each chain's name line, in the order it is printed.
+    listed_names = [
+        line.split()[0]
+        for line in text.stdout.splitlines()
+        if line.split()[:1] in (["zulu"], ["alpha"])
+    ]
+    assert [chain["name"] for chain in payload["chains"]] == listed_names
+
+
+def test_run_list_with_no_declared_chains_is_a_normal_empty_state(tmp_path: Path) -> None:
+    """An absent `chains:` is the normal state, not a refusal (C3.4's contract)."""
+    _init_repo(tmp_path)
+
+    text = runner.invoke(app, ["--repo", str(tmp_path), "run", "--list"])
+    as_json = runner.invoke(app, ["--repo", str(tmp_path), "run", "--list", "--json"])
+
+    assert text.exit_code == 0
+    assert "no chains configured" in text.stdout
+    assert as_json.exit_code == 0
+    assert json.loads(as_json.stdout) == {"chains": []}
+
+
+def test_run_list_reads_the_pointer_config_and_never_falls_back(tmp_path: Path) -> None:
+    """§2.1: the `aidw_dir` pointer moves `config.yaml`, so the pointed-to file is read."""
+    target = _init_pointer_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "--list"])
+
+    assert result.exit_code == 0, result.output
+    assert "moved" in result.stdout
+    assert "shadow" not in result.stdout
+
+
+def test_a_chain_invocation_reads_the_pointer_config_and_never_falls_back(
+    tmp_path: Path,
+) -> None:
+    """Both commands share `resolve_config_path`, so `<chain>` follows the pointer too."""
+    target = _init_pointer_chain_repo(tmp_path)
+
+    # `shadow` is declared only at the default location: naming it must be unknown.
+    shadowed = runner.invoke(app, ["--repo", str(target), "run", "shadow"])
+    assert shadowed.exit_code == 2
+    assert "unknown chain" in shadowed.stderr
+    assert "`moved`" in shadowed.stderr
+
+    # A refusal against the pointed-to chain's inputs: `phase` is declared only there.
+    missing = runner.invoke(app, ["--repo", str(target), "run", "moved"])
+    assert missing.exit_code == 2
+    assert "chain `moved`" in missing.stderr
+    assert "`phase`" in missing.stderr and "required" in missing.stderr
+    _assert_no_chain_record(target)
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["run", "--json"], "--json requires --list"),
+        (["run", "--list", "zulu"], "--list takes no <chain>"),
+        (["run", "--list", "zulu", "07", "C3", "C3.3"], "--list takes no <chain>"),
+        (["run", "--list", "--set", "phase=07"], "--list takes no `--set`"),
+    ],
+)
+def test_the_two_invocation_forms_are_exclusive(
+    argv: list[str], message: str, tmp_path: Path
+) -> None:
+    """Requirement 3: §11's two forms cannot be mixed; both refusals are exit 2."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), *argv])
+
+    assert result.exit_code == 2
+    assert message in result.stderr
+    _assert_no_chain_record(target)
+
+
+def test_a_configured_chain_refuses_inputs_carried_positionally(tmp_path: Path) -> None:
+    """Requirement 3/§4.1: `--set` is the only input channel for a configured chain."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "zulu", "07"])
+
+    assert result.exit_code == 2
+    assert "`--set k=v`" in result.stderr
+    assert "never positionally" in result.stderr
+    _assert_no_chain_record(target)
+
+
+#: Every `--set` refusal path with its four named things: (argv, chain, input, value, type).
+#: The missing-required row has no value (the value is absent) and no argv beyond the chain.
+SET_REFUSALS: tuple[
+    tuple[tuple[str, ...], str, str, str | None, str | None], ...
+] = (
+    (("--set", "nope=1"), "zulu", "nope", "1", None),
+    (("--set", "revisions=x"), "zulu", "revisions", "x", "int"),
+    (("--set", "revisions=3.5"), "zulu", "revisions", "3.5", "int"),
+    (("--set", "unattended=TRUE"), "zulu", "unattended", "TRUE", "bool"),
+    (("--set", "unattended=on"), "zulu", "unattended", "on", "bool"),
+    # Missing required: the first one is reported, and the value is absent by definition.
+    ((), "zulu", "phase", None, "string"),
+    (("--set", "phase=07"), "zulu", "prompt_file", None, "path"),
+    (("--set", "prompt_file=missing.md"), "zulu", "prompt_file", "missing.md", "path"),
+)
+
+
+@pytest.mark.parametrize(
+    ("argv", "chain", "input_name", "value", "expected_type"), SET_REFUSALS
+)
+def test_every_set_refusal_exits_2_naming_chain_input_value_and_type(
+    argv: tuple[str, ...],
+    chain: str,
+    input_name: str,
+    value: str | None,
+    expected_type: str | None,
+    tmp_path: Path,
+) -> None:
+    """Requirement 4: one exit-2 refusal per path, naming all four things, before a record."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", chain, *argv])
+
+    assert result.exit_code == 2
+    assert f"chain `{chain}`" in result.stderr
+    assert f"`{input_name}`" in result.stderr
+    if value is not None:
+        assert repr(value) in result.stderr
+    if expected_type is not None:
+        assert f"`{expected_type}`" in result.stderr
+    _assert_no_chain_record(target)
+
+
+def test_a_set_without_a_value_is_a_usage_error(tmp_path: Path) -> None:
+    """`--set` is `k=v`: no separator means no input, not an empty one."""
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "zulu", "--set", "phase"])
+
+    assert result.exit_code == 2
+    assert "name=value" in result.stderr
+    _assert_no_chain_record(target)
+
+
+@pytest.mark.parametrize("word", ["true", "false", "yes", "no", "1", "0"])
+def test_every_declared_bool_word_parses(word: str, tmp_path: Path) -> None:
+    """Requirement 5: all six words are accepted, so the refusal is C4.2's, not `bool`'s."""
+    target = _init_chain_repo(tmp_path)
+    (target / "task.md").write_text("x", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--set",
+            "phase=07",
+            "--set",
+            "prompt_file=task.md",
+            "--set",
+            f"unattended={word}",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "does not parse" not in result.stderr
+    assert "C4.2" in result.stderr
+
+
+def test_a_valid_set_invocation_exits_2_naming_c4_2_and_runs_nothing(tmp_path: Path) -> None:
+    """Requirement 6/§10's temporary row: inputs parse, then there is no engine yet.
+
+    A `path` value may legitimately contain `=`, so `--set` splits on the first one only
+    and a relative path resolves against the control worktree (`repo.root`).
+    """
+    target = _init_chain_repo(tmp_path)
+    (target / "notes=1.md").write_text("x", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--set",
+            "phase=07",
+            "--set",
+            "revisions=3",
+            "--set",
+            "unattended=yes",
+            "--set",
+            "prompt_file=notes=1.md",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "C4.2" in result.stderr
+    assert "nothing was run" in result.stderr
+    assert result.stdout == ""  # nothing ran, so nothing printed
+    _assert_no_chain_record(target)
+
+
+def test_set_parsing_applies_defaults_and_resolves_default_paths(tmp_path: Path) -> None:
+    """A parsed invocation carries omitted defaults forward to the future C4.2 engine.
+
+    This is the caller-visible contract documented by `_resolve_chain_inputs`: defaults are
+    values, not merely listing metadata, and a default `path` follows the same control-
+    worktree resolution and must-exist rule as a supplied `--set` value.
+    """
+    default_path = tmp_path / "default.txt"
+    default_path.write_text("x", encoding="utf-8")
+    definition = ChainDefinition(
+        name="defaults",
+        inputs={
+            "name": ChainInput(name="name", type="string"),
+            "count": ChainInput(name="count", type="int", default=2, required=False),
+            "enabled": ChainInput(
+                name="enabled", type="bool", default=False, required=False
+            ),
+            "where": ChainInput(
+                name="where", type="path", default="default.txt", required=False
+            ),
+        },
+    )
+
+    resolved = _resolve_chain_inputs(definition, ["name=demo"], tmp_path)
+
+    assert resolved == {
+        "name": "demo",
+        "count": 2,
+        "enabled": False,
+        "where": default_path,
+    }
+
+
+def test_a_declared_default_path_that_does_not_exist_is_the_exit_2_refusal(
+    tmp_path: Path,
+) -> None:
+    """A default `path` follows the supplied value's must-exist rule (§4.1, reqs 4–5).
+
+    The refusal names the **declaration** as whose value failed: an absent default is the
+    config's to fix, not a value the operator typed, and a default naming a missing file
+    would otherwise reach C4.2's engine unchecked while every `--set` value was refused.
+    """
+    definition = ChainDefinition(
+        name="defaults",
+        inputs={
+            "where": ChainInput(
+                name="where", type="path", default="missing.txt", required=False
+            ),
+        },
+    )
+
+    with pytest.raises(ChainFieldError) as excinfo:
+        _resolve_chain_inputs(definition, [], tmp_path)
+
+    message = str(excinfo.value)
+    assert "chain `defaults`" in message
+    assert "declared default for input `where`" in message
+    assert "which does not exist" in message
+    assert str(tmp_path / "missing.txt") in message
+
+
+def test_a_path_input_accepts_an_absolute_value(tmp_path: Path) -> None:
+    """Requirement 5: pathlib's absolute-wins rule, the same `_target_path` convention."""
+    target = _init_chain_repo(tmp_path / "target")
+    outside = tmp_path / "outside.md"
+    outside.write_text("x", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--set",
+            "phase=07",
+            "--set",
+            f"prompt_file={outside}",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "does not exist" not in result.stderr
+    assert "C4.2" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run", "--list"],
+        ["run", "--list", "--json"],
+        ["run", "broken", "--set", "phase=07"],
+    ],
+)
+def test_an_invalid_chains_block_refuses_both_forms_before_any_record(
+    argv: list[str], tmp_path: Path
+) -> None:
+    """Requirement 4/§10: an invalid chain definition is one exit-2 refusal, dotted path named."""
+    target = _init_chain_repo(tmp_path, BROKEN_CHAINS_CONFIG)
+
+    result = runner.invoke(app, ["--repo", str(target), *argv])
+
+    assert result.exit_code == 2
+    assert "chains.broken" in result.stderr
+    assert "nonsense" in result.stderr
+    _assert_no_chain_record(target)
+
+
+def test_a_v1_config_declaring_chains_refuses_through_the_loader(tmp_path: Path) -> None:
+    """Requirement 4: the `chains:`-requires-`schema_version: 2` gate stays the loader's."""
+    target = _init_chain_repo(
+        tmp_path, "schema_version: 1\nchains:\n  old:\n    steps: []\n"
+    )
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "--list"])
+
+    assert result.exit_code == 2
+    assert "`chains`" in result.stderr
+    assert "schema_version" in result.stderr
+    _assert_no_chain_record(target)
+
+
+def test_legacy_chains_keep_their_positional_form_and_take_no_set(tmp_path: Path) -> None:
+    """Requirement 7: C3.3 leaves the three legacy chains' own dispatch untouched."""
+    target = _init_chain_repo(tmp_path)
+
+    for argv, expected in (
+        (["run", "task-to-pr"], "task-to-pr requires"),
+        (["run", "prompt-to-fix"], "prompt-to-fix requires"),
+        (["run", "review-and-fix"], "review-and-fix requires --pr"),
+    ):
+        result = runner.invoke(app, ["--repo", str(target), *argv])
+        assert result.exit_code == 2
+        assert expected in result.stderr
+
+    # A legacy chain has no declared inputs, so a `--set` is refused, never ignored.
+    refused = runner.invoke(
+        app, ["--repo", str(target), "run", "task-to-pr", "--set", "phase=07"]
+    )
+    assert refused.exit_code == 2
+    assert "legacy" in refused.stderr
+    assert "takes no `--set`" in refused.stderr
+    _assert_no_chain_record(target)
+
+
+def test_run_help_advertises_the_list_and_set_forms() -> None:
+    """§11's surface is discoverable in `--help`, beside the legacy names C7.1 removes."""
+    help_text = _plain_help(["run"], width=200)
+
+    for token in ("--list", "--json", "--set"):
+        assert token in help_text, token
+    for legacy in ("task-to-pr", "prompt-to-fix", "review-and-fix"):
+        assert legacy in help_text, legacy
 
 
 def test_doctor_runs(fake_external_clis: None) -> None:  # noqa: ARG001

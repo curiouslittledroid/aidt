@@ -15,7 +15,7 @@ import os
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from typer.core import TyperGroup
@@ -29,6 +29,17 @@ from aidw import (
     state as state_mod,
 )
 from aidw import verification
+from aidw.chain_registry import (
+    ChainDefinition,
+    ChainFieldError,
+    UnknownChainError,
+    coerce_input,
+    load_chains,
+)
+# 07-C3.3 (design §17 Z44 (d)): the one five-module `workflows=` mapping. It lives in a
+# neutral module because `chain_registry` may import no workflow module and `doctor` may
+# import no `cli` module, so neither of the two obvious homes can hold it.
+from aidw.chain_wiring import WORKFLOWS
 from aidw.config import ERROR, WARNING, Issue, format_issues, load_all
 from aidw.doctor import run_doctor
 from aidw.gates import GateDefault
@@ -64,6 +75,7 @@ from aidw.runner import StageSpec, resolve_prompt, run_stage
 from aidw.target_config import (
     ResolvedValue,
     load_and_resolve,
+    load_target_config,
     pointer_issues,
     resolve_config_path,
 )
@@ -791,10 +803,225 @@ def approve_followups(
     raise typer.Exit(code)
 
 
+#: The three hardcoded chains ``aidw run`` shipped before the config chain layer, and still
+#: ships until C7.1 deletes ``aidw/workflows/run.py`` (07-C3.3 req 7; epic C7's intro keeps
+#: the two surfaces coexisting). They are **not** configured chains: they keep their own
+#: ``phase epic task`` (``--pr``) form, never appear in ``--list``, and take no ``--set``.
+LEGACY_CHAINS: tuple[str, ...] = ("task-to-pr", "prompt-to-fix", "review-and-fix")
+
+
+def _configured_chains(repo: TargetRepo) -> dict[str, ChainDefinition]:
+    """The target's declared ``chains:``, in declaration order (07-C3.3).
+
+    The discovery ladder is C2.1's and is not re-implemented here: ``resolve_config_path``
+    is the only place ``<aidw_dir>/config.yaml`` is composed (so an ``aidw.config.yaml``
+    pointer moves the chains too, never falling back to ``<target>/aidw/config.yaml``,
+    §2.1), and ``load_target_config`` is the loader that applies the
+    ``chains:``-requires-``schema_version: 2`` gate (never re-checked here, requirement 4).
+
+    Every refusal — a bad pointer, a loader ``ERROR`` (including a mis-versioned
+    ``chains:``), or a non-empty ``load_chains`` issue set (an invalid chain definition) —
+    renders through ``format_issues`` and exits 2 before any chain record exists
+    (``docs/chain-contract.md`` §10; §2.2, §4.1). ``load_chains`` receives the one shared
+    ``workflows=`` mapping (design §17 Z44 (d)), so a chain's ``args:`` keys are checked
+    against the real ``run()`` signatures exactly as in the workflow preflight.
+    """
+    discovered = resolve_config_path(repo.root)
+    if discovered.issues:
+        typer.echo(format_issues(list(discovered.issues)), err=True)
+        raise typer.Exit(EXIT_USAGE)
+    declared = load_target_config(discovered.path)
+    loader_errors = [issue for issue in declared.issues if issue.level == ERROR]
+    if loader_errors:
+        typer.echo(format_issues(loader_errors), err=True)
+        raise typer.Exit(EXIT_USAGE)
+    chains, issues = load_chains(declared, workflows=WORKFLOWS)
+    if chains is None:
+        typer.echo(format_issues(issues), err=True)
+        raise typer.Exit(EXIT_USAGE)
+    return chains
+
+
+def _configured_chain(
+    chains: Mapping[str, ChainDefinition], name: str
+) -> ChainDefinition:
+    """The declared chain ``name``, or :class:`UnknownChainError` (07-C3.3, Z41).
+
+    An unknown ``<chain>`` is the exit-2 usage refusal of ``docs/chain-contract.md`` §10,
+    and Z41 names C3.3 as the first raise site of the reserved hierarchy. The legacy names
+    are named in the message too: until C7.1 they are a real way to run something and
+    ``--list`` (which is complete, not best-effort) cannot show them.
+    """
+    try:
+        return chains[name]
+    except KeyError:
+        configured = ", ".join(f"`{chain}`" for chain in chains) or "none"
+        legacy = " | ".join(LEGACY_CHAINS)
+        raise UnknownChainError(
+            f"unknown chain `{name}`; configured chains are {configured} "
+            f"(the legacy {legacy} keep their own positional form until C7.1)"
+        ) from None
+
+
+def _chain_listing(chains: Mapping[str, ChainDefinition]) -> list[dict[str, Any]]:
+    """The ``--list`` payload, in declaration order (§11, design §17 Z44 (a)/(b)).
+
+    One entry per chain with its declared inputs' ``name``/``type``/``required``, in the
+    order ``load_chains`` returns (the ``chains:`` mapping's declaration order, never
+    sorted) and the order the inputs declare. ``default`` is printed by neither form (§11).
+    """
+    return [
+        {
+            "name": chain.name,
+            "inputs": [
+                {
+                    "name": declared.name,
+                    "type": declared.type,
+                    "required": declared.required,
+                }
+                for declared in chain.inputs.values()
+            ],
+        }
+        for chain in chains.values()
+    ]
+
+
+def _print_chain_list(chains: Mapping[str, ChainDefinition]) -> None:
+    """The text ``--list`` form: every chain, then its inputs' name/type/required-ness.
+
+    §11 fixes the *content* and the *order*, not the layout, so this is deliberately not a
+    byte-stable format (no test goldens whitespace). One line per input keeps it greppable;
+    a chain with no inputs says so rather than printing a bare name.
+    """
+    if not chains:
+        typer.echo("no chains configured")
+        return
+    for chain in chains.values():
+        typer.echo(chain.name)
+        if not chain.inputs:
+            typer.echo("  (no inputs)")
+            continue
+        for declared in chain.inputs.values():
+            requiredness = "required" if declared.required else "optional"
+            typer.echo(f"  {declared.name}  {declared.type}  {requiredness}")
+
+
+def _declared_inputs_text(definition: ChainDefinition) -> str:
+    """The declared inputs for a refusal message: ``a (string), b (int)``."""
+    if not definition.inputs:
+        return "none"
+    return ", ".join(
+        f"`{declared.name}` ({declared.type})"
+        for declared in definition.inputs.values()
+    )
+
+
+def _resolve_chain_path(
+    definition: ChainDefinition,
+    subject: str,
+    value: str,
+    control_worktree: Path,
+) -> Path:
+    """Resolve one declared ``path`` value and require it to exist (§4.1, reqs 4–5).
+
+    The one place the target-dependent half of a ``path`` input lives, shared by a supplied
+    ``--set`` value and a declared ``default`` so the two cannot disagree about the rule:
+    ``control_worktree / value``, pathlib's absolute-wins rule — the same convention
+    :func:`aidw.target_config._target_path` and ``aidw tasks`` use — and the result must
+    exist. ``subject`` is how the refusal names whose value failed (an ``--set`` input or a
+    declaration), because the two need different fixes: a supplied value is the operator's
+    to correct, an absent default is the config's.
+    """
+    resolved = control_worktree / value
+    if not resolved.exists():
+        raise ChainFieldError(
+            f"chain `{definition.name}`: {subject} (declared `path`) — {value!r} resolves "
+            f"to {resolved}, which does not exist"
+        )
+    return resolved
+
+
+def _resolve_chain_inputs(
+    definition: ChainDefinition,
+    raw_inputs: Sequence[str],
+    control_worktree: Path,
+) -> dict[str, Any]:
+    """Parse and check ``--set k=v`` against a chain's declared inputs (§4.1, reqs 3–5).
+
+    The value half is :func:`aidw.chain_registry.coerce_input` (pure, per type); the two
+    steps that need the target are here, because only the CLI resolves it: a ``path``
+    value resolves against the control worktree and must exist (:func:`_resolve_chain_path`).
+
+    ``--set`` splits on the **first** ``=`` only (a path may legitimately contain one)
+    and must contain one. Each refusal raises :class:`ChainFieldError` naming the chain,
+    the input, the value and the declared type; the caller renders it as the exit-2 usage
+    refusal, before any chain record exists.
+
+    Inputs not supplied carry their declared ``default``, so the returned mapping is the
+    chain's **complete** input set rather than only what the operator typed: defaults are
+    values, not listing metadata — the point of declaring one in §4.1 — and a ``path``
+    default goes through the same resolution and must-exist rule as a supplied value.
+    ``required`` is ``True`` exactly when the declaration has no ``default``
+    (:class:`aidw.chain_registry.ChainInput`), so a *missing required* input is the only
+    other refusal and every input is either supplied, defaulted or refused.
+    """
+    values: dict[str, Any] = {}
+    for raw in raw_inputs:
+        name, separator, value = raw.partition("=")
+        if not separator:
+            raise ChainFieldError(
+                f"chain `{definition.name}`: `--set {raw}` is not a `name=value` input — "
+                "`--set` takes the form `--set k=v`"
+            )
+        declared = definition.inputs.get(name)
+        if declared is None:
+            raise ChainFieldError(
+                f"chain `{definition.name}`: input `{name}` is not declared, so value "
+                f"{value!r} has no expected type — the declared inputs are "
+                f"{_declared_inputs_text(definition)}"
+            )
+        try:
+            coerced = coerce_input(value, declared.type)
+        except ChainFieldError as exc:
+            raise ChainFieldError(
+                f"chain `{definition.name}`: input `{name}` (declared `{declared.type}`) "
+                f"— {exc}"
+            ) from None
+        if declared.type == "path":
+            coerced = _resolve_chain_path(
+                definition, f"input `{name}`", coerced, control_worktree
+            )
+        values[name] = coerced
+
+    for declared in definition.inputs.values():
+        if declared.name in values:
+            continue
+        if declared.required:
+            raise ChainFieldError(
+                f"chain `{definition.name}`: input `{declared.name}` (declared "
+                f"`{declared.type}`) is required and no `--set` value was supplied"
+            )
+        values[declared.name] = (
+            _resolve_chain_path(
+                definition,
+                f"declared default for input `{declared.name}`",
+                str(declared.default),
+                control_worktree,
+            )
+            if declared.type == "path"
+            else declared.default
+        )
+    return values
+
+
 @_command(name="run")
 def run_chain(
-    workflow: str = typer.Argument(
-        ..., help="task-to-pr | prompt-to-fix | review-and-fix"
+    chain: Optional[str] = typer.Argument(
+        None,
+        help=(
+            "A configured chain name, or one of the legacy "
+            "task-to-pr | prompt-to-fix | review-and-fix."
+        ),
     ),
     phase: Optional[str] = typer.Argument(None, help="task-to-pr/prompt-to-fix: phase, e.g. 03."),
     epic: Optional[str] = typer.Argument(None, help="task-to-pr/prompt-to-fix: epic, e.g. E4."),
@@ -825,17 +1052,90 @@ def run_chain(
             "even when earlier tasks in the same phase file are unticked."
         ),
     ),
+    list_chains: bool = typer.Option(
+        False,
+        "--list",
+        help=(
+            "List every configured chain with its declared inputs (name, type, "
+            "required-ness) in declaration order, and exit 0."
+        ),
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="With --list, emit one JSON object instead of text."
+    ),
+    set_inputs: list[str] = typer.Option(
+        [],
+        "--set",
+        help=(
+            "Set a declared chain input as k=v (repeatable; the first `=` splits). "
+            "The only input channel — there are no per-input flags."
+        ),
+    ),
 ) -> None:
-    """Run a convenience chain of workflows.
+    """List the configured chains, or run one workflow chain (``docs/chain-contract.md`` §11).
 
-    ``prompt-to-fix`` is the full cycle (prompt, implement, review,
-    approve-followups, fix); its ``approve-followups`` gate is auto-approved unless
-    ``--deny-gates approve-followups`` refuses it, and every other gate keeps normal
-    semantics.
+    ``--list`` prints every configured chain and its declared inputs in declaration order
+    (``--json`` emits the same content and order as one object); ``<chain>`` runs a
+    configured chain, whose inputs arrive only through repeatable ``--set k=v``. Until
+    C4.2's engine ships, a declared chain whose inputs parse refuses at exit 2 naming C4.2
+    and runs nothing (design §17 Z44 (c)).
+
+    The three legacy chains are unchanged by 07-C3.3: ``prompt-to-fix`` is the full cycle
+    (prompt, implement, review, approve-followups, fix); its ``approve-followups`` gate is
+    auto-approved unless ``--deny-gates approve-followups`` refuses it, and every other
+    gate keeps normal semantics. C7.1 removes this dispatch.
     """
+    if json_output and not list_chains:
+        typer.echo("--json requires --list: use `aidw run --list --json`", err=True)
+        raise typer.Exit(EXIT_USAGE)
+
+    # §11's two invocation forms are exclusive. `<chain>` is itself positional, so the
+    # refusal is about the *other* positionals and `--set`: `--list` describes, it never
+    # runs, so an input to run with or a chain to run cannot accompany it.
+    if list_chains and (chain is not None or phase or epic or task):
+        typer.echo(
+            "--list takes no <chain> or positional arguments: "
+            "`aidw run --list [--json]` lists; `aidw run <chain> [--set k=v ...]` runs",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+    if list_chains and set_inputs:
+        typer.echo(
+            "--list takes no `--set`: a `--set` belongs to `aidw run <chain> --set k=v`",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+
     repo, aidt, workspace = _roots()
 
-    if workflow == "task-to-pr":
+    if list_chains:
+        configured = _configured_chains(repo)
+        if json_output:
+            typer.echo(json.dumps({"chains": _chain_listing(configured)}))
+        else:
+            _print_chain_list(configured)
+        return
+
+    if chain is None:
+        typer.echo(
+            "aidw run requires a chain name or --list: `aidw run <chain> [--set k=v ...]` "
+            "or `aidw run --list [--json]` (the legacy chains are "
+            f"{' | '.join(LEGACY_CHAINS)})",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+
+    # A legacy chain is a positional *command*, not a configured chain: it has no declared
+    # inputs, so a `--set` would be silently ignored if it were allowed through.
+    if chain in LEGACY_CHAINS and set_inputs:
+        typer.echo(
+            f"chain `{chain}` is one of the legacy chains and takes no `--set` inputs; "
+            "`--set` supplies a configured chain's declared inputs",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+
+    if chain == "task-to-pr":
         if not (phase and epic and task):
             typer.echo("task-to-pr requires <phase> <epic> <task>", err=True)
             raise typer.Exit(EXIT_USAGE)
@@ -856,7 +1156,7 @@ def run_chain(
             allow_incomplete_prereqs=allow_incomplete_prereqs,
             stream=bool(_state["verbose"]),
         )
-    elif workflow == "prompt-to-fix":
+    elif chain == "prompt-to-fix":
         if not (phase and epic and task):
             typer.echo("prompt-to-fix requires <phase> <epic> <task>", err=True)
             raise typer.Exit(EXIT_USAGE)
@@ -880,7 +1180,7 @@ def run_chain(
             allow_incomplete_prereqs=allow_incomplete_prereqs,
             stream=bool(_state["verbose"]),
         )
-    elif workflow == "review-and-fix":
+    elif chain == "review-and-fix":
         if pr is None:
             typer.echo("review-and-fix requires --pr <n>", err=True)
             raise typer.Exit(EXIT_USAGE)
@@ -900,9 +1200,33 @@ def run_chain(
             stream=bool(_state["verbose"]),
         )
     else:
+        # A declared config chain (07-C3.3). Its inputs are `--set` only: the three
+        # positionals that follow `<chain>` are the *legacy* form's, so a value in one of
+        # them would otherwise be silently ignored (§4.1: `--set` is the only input
+        # channel).
+        if phase or epic or task:
+            typer.echo(
+                f"chain `{chain}` is a configured chain: its inputs are supplied with "
+                "`--set k=v`, never positionally",
+                err=True,
+            )
+            raise typer.Exit(EXIT_USAGE)
+        # The declared block is loaded under the same discovery ladder as `--list`, so both
+        # forms read one file (§2.1). An unknown name raises UnknownChainError (Z41) and
+        # every refusal here happens at exit 2 *before* a chain record could exist (§10).
+        try:
+            definition = _configured_chain(_configured_chains(repo), chain)
+            _resolve_chain_inputs(definition, set_inputs, repo.root)
+        except (UnknownChainError, ChainFieldError) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(EXIT_USAGE) from None
+        # Temporary §10 row until C4.2 ships: there is no engine yet, so a valid
+        # invocation refuses rather than exiting 0 for a run that never happened (Z44 (c),
+        # preflight decision 1A). `--dry-run` is not an escape hatch — the plan is the
+        # engine's to print, so it refuses here too.
         typer.echo(
-            f"unknown chain: {workflow} "
-            "(expected task-to-pr | prompt-to-fix | review-and-fix)",
+            f"chain `{chain}`: the inputs parse, but this build has no chain engine — "
+            "executing a declared chain needs C4.2 (07-C4.2); nothing was run",
             err=True,
         )
         raise typer.Exit(EXIT_USAGE)
