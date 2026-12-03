@@ -5,7 +5,7 @@ model-sensitive stages of the AIDW workflows against immutable fixtures, sweeps 
 across them, and reports per-model, per-task scores for correctness, cost and latency. It is
 **planned, not implemented**: nothing here exists in the tree yet, and this document has no
 drift guard (there is no code to assert it against). It is cited from `design.md` §15.1 and the
-decision row §17 Z44; the work is ordered in `docs/tasks/09 - Model evals.md`.
+decision row §17 Z45; the work is ordered in `docs/tasks/09 - Model evals.md`.
 
 | Activity | Owner |
 |---|---|
@@ -310,6 +310,6 @@ invoked, and the run is hard-capped by `--budget`.
 ## Related documents
 
 - `design.md` §15.1 (pointer), §15 (testing strategy), §5.1/§5.4 (agent model and independence),
-  §17 Z44 (decision).
+  §17 Z45 (decision).
 - `docs/tasks/09 - Model evals.md` — the work, ordered into epics and tasks.
 - `docs/workflow-stages.md` — the stage/agent/prompt mapping this document's §2 asserts.

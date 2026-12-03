@@ -8,7 +8,7 @@ code review fixes and prompt review fixes — against immutable fixtures, sweeps
 across them, and reports per-model, per-task correctness, cost and latency.
 
 The design of record is [`model-evals.md`](../model-evals.md); the normative pointer is
-`design.md` §15.1 and the decision row is §17 Z44. Read both before the first task — this file
+`design.md` §15.1 and the decision row is §17 Z45. Read both before the first task — this file
 orders the work, it does not restate the contract.
 
 Three properties shape every task below, and none may be re-decided inside one of them:
@@ -83,9 +83,9 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Done when: `docs/model-evals.md` exists and states the six task types with their
     stage/agent/prompt mapping, the model seam, the four-grader taxonomy, the fixture strategy,
     the Python-first/TypeScript-second coding-fixture decision, and Appendix A's shortlist and
-    cost model; `design.md` §15.1 points at it and §17 Z44 records the decision; the parser
+    cost model; `design.md` §15.1 points at it and §17 Z45 records the decision; the parser
     guard and `uv run aidw tasks --validate` are green and the full pytest suite is green.
-  - Deliverable: `docs/model-evals.md`; `design.md` §15.1 and §17 Z44.
+  - Deliverable: `docs/model-evals.md`; `design.md` §15.1 and §17 Z45.
   - Notes: the spec is planned, not implemented, so it has no drift guard yet (the
     `docs/workflow-stages.md` precedent). This entry records the decision; it does not build the
     harness.
