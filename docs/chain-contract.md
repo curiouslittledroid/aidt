@@ -190,6 +190,22 @@ The accepted-key table is derivable in tests without importing a workflow module
 layer, and the extraction lives in one function so a workflow adding a parameter is a one-line
 test update.
 
+**Engine-supplied parameters are not settable from a chain.** Nine of the five workflows' keyword
+parameters are assigned by the caller, never by config, and an `args:` key naming one of them is the same
+exit-2 issue as an unknown key, on `chains.<chain>.steps[i].args.<key>`, naming the step, the key and the
+accepted set. The three roots — `repo`, `aidt`, `workspace` — are resolved by the engine and can never be
+written in config: §5.1's token vocabulary yields a `string`, `int`, `bool` or `path`, never a
+`TargetRepo`, `ToolkitPaths` or `WorkspacePaths`. The four gate parameters — `approve_all`, `skip_gates`,
+`deny_gates`, `gate_default` — are compiled from the step's `gates:` policy (§7.2), which is the only
+channel that may widen what a chain approves (§7.3). The two mode and display flags — `dry_run` and
+`stream` — belong to the invocation: `--dry-run` on the chain (§11) and the global `--verbose` that
+streams the transcript. A step that could declare its own `dry_run` would be recorded `succeeded` for a
+run that never happened, with no run id to tell it apart from a real success, and a later `--resume`
+would skip it forever. A workflow that does not accept one of these names has nothing to refuse, so the
+rule is the excluded set intersected with that workflow's own parameters, pinned in a test against all
+five signatures: a workflow that grows a caller-supplied parameter fails that test rather than silently
+exposing it to config.
+
 ## 5. Tokens
 
 ### 5.1 The three forms
