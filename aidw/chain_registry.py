@@ -1,4 +1,8 @@
-"""The declared chain vocabulary and its fail-closed validator (07-C3.1, 07-C3.2).
+"""The declared chain vocabulary, its fail-closed validator and --set coercion.
+
+The three tasks share one file because all three are statements about the same ``chains:``
+vocabulary: 07-C3.1 built the validator, 07-C3.2 the ``args:``/signature rule, and 07-C3.3
+the typed ``--set`` coercion at the end of this docstring.
 
 This module is the *shape* half of the chain layer: it turns the declared ``chains:``
 block of a target config into frozen :class:`ChainDefinition` models, or into the one
@@ -42,9 +46,13 @@ workflows' ``GATE``/``GATE_FIX_PR`` constants, pinned in ``tests/test_chain_regi
 against the real constants.
 
 **Pure.** No I/O, no subprocess, no mutation of the declared config, no resolver: exit 4
-(the engine's well-formed-token-with-an-absent-value case) is C4's, and ``--set``
-coercion is C3.3's. Every violation is **one** ``Issue(ERROR, …)`` whose ``source`` is the
-dotted path of the offending value, mirroring :func:`aidw.stage_registry.validate_stage_list`;
+(the engine's well-formed-token-with-an-absent-value case) is C4's. :func:`coerce_input`
+is 07-C3.3's half of ``--set`` — it turns one command-line string into the declared type and
+does nothing else: resolving a ``path`` value against the control worktree and checking
+that it exists need ``aidw.cli``'s ``_roots()``, so they are the CLI's (the split
+requirement 5 of 07-C3.3 fixes). Every violation is **one** ``Issue(ERROR, …)`` whose
+``source`` is the dotted path of the offending value, mirroring
+:func:`aidw.stage_registry.validate_stage_list`;
 a chain with any issue is never returned shortened — :func:`load_chains` returns ``None``
 for the whole mapping (the shape :func:`aidw.target_config.load_and_resolve` uses).
 
@@ -64,12 +72,15 @@ Three rules worth stating because a lenient validator is the tempting mistake:
   exists.
 
 Boundaries deliberately left to later tasks: C3.2 validates ``args:`` **keys** only (never
-resolves their values — exit 4 is the engine's, C4.2/C4.3); C3.3 parses/coerces ``--set``
-values; C5.2 owns a ``script`` step's ``artifacts:`` map, whose shape is accepted verbatim
-here; C5.3 owns ``gates`` **values** and the protected-gate rule. The error hierarchy is
-mirrored from ``stage_registry``'s: every *config* violation is a returned ``Issue``, and
-the one raise site is :func:`_workflow_run`'s missing-mapping entry — a caller contract
-violation, not config a repo could fix.
+resolves their values — exit 4 is the engine's, C4.2/C4.3); C3.3 owns the ``--set`` string
+only, never its ``path`` resolution; C5.2 owns a ``script`` step's ``artifacts:`` map, whose
+shape is accepted verbatim here; C5.3 owns ``gates`` **values** and the protected-gate rule.
+The error hierarchy is mirrored from ``stage_registry``'s: every *config* violation is a
+returned ``Issue``, and the raise sites are :func:`_workflow_run`'s missing-mapping entry —
+a caller contract violation, not config a repo could fix — and :func:`coerce_input`'s
+unparseable value, which ``aidw.cli`` renders as the exit-2 ``--set`` refusal. Z41 reserves
+:class:`UnknownChainError` and names 07-C3.3 as its first raise site: the CLI raises it for
+a ``<chain>`` that is neither legacy nor declared.
 """
 
 from __future__ import annotations
@@ -122,8 +133,24 @@ SCRIPT_ENV_RESERVED: tuple[str, ...] = (
     "AIDW_RUN_ID",
 )
 
-#: A declared input's type set (§4.1). ``--set`` coercion is C3.3's.
+#: A declared input's type set (§4.1). ``--set`` coercion is :func:`coerce_input`'s.
 INPUT_TYPES: tuple[str, ...] = ("string", "int", "bool", "path")
+
+#: The six strings a ``bool`` input accepts (§4.1: "``bool`` accepts
+#: ``true``/``false``/``yes``/``no``/``1``/``0`` and refuses anything else"). The match is
+#: **exact**, never case-folded: the rule says *exactly* these spellings, so ``TRUE`` and
+#: ``Yes`` are refusals rather than a superset this module would have to keep in step with
+#: the contract later. One table, so the accepted set and the coercion cannot drift.
+BOOL_INPUT_VALUES: Mapping[str, bool] = MappingProxyType(
+    {
+        "true": True,
+        "false": False,
+        "yes": True,
+        "no": False,
+        "1": True,
+        "0": False,
+    }
+)
 
 #: The four workflow gates a ``workflow`` step's ``gates`` policy may name (§7.2). The
 #: deliberate second copy of the workflows' ``GATE``/``GATE_FIX_PR`` constants (they are
@@ -205,11 +232,22 @@ class ChainError(ValueError):
 
 
 class UnknownChainError(ChainError):
-    """No configured chain has that name."""
+    """No configured chain has that name.
+
+    Z41 reserves the hierarchy and names 07-C3.3 as the first raise site: ``aidw run``
+    raises it for a ``<chain>`` that is neither one of the legacy names nor a declared
+    chain, and renders it as the exit-2 usage refusal (``docs/chain-contract.md`` §10).
+    """
 
 
 class ChainFieldError(ChainError):
-    """A chain field is missing or unusable for an operation on it."""
+    """A chain field is missing or unusable for an operation on it.
+
+    Raised for a caller contract violation (``load_chains``'s injected ``workflows``
+    mapping omits a name the registry declares) and, since 07-C3.3, by
+    :func:`coerce_input` for a ``--set`` value that does not parse as its declared type —
+    an operator refusal the CLI renders at exit 2, never a config-block shape error.
+    """
 
 
 # --------------------------------------------------------------------------- #
@@ -369,6 +407,53 @@ def _matches_input_type(declared: str, value: Any) -> bool:
 def _view(raw: Mapping[Any, Any]) -> Mapping[str, Any]:
     """A read-only copy of a declared mapping (fresh container, keys stringified)."""
     return MappingProxyType({str(key): value for key, value in raw.items()})
+
+
+# --------------------------------------------------------------------------- #
+# `--set` input coercion (07-C3.3, docs/chain-contract.md §4.1)
+# --------------------------------------------------------------------------- #
+
+
+def coerce_input(raw: str, declared_type: str) -> Any:
+    """Coerce one ``--set k=v`` value to its declared input type (07-C3.3, §4.1).
+
+    The **pure** half of typed inputs: the four types' rules are exactly §4.1's, and the
+    two things that are not pure — resolving a ``path`` value against the control
+    worktree and checking that it exists — are ``aidw.cli``'s, because only its
+    ``_roots()`` resolves the target (requirement 5 of 07-C3.3). Inputs are command-line
+    strings, so the declared type is the only thing that decides the result:
+
+    * ``string`` — identity: the value is the value, never parsed or trimmed.
+    * ``int`` — :func:`int`, so a non-integer spelling (``3.5``, ``x``, ``0x10``, the
+      empty string) is a refusal; ``int``'s own whitespace/sign/leading-zero tolerance is
+      the contract's ``int()``, not something re-implemented here.
+    * ``bool`` — exactly :data:`BOOL_INPUT_VALUES` and nothing else (no case folding).
+    * ``path`` — the declared *string* passes through: resolving it (absolute wins, else
+      relative to the control worktree) and requiring it to exist are the caller's.
+
+    Returns the coerced value, or raises :class:`ChainFieldError` naming the value and the
+    expected type; the CLI adds the chain and input names and exits 2 (§10's ``--set``
+    refusal row). A ``declared_type`` outside :data:`INPUT_TYPES` is a caller bug — the
+    loader already refused such a declaration — so it raises rather than coercing.
+    """
+    if declared_type in ("string", "path"):
+        return raw
+    if declared_type == "int":
+        try:
+            return int(raw)
+        except ValueError:
+            raise ChainFieldError(f"value {raw!r} does not parse as `int`") from None
+    if declared_type == "bool":
+        try:
+            return BOOL_INPUT_VALUES[raw]
+        except KeyError:
+            accepted = _format(list(BOOL_INPUT_VALUES))
+            raise ChainFieldError(
+                f"value {raw!r} does not parse as `bool` (it accepts exactly {accepted})"
+            ) from None
+    raise ChainFieldError(
+        f"declared type {declared_type!r} is not one of {_format(INPUT_TYPES)}"
+    )
 
 
 # --------------------------------------------------------------------------- #

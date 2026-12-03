@@ -48,6 +48,7 @@ import pytest
 import yaml
 
 from aidw.chain_registry import (
+    BOOL_INPUT_VALUES,
     BUILTIN_TOKENS,
     CHAIN_KEYS,
     ENGINE_SUPPLIED,
@@ -68,8 +69,10 @@ from aidw.chain_registry import (
     StepDefinition,
     UnknownChainError,
     _accepted_args,
+    coerce_input,
     load_chains,
 )
+from aidw import chain_wiring
 from aidw.config import ERROR, Issue
 from aidw.paths import toolkit_root
 from aidw.stage_registry import DEFAULTS
@@ -1849,3 +1852,252 @@ def test_load_chains_property() -> None:
         again, again_issues = _load(chains)
         assert again_issues == []
         assert again == loaded
+
+
+# --------------------------------------------------------------------------- #
+# C3.3: `--set` input coercion (docs/chain-contract.md §4.1, requirement 5)
+# --------------------------------------------------------------------------- #
+#
+# The hand-calculated vectors below are the executable form of §4.1's four types, and the
+# seeded sweep after them pins the same rules over generated strings. Coercion is the
+# **pure** half of typed inputs: resolving a `path` value against the control worktree and
+# requiring it to exist are `aidw.cli`'s (its `_roots()` is the one target resolver), so
+# every `path` vector here expects the string back, untouched.
+
+#: `string` is identity — no trimming, no parsing, nothing rewritten.
+STRING_VECTORS: tuple[tuple[str, str], ...] = (
+    ("", ""),
+    ("main", "main"),
+    (" 07 ", " 07 "),
+    ("docs/../x=1", "docs/../x=1"),
+)
+
+#: `path` passes its string through: an absolute value, a relative one and one with `=`.
+PATH_VECTORS: tuple[tuple[str, str], ...] = (
+    ("", ""),
+    ("docs/tasks", "docs/tasks"),
+    ("/abs/elsewhere.md", "/abs/elsewhere.md"),
+    ("a=b", "a=b"),
+)
+
+#: `int` is `int()`: signs, leading zeros and surrounding whitespace are Python's rules.
+INT_VECTORS: tuple[tuple[str, int], ...] = (
+    ("0", 0),
+    ("3", 3),
+    ("-12", -12),
+    ("+7", 7),
+    ("007", 7),
+    (" 4 ", 4),
+)
+
+#: The six and only six `bool` words, with the value each one means.
+BOOL_VECTORS: tuple[tuple[str, bool], ...] = (
+    ("true", True),
+    ("yes", True),
+    ("1", True),
+    ("false", False),
+    ("no", False),
+    ("0", False),
+)
+
+
+def test_the_shared_mapping_is_the_five_registry_modules() -> None:
+    """Z44 (d): one `workflows=` mapping, in its own module, and it is this file's set.
+
+    `chain_registry` may import no workflow module (the import-set test above) and
+    `doctor` may import no `cli` module, so the production mapping lives in
+    `aidw/chain_wiring.py` and `cli`/`doctor`/the C4.2 engine import it rather than rebuild
+    it. Equality with this file's own mapping pins that it is the real five modules and
+    nothing else; read-only, so no consumer can swap one out from under another.
+    """
+    assert dict(chain_wiring.WORKFLOWS) == WORKFLOWS
+    assert set(chain_wiring.WORKFLOWS) == set(DEFAULTS)
+    assert len(chain_wiring.WORKFLOWS) == 5
+    for name, module in chain_wiring.WORKFLOWS.items():
+        assert callable(module.run), name
+
+    with pytest.raises(TypeError):
+        chain_wiring.WORKFLOWS["prompt"] = None  # type: ignore[index]
+
+
+def test_the_bool_word_set_is_exactly_the_six_declared_words() -> None:
+    """§4.1: a closed set, so the coercion and its message cannot invent a seventh."""
+    assert dict(BOOL_INPUT_VALUES) == {
+        "true": True,
+        "false": False,
+        "yes": True,
+        "no": False,
+        "1": True,
+        "0": False,
+    }
+    assert len(BOOL_INPUT_VALUES) == 6
+    assert INPUT_TYPES == ("string", "int", "bool", "path")
+
+
+def test_string_and_path_inputs_pass_their_value_through() -> None:
+    """Requirement 5: `string` is identity; `path` is handed on unresolved."""
+    for raw, expected in STRING_VECTORS:
+        assert coerce_input(raw, "string") == expected
+        # Identity, not a copy: nothing about a string input is rewritten or re-encoded.
+        assert coerce_input(raw, "string") is raw
+    for raw, expected in PATH_VECTORS:
+        assert coerce_input(raw, "path") == expected
+        # The path is *not* joined to a worktree and *not* normalised here — cli owns it.
+        assert coerce_input(raw, "path") is raw
+
+
+def test_int_input_coercion_table() -> None:
+    """Requirement 5: `int` via `int()`, and a non-integer spelling is refused."""
+    for raw, expected in INT_VECTORS:
+        coerced = coerce_input(raw, "int")
+        assert coerced == expected, raw
+        assert type(coerced) is int, raw  # never a bool/str sneaking through
+
+    for raw in ("", "x", "3.5", "0x10", "1e3", "three", "1 2", "-"):
+        with pytest.raises(ChainFieldError) as raised:
+            coerce_input(raw, "int")
+        message = str(raised.value)
+        assert "`int`" in message, raw
+        assert repr(raw) in message, raw  # the refusal names the value it refused
+
+
+def test_bool_input_accepts_exactly_the_six_words() -> None:
+    """Requirement 5: `true/false/yes/no/1/0` and nothing else — no case folding."""
+    for raw, expected in BOOL_VECTORS:
+        assert coerce_input(raw, "bool") is expected, raw
+
+    for raw in (
+        "True",
+        "FALSE",
+        "Yes",
+        "y",
+        "n",
+        "on",
+        "off",
+        "",
+        "2",
+        " yes",
+        "yes ",
+        "truthy",
+    ):
+        with pytest.raises(ChainFieldError) as raised:
+            coerce_input(raw, "bool")
+        message = str(raised.value)
+        assert "`bool`" in message, raw
+        assert repr(raw) in message, raw
+        assert "`true`" in message  # the accepted set is named, never truncated
+
+
+def test_an_undeclared_input_type_is_a_caller_bug_not_an_unknown_chain() -> None:
+    """§4.1's type set is closed; a caller outside it raises, it never coerces."""
+    with pytest.raises(ChainFieldError) as raised:
+        coerce_input("1", "float")
+
+    message = str(raised.value)
+    assert "float" in message
+    assert "`string`" in message and "`path`" in message  # the closed set is named
+    assert isinstance(raised.value, ChainError)
+    assert not isinstance(raised.value, UnknownChainError)
+
+
+def test_coercion_is_pure_and_deterministic() -> None:
+    """Requirement 5: no input mutation, no shared state, repeatable results."""
+    raw = " 3 "
+    before = dict(BOOL_INPUT_VALUES)
+
+    first = coerce_input(raw, "int")
+    second = coerce_input(raw, "int")
+
+    assert first == second == 3
+    assert raw == " 3 "  # the caller's string is untouched
+    assert dict(BOOL_INPUT_VALUES) == before  # the declared table is read-only
+    # Every vector twice agrees: the function has no state to be in.
+    for declared_type, vectors in (
+        ("string", STRING_VECTORS),
+        ("path", PATH_VECTORS),
+        ("int", INT_VECTORS),
+        ("bool", BOOL_VECTORS),
+    ):
+        for raw_value, expected in vectors:
+            once = coerce_input(raw_value, declared_type)
+            assert once == expected
+            assert coerce_input(raw_value, declared_type) == once  # a second call agrees
+
+
+#: Pinned `seed` + `numRuns` for the sweep below (no `hypothesis` in this repo: pytest only,
+#: so the sample *is* the seed and a failure reproduces exactly, with no shrinking).
+COERCION_PROPERTY_SEED = 6331
+COERCION_PROPERTY_RUNS = 96
+
+#: The alphabet the sweep draws from: digits and signs (near-integers), the dot, spaces and
+#: `=` that make a near-integer a refusal, and letters so the empty and non-numeric cases
+#: both occur. The six `bool` words are reachable only by chance, so the table test above
+#: owns them; the sweep asserts the *boundary* around them.
+COERCION_ALPHABET = "abZ019_-./= :+x"
+
+
+def _random_set_value(rng: random.Random) -> str:
+    """One drawn `--set` value: 0–6 characters from :data:`COERCION_ALPHABET`."""
+    return "".join(rng.choice(COERCION_ALPHABET) for _ in range(rng.randint(0, 6)))
+
+
+def test_coerce_input_property() -> None:
+    """Seeded property run (`seed`/`numRuns` pinned above) over generated `--set` values.
+
+    Invariants for every sample: `string` and `path` return the very object they were given
+    (identity — no rewriting, no resolution); `bool` succeeds **exactly** on the declared
+    word table and yields its value; `int` succeeds exactly when `int()` does and then
+    returns that integer, because §4.1 defines the rule *as* `int()` — the property pins the
+    rule instead of re-implementing it. Repeat calls agree (determinism) and no call
+    mutates the declared table.
+    """
+    rng = random.Random(COERCION_PROPERTY_SEED)
+    table = dict(BOOL_INPUT_VALUES)
+
+    for case in range(COERCION_PROPERTY_RUNS):
+        raw = _random_set_value(rng)
+
+        assert coerce_input(raw, "string") is raw, (case, raw)
+        assert coerce_input(raw, "path") is raw, (case, raw)
+
+        if raw in table:
+            assert coerce_input(raw, "bool") is table[raw], (case, raw)
+        else:
+            with pytest.raises(ChainFieldError):
+                coerce_input(raw, "bool")
+
+        try:
+            expected = int(raw)
+        except ValueError:
+            with pytest.raises(ChainFieldError):
+                coerce_input(raw, "int")
+        else:
+            coerced = coerce_input(raw, "int")
+            assert coerced == expected, (case, raw)
+            assert type(coerced) is int, (case, raw)
+            assert coerce_input(raw, "int") == coerced, (case, raw)
+
+    assert dict(BOOL_INPUT_VALUES) == table
+
+
+#: Pinned `seed` + `numRuns` for the metamorphic int sweep below (same discipline as above).
+COERCION_METAMORPHIC_RUNS = 32
+
+
+def test_int_coercion_is_metamorphic_under_int_spelling_changes() -> None:
+    """Requirement 5: `int()`'s own tolerance is the rule, so spelling cannot change a value.
+
+    Padding with spaces, adding leading zeros and adding a `+` are all spelling changes a
+    caller could make; every one of them must coerce to the same integer (and, for a
+    negative value, so must moving the sign in front of the zeros).
+    """
+    rng = random.Random(COERCION_PROPERTY_SEED)
+
+    for case in range(COERCION_METAMORPHIC_RUNS):
+        value = rng.randint(-(10**6), 10**6)
+        sign = "-" if value < 0 else ""
+        padded = f"{' ' * rng.randint(0, 2)}{value}{' ' * rng.randint(0, 2)}"
+        zeroed = f"{sign}{'0' * rng.randint(1, 3)}{abs(value)}"
+
+        assert coerce_input(padded, "int") == value, (case, padded)
+        assert coerce_input(zeroed, "int") == value, (case, zeroed)
