@@ -3,7 +3,7 @@
 **Branch:** `07-C3.4`
 **Date:** 2026-12-03
 **Spec:** Design 6, Design 8.6 (I1), Design 12.1, Design 17 (Z34, Z36, Z38, Z44, Z47, Z48); `docs/chain-contract.md` §2.2, §7.2, §7.3; `docs/target-repo-config.md`
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#215](https://github.com/curiouslittledroid/aidt/pull/215)
 
 ## Summary
 
