@@ -22,10 +22,9 @@ for human-run diagnostics, and this file is the second kind. It must never be ad
 **Hard rules.**
 
 - **Diagnose, do not fix.** Do not implement, do not author the prompt, do not record
-  implementation results, and **do not edit the roadmap entry** — `docs/tasks/*.md` is byte-
-  exclusively owned by `update-roadmap` (`I7`), design §17 Z13 and `aidw/conventions.md`. When a
-  finding needs one, propose the exact text and stop. Asking the owner to settle a decision (§10) is
-  in scope and is not fixing: the answer is recorded in the report, never applied to the roadmap.
+  implementation results. When a finding needs one, propose the exact text and stop. 
+  Asking the owner to settle a decision (§10) is in scope and is not fixing: the answer is 
+  recorded in the report.
 - **Never assert a state from memory.** Every claim carries `path:line`, a spec quote, or a
   command you actually ran. "The tests pass" is not evidence; the command and its output are.
 - **Record what held, not only what broke.** The premises you checked and found correct are half
