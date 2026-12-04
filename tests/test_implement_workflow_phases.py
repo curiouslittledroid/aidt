@@ -32,15 +32,18 @@ from __future__ import annotations
 import ast
 import inspect
 import random
-from dataclasses import FrozenInstanceError, is_dataclass
+from dataclasses import FrozenInstanceError, is_dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from aidw.log import NullLogger
+from aidw.runner import StageSpec
 from aidw.state import FAILED, SUCCEEDED, RunState, StageRecord
 from aidw.workflows import implement as implement_workflow
+
+from implement_workflow_harness import _make_bare_with_control, _make_task_worktree
 
 # --------------------------------------------------------------------------- #
 # The pinned phase pipeline (design §17 Z23(a); prompt-fixed names)
@@ -382,3 +385,73 @@ def test_forced_by_from_is_false_without_a_named_stage() -> None:
         from_index=None,
         from_stage="update-architecture",
     )
+
+
+# --------------------------------------------------------------------------- #
+# 07-C8 / §17 Z59: I1's postcondition — a success that changed nothing is a failure
+# --------------------------------------------------------------------------- #
+
+
+def test_the_implementation_postcondition_fails_a_worktree_that_did_not_change(
+    tmp_path: Path,
+) -> None:
+    """Z59: 07-C5.2's first stop, caught in one check instead of 15 minutes of agent time.
+
+    The implementer exited 0 and reported that it had stopped to ask two owner questions;
+    the workflow recorded `succeeded` because a zero exit was the only signal it had. The
+    closure is `StageSpec.verify`, which `run_stage` evaluates after Pi reports success, and
+    both `HEAD` and the porcelain status are compared so a self-commit counts as work.
+    """
+    _bare, control = _make_bare_with_control(tmp_path)
+    worktree, _prompt = _make_task_worktree(control)
+    before = implement_workflow._worktree_state(worktree)
+    check = implement_workflow._changed_since(worktree, before)
+
+    assert "changed nothing" in (check() or "")
+
+    (worktree / "f.txt").write_text("implemented\n", encoding="utf-8")
+    assert check() is None
+
+    # A stage that commits its own work changes HEAD, and that is a change too.
+    before_commit = implement_workflow._worktree_state(worktree)
+    commit_check = implement_workflow._changed_since(worktree, before_commit)
+    from aidw import git as git_module
+
+    assert git_module.commit_paths(worktree, ["f.txt"], "work")
+    assert commit_check() is None
+
+
+def test_the_implementation_postcondition_is_attached_once_and_only_to_i1(
+    tmp_path: Path,
+) -> None:
+    """Z59: one attachment, on I1, and a repo-declared `verify` is never replaced."""
+    _bare, control = _make_bare_with_control(tmp_path)
+    worktree, _prompt = _make_task_worktree(control)
+    plan = [
+        StageSpec(
+            name=implement_workflow.IMPLEMENT_STAGE_NAME,
+            agent_id="implementer",
+            prompt=Path("p.md"),
+            variables=[],
+            id="I1",
+        ),
+        StageSpec(
+            name=implement_workflow.TEST_STAGE_NAME,
+            agent_id="tester",
+            prompt=Path("p.md"),
+            variables=[],
+            id="I2",
+        ),
+    ]
+
+    attached = implement_workflow._require_a_changed_tree(plan, worktree)
+
+    assert attached[0].verify is not None
+    assert attached[1].verify is None
+    assert plan[0].verify is None  # pure: the input plan is never mutated
+
+    declared = lambda: "a repo's own postcondition"  # noqa: E731 - identity, not style
+    kept = implement_workflow._require_a_changed_tree(
+        [replace(plan[0], verify=declared)], worktree
+    )
+    assert kept[0].verify is declared

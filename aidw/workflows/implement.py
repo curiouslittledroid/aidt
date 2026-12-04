@@ -143,7 +143,7 @@ import os
 import re
 import string
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -646,6 +646,30 @@ FAIL = "Fail"
 TEST_VERDICT_KEY = "test_verdict"
 TEST_FAILING_CRITERIA_KEY = "test_failing_criteria"
 
+#: `state.pr` key recording the **tree** the verdict describes (07-C8). A `gate_outcomes[]`
+#: row has carried a `tree` since R16, so a citation can only match the tree it gated; the
+#: verdict carried none, which is how a `Fail` recorded before I3 wrote its §17 row kept
+#: withholding I6 after the tree it described was repaired. With the tree recorded a resume
+#: can tell "the same verdict" from "a verdict about a tree that no longer exists" and
+#: re-test the second instead of repeating a stop whose subject is gone.
+TEST_VERDICT_TREE_KEY = "test_verdict_tree"
+
+#: The registry **name** of I1, whose postcondition this module owns (07-C8): a stage that
+#: reports success without changing the task worktree has not implemented the task. Matched
+#: by name, never by position, exactly as I2 and I7 are.
+IMPLEMENT_STAGE_NAME = "impliment-task"
+
+#: The heading an unanswered owner decision lives under (07-C8, `prompts/task-prompt.md`).
+#: Its **presence is the refusal**: the owner answers by moving each decision into
+#: `Requirements` and deleting the section, so the check stays mechanical. This is the
+#: unattended half of the C5.2 lesson — an implementer that correctly stopped to ask cost a
+#: whole invocation, because a chain has nobody to answer.
+OPEN_DECISIONS_HEADING = "Open decisions (blocking)"
+_OPEN_DECISIONS_RE = re.compile(
+    rf"^#{{1,6}}[ \t]*{re.escape(OPEN_DECISIONS_HEADING)}[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 #: The forward path every Q1.1 stop message must name (design §8.2's resume rule, §9.4). A
 #: plain `--resume` skips the already-`SUCCEEDED` I2 (`should_run`) and re-reads the *same*
 #: recorded verdict, so it repeats the stop identically — correct while the verdict is
@@ -653,8 +677,10 @@ TEST_FAILING_CRITERIA_KEY = "test_failing_criteria"
 #: completed-stages-never-rerun rule; `--resume` keeps the same run.
 TEST_VERDICT_RESUME_HINT = (
     "A plain `--resume` skips the already-SUCCEEDED I2 and re-reads this same recorded "
-    "verdict, so it stops here again while the verdict is unchanged (a repeat-stop, not a "
-    "stuck run). To re-test, run `aidw implement <task-prompt> --resume --from test`."
+    "verdict, so it stops here again while the verdict and the tree it describes are "
+    "unchanged (a repeat-stop, not a stuck run). A tree that changed since the verdict "
+    "re-runs I2 on its own; to re-test by hand, run `aidw implement <task-prompt> "
+    "--resume --from test`."
 )
 
 #: The bare declaration line (Q1.1 req 2/4): the label, a colon, exactly one capitalised
@@ -758,7 +784,11 @@ def _test_verdict_ambiguity(record: StageRecord | None, text: str | None) -> str
 
 
 def _test_verdict_stop(
-    state: RunState, directory: Path, logger: RunLogger
+    state: RunState,
+    directory: Path,
+    logger: RunLogger,
+    *,
+    tree: Callable[[], str | None] | None = None,
 ) -> int | None:
     """Withhold I6 unless the tester's in-scope verdict is `Pass` (Q1.1, design §8.2).
 
@@ -772,6 +802,13 @@ def _test_verdict_stop(
     Returns the exit code to stop with (3, `state.status = BLOCKED`) or ``None`` to continue
     to the approve gate and I6. Both stop paths write `state.pr` before returning, so the
     decision is recorded even though the run ends here.
+
+    ``tree`` is a **lazy** content identity for the worktree this verdict describes (07-C8;
+    the same ``verification.tree_identity`` a gate outcome carries), called only on the stop
+    paths: a `Pass` needs no identity, and issue #165's rule is that an ordinary run pays no
+    change-set git read it does not use. A `Pass` clears the identity with the criteria, so
+    the key always describes the *current* verdict; :func:`_retest_index_for_a_stale_verdict`
+    re-runs I2 when a `Fail`'s identity no longer matches.
     """
     record = state.stage(TEST_STAGE_NAME)
     text = _read_out(record) if record is not None else None
@@ -780,6 +817,7 @@ def _test_verdict_stop(
     if parsed is None:
         reason = _test_verdict_ambiguity(record, text)
         state.pr[TEST_VERDICT_KEY] = None
+        state.pr[TEST_VERDICT_TREE_KEY] = tree() if tree is not None else None
         state.status = BLOCKED
         save(directory, state)
         logger.warn(f"test verdict: unreadable ({reason}); withholding I6 pr")
@@ -794,12 +832,19 @@ def _test_verdict_stop(
     verdict, criteria = parsed
     state.pr[TEST_VERDICT_KEY] = verdict
     if verdict == PASS:
+        # Both keys state the *current* decision, never a history: a `Pass` reached by
+        # re-testing after an earlier `Fail` must not carry the old criteria list — nor the
+        # old tree, which a later `Fail` would otherwise be compared against — into the
+        # record the PR cites (07-C8).
+        state.pr.pop(TEST_FAILING_CRITERIA_KEY, None)
+        state.pr.pop(TEST_VERDICT_TREE_KEY, None)
         save(directory, state)
         logger.info("test verdict: Pass; I6 pr may run")
         print(f"test verdict: {PASS}")
         return None
 
     state.pr[TEST_FAILING_CRITERIA_KEY] = criteria
+    state.pr[TEST_VERDICT_TREE_KEY] = tree() if tree is not None else None
     state.status = BLOCKED
     save(directory, state)
     named = ", ".join(criteria)
@@ -817,6 +862,156 @@ def _test_verdict_stop(
     )
     print(TEST_VERDICT_RESUME_HINT, file=sys.stderr)
     return 3
+
+
+def _change_tree(
+    *,
+    repo_root: Path,
+    workspace: WorkspacePaths,
+    resolved_config: ResolvedConfig,
+) -> str | None:
+    """The content identity of the task worktree right now (07-C8).
+
+    The same ``verification.tree_identity`` a ``gate_outcomes[]`` row carries, with the two
+    scope additions the tick evidence already uses: the run's state root is excluded (it can
+    live inside the tree) and the four resolved document write-targets are ignored (they are
+    what the post-test stages write). ``None`` means "cannot prove" — an unresolvable base or
+    an oversized change set — and every caller treats it as *not comparable*, never as
+    "changed".
+    """
+    return verification.tree_identity(
+        repo_root,
+        exclude=(workspace.state_root,),
+        ignore=tick_evidence_ignore(resolved_config, repo_root),
+    )
+
+
+def _retest_index_for_a_stale_verdict(
+    state: RunState,
+    plan: Sequence[StageSpec],
+    from_index: int | None,
+    logger: RunLogger | NullLogger,
+    *,
+    tree: Callable[[], str | None],
+) -> int | None:
+    """Re-run I2 when the recorded `Fail` describes a tree that no longer exists (07-C8).
+
+    A `Fail` is evidence about a **tree**, not about a run: `I3` writing the §17 row that `I2`
+    stopped on is a repair, and a resume that re-stated the old `Fail` withheld `I6` from a
+    tree that satisfied every criterion. Only a recorded `Fail` **with** a recorded tree can
+    be stale, so a `Pass`, an unreadable verdict and a record written before this field
+    existed all keep their own semantics — the last one included, because calling an
+    unmeasured verdict stale would re-run a paid stage on no evidence. Pure apart from the log
+    and the operator line: the caller owns every write.
+    """
+    recorded = state.pr.get(TEST_VERDICT_TREE_KEY)
+    if state.pr.get(TEST_VERDICT_KEY) != FAIL or not isinstance(recorded, str):
+        return from_index
+    # The identity is read only here: a fresh run, a `Pass` and a record written before this
+    # field existed all return above, so issue #165's "no change-set git read unless a stage
+    # needs one" holds for every ordinary run (07-C8).
+    current = tree()
+    if current is None or recorded == current:
+        return from_index
+    test_index = next(
+        (index for index, spec in enumerate(plan) if spec.name == TEST_STAGE_NAME), None
+    )
+    if test_index is None:
+        return from_index
+    logger.info(
+        f"test verdict: the recorded `Fail` describes tree {recorded[:12]}; the tree is "
+        f"now {current[:12]}, so I2 re-runs instead of repeating a stop whose subject is gone"
+    )
+    print(
+        "re-test: the recorded `Fail` describes a tree that has since changed "
+        f"({recorded[:12]} -> {current[:12]}); I2 re-runs (design §17 Z59)"
+    )
+    return test_index if from_index is None else min(from_index, test_index)
+
+
+def _has_open_decisions(prompt_path: Path) -> bool:
+    """Whether the task prompt still carries an unanswered owner-decision section (07-C8).
+
+    Presence, not content: ``prompts/task-prompt.md`` makes the section the prompt's way of
+    declaring a decision it could not settle, and the owner's answer is moving the decision
+    into ``Requirements`` and deleting the heading. Anything finer would need a second
+    vocabulary for "answered" and a parser this workflow does not have.
+    """
+    try:
+        text = prompt_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return _OPEN_DECISIONS_RE.search(text) is not None
+
+
+def _refuse_open_decisions(prompt_path: Path) -> _Stop | None:
+    """The preflight refusal for a prompt that still carries an owner decision (07-C8).
+
+    Split from ``_phase_worktree`` only to keep that phase inside its line budget
+    (``tests/test_implement_workflow_phases.py``): the phase owns *when* the check runs
+    (after the prompt is located and before any stage), this owns *what* it says.
+    """
+    if not _has_open_decisions(prompt_path):
+        return None
+    print(
+        f"task prompt has unanswered owner decisions: {prompt_path} still carries a "
+        f"`{OPEN_DECISIONS_HEADING}` section. Answer each decision, move the answer into "
+        "`Requirements`, and delete the section — an unattended implement run cannot stop "
+        "and ask, so a prompt that still asks is refused before any stage runs (07-C8).",
+        file=sys.stderr,
+    )
+    return _Stop(2)
+
+
+def _worktree_state(repo_root: Path) -> tuple[str | None, str]:
+    """The observable state a stage must change: ``HEAD`` plus the porcelain status (07-C8)."""
+    return git.rev_parse(repo_root, "HEAD"), git.status_short(repo_root)
+
+
+def _changed_since(
+    repo_root: Path, before: tuple[str | None, str]
+) -> Callable[[], str | None]:
+    """I1's postcondition: the task worktree must differ from the plan-time snapshot (07-C8).
+
+    A zero exit from the agent is not evidence that the work happened — that is
+    ``StageSpec.verify``'s own contract (design §10) — and an implementer that stops to ask a
+    question or refuses to guess exits 0 and reports it. Both ``HEAD`` and the porcelain
+    status are compared, so a stage that committed its own work counts as a change while one
+    that reverted its edits does not.
+    """
+
+    def check() -> str | None:
+        if _worktree_state(repo_root) != before:
+            return None
+        return (
+            "the implementation stage reported success but changed nothing in the task "
+            f"worktree ({repo_root}). If the work is already in the tree, resume from the "
+            "test stage (`--from test`); a stage that stopped to ask, or that refused an "
+            "edit, must fail here rather than pass silently (design §17 Z59)"
+        )
+
+    return check
+
+
+def _require_a_changed_tree(
+    plan: list[StageSpec], repo_root: Path
+) -> list[StageSpec]:
+    """Attach I1's postcondition to the run-path plan (07-C8).
+
+    The snapshot is taken here — before any stage is dispatched — because the postcondition
+    has nothing else to compare against; ``run_stage`` evaluates the closure only after Pi
+    reports success. A repo-declared stage that already carries a ``verify`` keeps it: this
+    workflow adds a check, it never replaces a repo's. The snapshot is the whole worktree, so
+    on a ``--parallel`` schedule where a repo grouped I1 with another writer the comparison
+    covers both — a looser check, never a false alarm.
+    """
+    before = _worktree_state(repo_root)
+    return [
+        replace(spec, verify=_changed_since(repo_root, before))
+        if spec.name == IMPLEMENT_STAGE_NAME and spec.verify is None
+        else spec
+        for spec in plan
+    ]
 
 
 def _latest_implement_run(runs_root: Path, branch: str) -> RunState | None:
@@ -1330,6 +1525,8 @@ def _phase_worktree(
         if not prompt_path.is_file():
             print(f"task prompt not found: {prompt_path}", file=sys.stderr)
             return _Stop(2)
+        if (refused := _refuse_open_decisions(prompt_path)) is not None:
+            return refused
 
     # A dry run with no worktree plans against the control root (the fallback review/fix
     # document): resolving against the planned-but-absent path would make every repo-declared
@@ -1439,6 +1636,7 @@ def _phase_plan(
         roadmap_file=str(located.roadmap_file),
         checkbox_id=located.tick.task,
     )
+    plan = _require_a_changed_tree(plan, located.target.root)
     pr_index = next(index for index, spec in enumerate(plan) if spec.id == "I6")
     runs_root = request.workspace.state_root / "runs"
     state, directory, logger = _open_run(request, preflight, located, runs_root)
@@ -1462,6 +1660,21 @@ def _phase_plan(
         )
         return _Stop(0)
 
+    # ``--from`` first, then the stale-verdict re-test: the explicit instruction wins when it
+    # points further back, and a stale `Fail` pulls I2 in when it would otherwise be skipped
+    # (07-C8). Both are plan positions over the same names, so a repo-added stage moves neither.
+    from_index = _from_index(plan, request.from_stage, logger)
+    from_index = _retest_index_for_a_stale_verdict(
+        state,
+        plan,
+        from_index,
+        logger,
+        tree=lambda: _change_tree(
+            repo_root=located.target.root,
+            workspace=request.workspace,
+            resolved_config=preflight.resolved_config,
+        ),
+    )
     return _Planned(
         request=request,
         preflight=preflight,
@@ -1475,7 +1688,7 @@ def _phase_plan(
         pre_pr=plan[:pr_index],
         pr_plan=plan[pr_index],
         post_pr=plan[pr_index + 1 :],
-        from_index=_from_index(plan, request.from_stage, logger),
+        from_index=from_index,
     )
 
 
@@ -1599,7 +1812,16 @@ def _phase_execute(planned: _Planned) -> _Stop | None:
     )
     if stopped is not None:
         return stopped
-    withheld = _test_verdict_stop(planned.state, planned.directory, planned.logger)
+    withheld = _test_verdict_stop(
+        planned.state,
+        planned.directory,
+        planned.logger,
+        tree=lambda: _change_tree(
+            repo_root=planned.locate.target.root,
+            workspace=planned.request.workspace,
+            resolved_config=planned.preflight.resolved_config,
+        ),
+    )
     return None if withheld is None else _Stop(withheld)
 
 
