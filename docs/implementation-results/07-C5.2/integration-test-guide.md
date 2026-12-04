@@ -80,7 +80,7 @@ chains:
           run: ["/bin/sh", "-c", "printf captured-out; printf captured-err >&2; exit 37"]
           cwd: control_worktree
           artifacts:
-            log: out.log
+            log: boom.log
   missing-artifact:
     steps:
       - id: setup
@@ -88,7 +88,7 @@ chains:
           run: ["/bin/sh", "-c", "true"]
           cwd: control_worktree
           artifacts:
-            log: out.log
+            log: never.log
       - id: consume
         script:
           run: ["/bin/sh", "-c", "true"]
@@ -152,6 +152,13 @@ Notes on the config, so nothing is mistaken for invented detail:
 - No consumer step here declares `args:`: a `workflow` step is the only place `args:` exists, and
   a real one invokes a model (section 4, item 2). Token wiring is exercised through `requires:`
   on a second `script` step, which resolves the same `step` family.
+- Every artifact filename is **unique to the scenario that asserts on it**: `out.log` (B1),
+  `boom.log` (B4), `never.log` (B5). The scenarios share `$GUIDE_DIR/target` and may be run in any
+  order, so a file a scenario requires to be **absent** must not be a name another scenario writes —
+  B4's `boom.log` is declared but created by nothing, and nothing in this guide creates
+  `never.log`. Artifact existence is checked at the declared path, which is the same path every
+  run, so a leftover file from an earlier run would satisfy a later run's precondition. The only
+  thing that clears records is B6's `rm -rf "$AIDW_STATE_DIR"`.
 
 A quick sanity check that the config loads and the chains are listed:
 
@@ -198,7 +205,7 @@ uv run --frozen pytest tests/test_chain_script_step.py tests/test_chain_registry
 ```
 
 **Expected observable result.** `pytest` ends with one `… passed in …` summary line and exit 0;
-`doctor` prints `26 checks: 0 failed, 2 warning(s)`; `agents validate --strict` prints
+`doctor` prints `26 checks: 0 failed, N warning(s)`; `agents validate --strict` prints
 `0 error(s), 0 warning(s)`; `prompts check` prints `0 error(s), 0 warning(s)`; `git diff --check`
 prints nothing. The build results record the full suite as **`3140 passed in 58.41s`**, but as a
 **cited** gate (reused from the `update-traceability` stage of the same run, tree `db7d090006fd`),
@@ -206,12 +213,18 @@ not a fresh run — and per-file counts were not recorded, because obtaining the
 re-running a subset. Your hand run is therefore a fresh observation, not a reproduction of a
 recorded per-file number.
 
+Two numbers on that line are **not** fixed by the tree, so read them as observations rather than
+targets: the passing **total** (it depends on the checkout — a hand run of this guide's own tree
+reported `3144 passed in 66.19s`) and `doctor`'s **warning count `N`** (it is environment-dependent:
+the recorded run had 2, and a machine whose `.mcp.json` is absent reports 1, naming `mcp config`).
+Neither is a task signal.
+
 **How to tell pass from fail.** Read each command's exit status **and** its own summary line. A
 non-zero exit, or any `failed`/`error(s)` count above zero, is a failure. In particular, a failing
 `test_loader_rejects_artifact_names_that_cannot_form_atomic_output_tokens` means the artifact-name
 rule has regressed (the build results record it covered on tree `db7d090006fd`), and any other
-failing test is new information worth reporting. A passing summary with a warning count other than
-`2` is not a task failure, but record it.
+failing test is new information worth reporting. A passing summary whose total or warning count
+differs from the recorded `3140` / `2` is not a task failure, but record both numbers.
 
 **Cost, permission or destructive warning.** CPU and roughly a minute of wall clock (the recorded
 run took 48.37 s); no network spend, no credentials; the suite creates and removes temporary git
@@ -436,7 +449,8 @@ defect), or `AIDW_RUN_ID` not equal to the record directory name.
 #### B4 — A non-zero child exit stops the chain with that code, and the row and streams record it
 
 **Prerequisites.** Shared setup; the `fails-37` chain, whose single script step exits 37 without
-creating its declared `out.log`.
+creating its declared `boom.log` — no chain in this guide creates that file, so the recorded path
+names something that does not exist.
 
 **Command(s).**
 
@@ -449,7 +463,7 @@ cat "$RECORD_DIR/boom.stdout.txt"; cat "$RECORD_DIR/boom.stderr.txt"
 
 **Expected observable result.** Exit **37**, unchanged, with one stdout line
 `chain:  boom  (script)  failed (exit 37)`. The `boom` row reads `"status": "failed"`,
-`"exit_code": 37`, and `"artifacts": {"log": "<target-root>/out.log"}` — the map records the
+`"exit_code": 37`, and `"artifacts": {"log": "<target-root>/boom.log"}` — the map records the
 *declared, resolved* path even though the child never created the file; existence is a consumer's
 concern (B5). The captured `boom.stdout.txt` reads `captured-out` and `boom.stderr.txt` reads
 `captured-err`, both beside `chain.json`. The chain stopped there (no later step exists).
@@ -466,12 +480,14 @@ deliberately runs repo-declared executables without a shell, which is why B3's a
 #### B5 — A declared-but-missing artifact is unmet at exit 4, never an empty value
 
 **Prerequisites.** Shared setup; the `missing-artifact` chain, whose `setup` step declares
-`artifacts: {log: out.log}` but (`sh -c true`) creates nothing, and whose `consume` step requires
-`setup.output.log`.
+`artifacts: {log: never.log}` but (`sh -c true`) creates nothing, and whose `consume` step requires
+`setup.output.log`. `never.log` is unique to this scenario — no other chain in this guide writes it
+— so the premise holds whichever order the scenarios are run in.
 
 **Command(s).**
 
 ```bash
+rm -f "$GUIDE_DIR/target/never.log"            # the declared path must not exist for this scenario
 uv run aidw --repo "$GUIDE_DIR/target" run missing-artifact; echo "exit=$?"
 RECORD_DIR="$(dirname "$(find "$AIDW_STATE_DIR" -name chain.json -exec ls -t {} + | head -1)")"
 cat "$RECORD_DIR/chain.json"
@@ -480,7 +496,7 @@ cat "$RECORD_DIR/chain.json"
 **Expected observable result.** Exit **4**, and one stderr line of the shape
 `chain \`missing-artifact\` step \`consume\`: precondition \`setup.output.log\` is unmet — …; nothing was run`
 (the reason names the recorded path that does not exist). The `setup` row is `succeeded` with
-`"artifacts": {"log": "<target-root>/out.log"}`; the `consume` row is still `"status": "planned"`
+`"artifacts": {"log": "<target-root>/never.log"}`; the `consume` row is still `"status": "planned"`
 with `"exit_code": null`, because it was never dispatched. No empty-string argument exists
 anywhere.
 
@@ -575,9 +591,11 @@ cat "$RECORD_DIR/chain.json"; cat "$RECORD_DIR/probe.stderr.txt"
 **Expected observable result.** Exit **4**, one stdout line `chain:  probe  (script)  failed (exit 4)`
 and one stderr line of the shape
 `chain \`launch-missing\` step \`probe\`: cannot start \`/nonexistent/aidw-guide-probe\` in \`<target-root>\` — <OSError text>; no later step was run`
-(`MESSAGES["script_launch"]`). The row is `"status": "failed"` with `"exit_code": 4`, and
-`probe.stderr.txt` contains the `OSError` text (`no such file or directory`), so the failure is
-diagnosable after the fact.
+(`MESSAGES["script_launch"]`). The row is `"status": "failed"` with `"exit_code": 4` and
+`"artifacts": {}` — an **empty map**, not `null`: the step was dispatched and declares no
+`artifacts:`, which is what distinguishes it from B7's never-dispatched `null`. `probe.stderr.txt`
+contains the `OSError` text (`no such file or directory`), so the failure is diagnosable after the
+fact.
 
 **How to tell pass from fail.** Pass: exit 4, both lines present, `failed` row at exit 4, and the
 reason in the captured stderr file. Fail: a traceback (§10's exit set is closed), exit 0, or a row
@@ -597,15 +615,17 @@ target root per execution.
 uv run aidw --repo "$GUIDE_DIR/target" run again; echo "exit=$?"
 uv run aidw --repo "$GUIDE_DIR/target" run again; echo "exit=$?"
 cat "$GUIDE_DIR/target/runs.txt"
-find "$AIDW_STATE_DIR" -name chain.json | wc -l
+ls -d "$AIDW_STATE_DIR"/*/chains/*-again-chain 2>/dev/null | wc -l   # this chain's records only
 ```
 
 **Expected observable result.** Exit 0 twice, and `runs.txt` containing `xx`: two appends, so the
 child was spawned twice. The second run does not reuse the first run's artifacts as a cache. Note
 that `new_run_id` stamps the record id to the **second**
 (`<utc-stamp>-again-chain`, `aidw/state.py`), so two runs started within the same second share the
-record directory and the count is 1 or 2 `chain.json` files — that count is therefore **not** the
-discriminating check; the double append is.
+record directory: the `*-again-chain` count above is **1 or 2**, depending on whether the two runs
+straddle a second boundary. That count is therefore **not** the discriminating check, and neither
+is a plain `find "$AIDW_STATE_DIR" -name chain.json | wc -l` — that total also counts the records
+B7 and B8 leave in the same state root. The double append is what discriminates.
 
 **How to tell pass from fail.** Pass: `xx` in `runs.txt` (two executions) and exit 0 both times.
 Fail: `x` after two runs (a memoized or skipped second execution), or a second run reusing the
@@ -630,17 +650,50 @@ cloud scenario belongs here.
 #### C1 — `cwd: pr_worktree` costs exactly one `gh pr view` and runs in the PR worktree
 
 **Prerequisites.** Shared setup **plus**: `gh` installed and authenticated for a repository you
-control (`gh auth status`); a target repo (call its path `$TARGET`; this is **not** the scratch
-`$GUIDE_DIR/target`, which has no PR) checked out at the PR's base with the PR number recorded in
-its run state (or reachable by the discovery seam), the PR open and readable by your token, and a
-**local worktree already present** for the PR's head branch (`pr_worktree` returns an existing
-worktree; it does not create one). Read-only GitHub permission suffices. `$TARGET` must also
-declare this chain (add it to `$TARGET/aidw/config.yaml`; the `artifacts` value is what proves the
-resolved base is the PR worktree rather than the target root):
+control (`gh auth status`), and a target workspace (call it `$WORKSPACE`; this is **not** the scratch
+`$GUIDE_DIR/target`, which has no PR) in the layout AIDW requires — a **bare repo with worktrees**.
+A plain clone with worktrees hanging off it is refused before anything runs ("the workspace root
+… is itself a registered worktree of this repository … `EXTRACTION.md` §3.2 rejected layout"), so
+build it this way instead of cloning into `$TARGET` directly:
+
+```bash
+WORKSPACE="$(mktemp -d)"
+git clone --bare /path/to/your/bare.git "$WORKSPACE/bare.git"
+git -C "$WORKSPACE/bare.git" remote set-url origin https://github.com/<owner>/<repo>.git
+git -C "$WORKSPACE/bare.git" worktree add "$WORKSPACE/main" main          # the control worktree
+git -C "$WORKSPACE/bare.git" worktree add "$WORKSPACE/pr-head" <pr-head-branch>
+export TARGET="$WORKSPACE/main"
+```
+
+`pr_worktree` returns an **existing** worktree; it never creates one, so `$WORKSPACE/pr-head` must
+be present before the run, and it must be a worktree of the same repository `gh` resolves from
+`$TARGET` (the `origin` URL is what makes the PR readable). Read-only GitHub permission suffices.
+
+The PR number comes from recorded run **state**, never `gh` (`aidw/discovery.py:find_pr_number`):
+the state root must hold an `implement` run whose `state.json` records
+`{"git": {"branch": "<pr-head-branch>"}, "pr": {"number": <n>}}`. If that state is not the
+workspace's own `.aidw/state`, point `AIDW_STATE_DIR` at the **pre-slug** base that holds it —
+`aidw/paths.py` appends the repo slug:
+
+```bash
+export AIDW_STATE_DIR=/path/to/.aidw/state
+```
+
+The chain must also declare the reserved `phase`/`task` `string` inputs. A PR-derived built-in
+derives its branch from `repo.branch_pattern` formatted out of them (`docs/chain-contract.md`
+§4.1/§5.4), so a chain that declares neither exits 4 at `branch_name` **before any `gh` call** —
+the same refusal B7 shows, with an empty shim log as the tell. The supplied values must format to
+the PR's head branch: with the default `repo.branch_pattern` of `{phase}-{task}`, a PR on branch
+`07-C5.2` takes `--set phase=07 --set task=C5.2`. Add to `$TARGET/aidw/config.yaml`:
 
 ```yaml
 chains:
   pr-probe:
+    inputs:
+      phase:
+        type: string
+      task:
+        type: string
     steps:
       - id: probe
         script:
@@ -650,12 +703,24 @@ chains:
             where: where.txt
 ```
 
+The `artifacts` value is what proves the resolved base is the PR worktree rather than the target
+root.
+
 **Command(s).**
 
 ```bash
-export TARGET=/path/to/your-target-repo     # the repo the recorded PR belongs to
 gh auth status
-uv run aidw --repo "$TARGET" run pr-probe; echo "exit=$?"
+
+# Make the "exactly one gh pr view" claim observable: shim gh and log each invocation.
+mkdir -p "$WORKSPACE/bin"
+printf '#!/bin/sh\necho "gh $*" >> "%s/gh-calls.log"\nexec %s "$@"\n' \
+  "$WORKSPACE" "$(command -v gh)" > "$WORKSPACE/bin/gh"
+chmod +x "$WORKSPACE/bin/gh"
+export PATH="$WORKSPACE/bin:$PATH"
+: > "$WORKSPACE/gh-calls.log"
+
+uv run aidw --repo "$TARGET" run pr-probe --set phase=07 --set task=C5.2; echo "exit=$?"
+wc -l < "$WORKSPACE/gh-calls.log"           # must be 1
 RECORD_DIR="$(dirname "$(find "$AIDW_STATE_DIR" -name chain.json -exec ls -t {} + | head -1)")"
 cat "$RECORD_DIR/probe.stdout.txt" 2>/dev/null; cat "$RECORD_DIR/probe.stderr.txt" 2>/dev/null
 cat "$RECORD_DIR/chain.json"
@@ -664,15 +729,17 @@ cat "$RECORD_DIR/chain.json"
 **Expected observable result.** Exit 0 for the readable-PR case, `chain:  probe  (script)  succeeded`,
 and a `probe` row whose `"artifacts"` is `{"where": "<pr-worktree>/where.txt"}` — resolved under the
 PR worktree, never the target root — with the file's content being the directory `pwd` reported
-inside that worktree. Exactly one `gh pr view` is attributable to the step — there is no second
-lookup at consume time because `<step>.output.<name>` reads the recorded map (Z58). When `gh` fails, the PR
+inside that worktree. Exactly one `gh pr view` is attributable to the step — the shim log holds
+exactly one line on the success path **and** on the failure path, because there is no second
+lookup at consume time: `<step>.output.<name>` reads the recorded map (Z58). When `gh` fails, the PR
 has no head branch, or no local worktree exists for it, the expected outcome is the **failure**
 path: exit **4** with a `MESSAGES["script_cwd"]` refusal naming `cwd: pr_worktree` and the
 discovery reason, and the row left `planned`.
 
 **How to tell pass from fail.** Pass: exit 0 with the child's output/artifacts based in the PR
-worktree, or exit 4 with the refusal line on the known-missing-worktree path; **one** `gh pr view`
-per step, never two. Fail: a second `gh pr view` for one step (consume-time recompute), a traceback,
+worktree, or exit 4 with the refusal line on the known-missing-worktree path; the shim log holding
+**one** `gh pr view` line per run, never two. Fail: a second `gh pr view` for one step (consume-time
+recompute), a traceback,
 execution in the target root instead of the PR worktree, or exit 4 when the worktree plainly
 exists.
 
@@ -687,8 +754,9 @@ do **not** delete the worktree itself, which this scenario never created.
 
 The scenarios create no cloud resource, deployment, branch, PR or committed fixture. They create the
 scratch target repo and the `$GUIDE_DIR/bad-config` and `$GUIDE_DIR/name-config` repos (the
-`out.log`, `runs.txt` and the `aidw/config.yaml` files this guide wrote), chain records with
-captured stream files, and one exported sentinel.
+`out.log`, `runs.txt` and the `aidw/config.yaml` files this guide wrote), C1's `$WORKSPACE` bare
+repo with its two worktrees, shim `gh` and `gh-calls.log`, chain records with captured stream
+files, and one exported sentinel.
 
 ```bash
 # Inspect before removing (read-only).
@@ -700,6 +768,8 @@ cat "$GUIDE_DIR/target/runs.txt" 2>/dev/null
 unset AIDW_STATE_DIR
 unset AIDW_PARENT_SECRET
 unset TARGET          # only if scenario C1 set it
+rm -rf "$WORKSPACE"   # only if scenario C1 created it
+unset WORKSPACE
 rm -rf "$GUIDE_DIR"
 unset GUIDE_DIR
 ```
@@ -709,8 +779,14 @@ Notes:
 - `AIDW_STATE_DIR` pointed at `$GUIDE_DIR/state`, so `rm -rf "$GUIDE_DIR"` removes every record.
   If you redirected it elsewhere, delete only that state root's `chains/` subtree for the scratch
   repo's slug.
-- Leave any pre-existing PR worktree used by C1 in place; only remove the `where.txt` this guide's
-  `pr-probe` chain wrote into it (`rm <pr-worktree>/where.txt`), and leave any other change alone.
+- C1's `$WORKSPACE` is created by the guide, so `rm -rf "$WORKSPACE"` takes its `pr-head`
+  worktree, its `where.txt` and the shim with it; the bare repo is unregistered with the directory.
+  If instead you pointed C1 at a **pre-existing** PR worktree you control, leave that worktree in
+  place and remove only the `where.txt` the `pr-probe` chain wrote into it
+  (`rm <pr-worktree>/where.txt`), and leave any other change alone.
+- C1 may also leave records in a state root outside `$GUIDE_DIR` when you pointed
+  `AIDW_STATE_DIR` at your own `.aidw/state`; delete only the `chains/<…>-pr-probe-chain`
+  directories those runs created.
 - Nothing was committed, pushed or opened; no branch needs deleting. `git status` in the toolkit
   checkout should show only the branch's own changed files and the untracked results documents
   after the run.
