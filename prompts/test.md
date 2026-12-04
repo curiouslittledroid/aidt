@@ -19,7 +19,7 @@ Prove the behaviour that matters. A passing build or a source-code reading can s
 
 - **Implementation code.** A real defect is reported as `Fail`, never silently fixed here — fixing the code would make the proof test its own fix and lose its independence. Hand it back to `/impliment-task` (or a review follow-up).
 - **Deployed integration tests.** The repo's own integration-test prompt owns those, when it supplies one (`aidw/prompts/` names it by filename); they require a deployed environment and live in whichever directory the repo's conventions reserve for them.
-- **Traceability** — the traceability stage's artifacts and the roadmap checkbox: the `/update-traceability` stage.
+- **Traceability** — the traceability stage's artifacts and the roadmap checkbox: the `/update-traceability` stage. Do not **assert** on them either: a test that can only pass once a later stage has run is a defect in the test, because this stage runs before that one (design §17 Z59).
 - **The repo's full verification gate and the build-results document** (`paths.implementation_results_dir`) — the `/record-implementation-results` stage.
 
 ## Process
@@ -95,7 +95,7 @@ not as a verdict.
 
 - Do not weaken assertions to make a change pass.
 - Do not modify implementation code or fix unrelated failures.
-- Do not touch the traceability stage's artifacts, the roadmap checkbox, the results document, or the architecture docs.
+- Do not touch **or assert** artefacts another stage writes — the traceability artifacts, the roadmap checkbox, the results document, the architecture docs. Assert behaviour; an acceptance criterion that names one of those documents is proved by that stage's own gate, and a test asserting it here fails for the ordering, not for the code.
 - If required browser tooling is unavailable, report the check as blocked unless the user explicitly accepts a manual exception.
 - Do not claim a command ran or a criterion passed unless you observed it. An `aidw gate run`
   `reused:` line is observed evidence — quote it with its origin rather than re-running the gate.

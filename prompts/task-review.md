@@ -56,7 +56,7 @@ The verdict is independent agent evidence. It is not approval of an implementati
    - Use the repository's actual test/build/lint/synth conventions.
    - Do not rely solely on implementation details or tautological assertions.
    - Include security, tenancy, compatibility, migration, and infrastructure evidence when those areas are affected.
-8. **Check ambiguity severity.** Separate harmless implementation freedom from decisions that must be resolved before coding. Use `Blocked` when the prompt or authoritative source leaves a material security, cost, schema, data-loss, cross-account, billing, or hard-to-reverse decision unresolved and an implementer would have to guess.
+8. **Check ambiguity severity.** Separate harmless implementation freedom from decisions that must be resolved before coding. Use `Blocked` when the prompt or authoritative source leaves a material security, cost, schema, data-loss, cross-account, billing, or hard-to-reverse decision unresolved and an implementer would have to guess **or stop and ask**: an implement run is unattended, so an unanswered owner decision is `Blocked`, and labelling it "ask-first" is not a resolution (design §17 Z59).
 9. **Report findings.** Return only actionable prompt defects in priority order. Include evidence from the prompt, the repository, or the cited source documents.
 
 ## Task-prompt review findings
@@ -76,7 +76,7 @@ Where: Task-prompt path and line/section; name the file or symbol the finding wa
 Suggested fix: Give a short, practical direction for correcting the prompt, source citation, requirement, boundary, or acceptance test.
 ```
 
-A `Suggested fix` is a direction, not a decision: when two readings both satisfy the cited sources, mark the finding `Blocked` and name the choice in the finding body instead of prescribing one reading.
+A `Suggested fix` is a direction, not a decision: when two readings both satisfy the cited sources, mark the finding `Blocked` and name the choice in the finding body instead of prescribing one reading. A fix that only says "make it a question for the owner" resolves nothing — the implement run cannot ask, so the finding stays `Blocked` until the owner answers and the prompt carries the answer as a requirement (design §17 Z59).
 
 `Kind:` classifies who can close the defect, and it is required on every finding:
 

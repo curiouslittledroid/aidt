@@ -9,16 +9,33 @@ Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (design
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
+from aidw.log import NullLogger
 from aidw.paths import ToolkitPaths
+from aidw.state import (
+    BLOCKED,
+    StageRecord,
+    create_run,
+    load,
+    run_dir,
+    save,
+)
 from aidw.workflows import implement as implement_workflow
 
 from implement_workflow_harness import (
+    DEFAULT_ORDER,
     TEST_VERDICT_PROPERTY_RUNS,
     TEST_VERDICT_PROPERTY_SEED,
     _FAIL_REPORT,
     _PASS_REPORT,
+    _Recorder,
     _TEST_VERDICT_PROSE,
+    _VerdictStages,
+    _located_layout,
+    _patch,
+    _roots,
+    _runs_root,
 )
 
 
@@ -152,3 +169,132 @@ def test_parse_test_verdict_is_a_seeded_property() -> None:
         expected = ("Pass", []) if verdict == "Pass" else ("Fail", criteria)
         assert implement_workflow._parse_test_verdict(report) == expected
         assert implement_workflow._parse_test_verdict(report) == expected
+
+
+# --------------------------------------------------------------------------- #
+# 07-C8 / §17 Z59: the verdict records the tree it describes
+# --------------------------------------------------------------------------- #
+
+
+def _run_with_a_recorded_fail(
+    tmp_path: Path, monkeypatch
+) -> tuple[Path, Path, Path]:
+    """Run the fixture once with a `Fail` verdict; return ``(control, prompt, runs_dir)``.
+
+    The recorded tree is the workflow's own value — never hand-computed — so a scope change
+    between the writer and the reader shows up here as a spurious re-test rather than as a
+    pair of tests that agree with each other and disagree with the code.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    monkeypatch.setattr(implement_workflow, "run_stage", _VerdictStages(_FAIL_REPORT))
+    assert (
+        implement_workflow.run(
+            task_prompt_path=prompt, **_roots(control), approve_all=True
+        )
+        == 3
+    )
+    return control, prompt, _runs_root(control)
+
+
+def test_a_fail_verdict_records_the_tree_it_describes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z59: the verdict is evidence about a tree, so the tree is recorded beside it."""
+    _control, _prompt, runs_dir = _run_with_a_recorded_fail(tmp_path, monkeypatch)
+
+    state = implement_workflow.list_runs(runs_dir)[-1]
+
+    assert state.status == BLOCKED
+    assert state.pr[implement_workflow.TEST_VERDICT_KEY] == "Fail"
+    tree = state.pr[implement_workflow.TEST_VERDICT_TREE_KEY]
+    assert isinstance(tree, str) and len(tree) == 64
+
+
+def test_a_stale_fail_verdict_re_runs_the_tester(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Z59: a `Fail` about a tree that no longer exists re-runs I2 instead of repeating.
+
+    The C5.2 case exactly: I2 stopped on the missing §17 row and I3 then wrote it, so the
+    resume re-stated a verdict whose subject was gone and withheld I6 from a green tree. One
+    tester run is cheaper than an operator round-trip, and the re-test converges because the
+    new verdict records the new tree.
+    """
+    control, prompt, runs_dir = _run_with_a_recorded_fail(tmp_path, monkeypatch)
+    state = implement_workflow.list_runs(runs_dir)[-1]
+    state.pr[implement_workflow.TEST_VERDICT_TREE_KEY] = "0" * 64
+    save(run_dir(runs_dir, state.run_id), state)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+    code = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), resume=True, approve_all=True
+    )
+
+    assert code == 0
+    assert "test" in recorder.names
+    out = capsys.readouterr().out
+    assert "re-test: the recorded `Fail` describes a tree that has since changed" in out
+    resumed = implement_workflow.list_runs(runs_dir)[-1]
+    assert resumed.pr[implement_workflow.TEST_VERDICT_KEY] == "Pass"
+    # The re-test's `Pass` clears the stale `Fail`'s criteria and identity, so the next
+    # resume compares against a verdict that still describes the tree.
+    assert implement_workflow.TEST_VERDICT_TREE_KEY not in resumed.pr
+    assert implement_workflow.TEST_FAILING_CRITERIA_KEY not in resumed.pr
+
+
+def test_a_verdict_whose_tree_is_unchanged_does_not_re_run_the_tester(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z59: the repeat-stop stays exactly as it was — an unchanged tree re-reads the verdict."""
+    control, prompt, runs_dir = _run_with_a_recorded_fail(tmp_path, monkeypatch)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+    code = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), resume=True
+    )
+
+    assert code == 3
+    assert recorder.names == []
+    assert implement_workflow.list_runs(runs_dir)[-1].status == BLOCKED
+
+
+def test_a_pass_clears_the_previous_failing_criteria(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z59: `test_failing_criteria` states the current decision, never an earlier `Fail`'s.
+
+    C5.2's own record proves why: run #227 shipped `status: succeeded`,
+    `test_verdict: "Pass"` and a stale `test_failing_criteria` listing the two criteria the
+    last re-test had cleared — a contradiction in the record the PR cites.
+    """
+    runs_dir = tmp_path / "runs"
+    state = create_run(runs_dir, tmp_path, "implement", label="x", branch="x")
+    directory = run_dir(runs_dir, state.run_id)
+    state.record_stage(
+        StageRecord(name=implement_workflow.TEST_STAGE_NAME, agent="tester", model="m")
+    )
+    state.pr[implement_workflow.TEST_VERDICT_KEY] = "Fail"
+    state.pr[implement_workflow.TEST_FAILING_CRITERIA_KEY] = ["AC-1", "AC-3"]
+    monkeypatch.setattr(implement_workflow, "_read_out", lambda _record: _PASS_REPORT)
+
+    called: list[int] = []
+
+    def tree() -> str:
+        called.append(1)
+        return "abc123"
+
+    stopped = implement_workflow._test_verdict_stop(
+        state, directory, NullLogger(), tree=tree
+    )
+
+    assert stopped is None
+    assert state.pr[implement_workflow.TEST_VERDICT_KEY] == "Pass"
+    assert implement_workflow.TEST_FAILING_CRITERIA_KEY not in state.pr
+    # A pass states the current decision: the stale criteria *and* the stale identity go.
+    assert implement_workflow.TEST_VERDICT_TREE_KEY not in state.pr
+    # …and a pass never pays issue #165's change-set git read to learn an identity it drops.
+    assert called == []
+    assert load(directory).pr[implement_workflow.TEST_VERDICT_KEY] == "Pass"

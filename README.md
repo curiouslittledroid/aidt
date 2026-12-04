@@ -260,6 +260,12 @@ branch without those preconditions.
 The generated prompt lands in the target repo's task-prompts directory,
 `docs/task-prompts/<phase>-<task>-prompt.md` by default (`paths.task_prompts_dir`).
 
+A prompt whose cited sources leave an owner decision open carries a named
+**`Open decisions (blocking)`** section instead of a guess — the decision, its options and a
+recommended default. That section is a contract with `implement`, which refuses to start while
+it is present (exit 2): an unattended run cannot stop and ask, so the answer belongs in
+`Requirements` and the section is then deleted (design §17 Z59).
+
 ### `aidw implement` — implement a task prompt and open the PR
 
 Takes a generated task prompt, derives the task id and branch from its filename, and runs
@@ -287,7 +293,9 @@ aidw implement docs/task-prompts/03-E4.1-prompt.md
 ```
 
 Preflight refuses to run on `main`, when the current branch does not match the task id
-(`<phase>-<task>`), or when another implement run for the branch is still marked running.
+(`<phase>-<task>`), when another implement run for the branch is still marked running, or when
+the task prompt still carries an `Open decisions (blocking)` section (exit 2 — answer each
+decision into `Requirements` and delete the section).
 
 The stages run the repo's verification commands through `aidw gate run`, with the gates named
 `lint`, `build` and `suite` and one shared `--ignore` scope across every stage. That is what lets
@@ -304,6 +312,17 @@ once approved:
 aidw implement docs/task-prompts/03-E4.1-prompt.md --resume
 aidw implement docs/task-prompts/03-E4.1-prompt.md --resume --from test
 ```
+
+The tester's verdict is the one thing a resume **re-judges**: `I2` records the content tree it
+judged (`state.pr["test_verdict_tree"]`), so a resume whose tree changed since that `Fail` — a
+later stage wrote the `design.md` row the tester was waiting on, or you fixed the finding by
+hand — re-runs `I2` instead of re-stating a verdict whose subject is gone. A `Pass` clears the
+earlier criteria, so `test_verdict` and `test_failing_criteria` in `runs/<id>/state.json` always
+describe the current decision, and a withheld PR prints the reason plus `--from test`.
+
+`succeeded` does not mean "something happened": `/impliment-task` (`I1`) is checked against the
+worktree it was handed, so a stage that leaves it byte-identical is recorded `failed` rather
+than passing silently — with a hint to `--from test` when the work is already in the tree.
 
 `--parallel` runs `test` and `update-architecture` concurrently (disjoint files: package
 tests vs `docs/architecture/**`). Use it when you are confident the two agents touch no
@@ -743,6 +762,8 @@ terminal, not an auto-approval for a script, so `--yes` remains the way through 
 | `Refusing to run: … is itself a registered worktree` (**`clone-of-a-worktree`**) | `main/` is a plain clone with worktrees hanging off it, so run state would land inside a prunable tree. `aidw/layout.py:check_layout` refuses to run, and `aidw doctor` **FAILs** the `control worktree` check with the re-bootstrap commands. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
 | `'<path>' is a bare repository: it has no working tree` (**the bare directory as the target**) | You are running inside `bare.git`. Run every command from the control worktree `main/`; `aidw doctor` **FAILs** the `target repo` check, and the refusal prints the `git worktree add ../main main` line to run. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
 | `fatal: '<branch>' is already checked out at '<path>'` (**creating the branch on `main`, then moving it**) | git allows one checkout per branch, so a branch checked out in `main/` cannot be checked out in a worktree. Let `aidw prompt` create the task branch and its worktree — no `aidw doctor` check covers this one. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
+| `task prompt has unanswered owner decisions` (exit 2) | The prompt still carries its `Open decisions (blocking)` section. Answer each decision into `Requirements` and delete the section; `implement` is unattended and cannot ask. |
+| `the implementation stage reported success but changed nothing` | `/impliment-task` left the task worktree unchanged. If the work is already in the tree, resume from the test stage (`--from test`); otherwise re-run the stage and read `stages/impliment-task.out.txt` for why it stopped. |
 | A stage is stuck/slow | Wall-clock timeout per agent (`timeout_seconds`); the process group is terminated and the partial log kept. |
 | Need to continue after a failure | `aidw implement ... --resume` (or `--from <stage>`). `fix` has no resume in v1. |
 | A gate re-ran when you expected a citation | Its key, command or `--ignore` scope differs from the earlier ask, the base branch does not resolve, or the content changed outside the declared scope. `aidw gate list` shows what was recorded and with which scope. |

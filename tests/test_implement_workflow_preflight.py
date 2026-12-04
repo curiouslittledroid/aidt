@@ -739,3 +739,73 @@ def test_impliment_prompt_has_no_agent_branch_setup() -> None:
     assert "### Branch setup (do this first" not in text
     # The one-line pointer that AIDT owns it stays.
     assert "AIDT owns branch setup" in text
+
+
+# --------------------------------------------------------------------------- #
+# 07-C8 / §17 Z59: an unanswered owner decision is a preflight refusal
+# --------------------------------------------------------------------------- #
+
+
+def test_an_open_decisions_section_is_refused_before_any_stage(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Z59: the section's presence is exit 2, before a run record or any stage.
+
+    The C5.2 stop this prevents: the implementer read the prompt, found two decisions its
+    author had routed to "ask, never guess", and correctly produced nothing — 15 minutes of
+    agent time and a duplicated tester run to learn what the preflight can refuse in
+    milliseconds. The owner answers by moving the decision into `Requirements` and deleting
+    the section, so no "answered" vocabulary exists for this check to misread.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    prompt.write_text(
+        "# Implement E4.1\n\n"
+        "## Open decisions (blocking)\n"
+        "1. Does a `script` step's undeclared `cwd` default, or is it required?\n",
+        encoding="utf-8",
+    )
+    _patch(monkeypatch)
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(task_prompt_path=prompt, **_roots(control))
+
+    assert code == 2
+    assert recorder.names == []
+    assert implement_workflow.list_runs(_runs_root(control)) == []
+    err = capsys.readouterr().err
+    assert "unanswered owner decisions" in err
+    assert "Open decisions (blocking)" in err
+    assert "--from test" not in err  # a prompt defect, not a resume hint
+
+
+def test_the_open_decisions_heading_is_matched_at_any_level_and_case(
+    tmp_path: Path,
+) -> None:
+    """Z59: the heading, not its text, is the refusal — so level and case must not matter."""
+    path = tmp_path / "03-E4.1-prompt.md"
+    for heading in (
+        "# Open decisions (blocking)",
+        "### open decisions (BLOCKING)",
+        "###### Open decisions (blocking)",
+    ):
+        path.write_text(f"# Task\n\n{heading}\n\n1. Which?\n", encoding="utf-8")
+        assert implement_workflow._has_open_decisions(path), heading
+
+
+def test_an_answered_decisions_section_is_not_the_refusal(tmp_path: Path) -> None:
+    """Z59: the answered form and a prose mention both load — the check is not a keyword ban.
+
+    The answered heading 07-C5.2 actually carries is `Owner decisions (settled …)`, and a
+    prompt may legitimately *discuss* the section it removed; both must pass, or the refusal
+    would punish the fix.
+    """
+    path = tmp_path / "03-E4.1-prompt.md"
+    path.write_text(
+        "# Task\n\n"
+        "## Owner decisions (settled by the task owner on 2026-12-04)\n\n"
+        "1. `cwd:` is required at load (exit 2).\n\n"
+        "The prompt used to carry an `Open decisions (blocking)` section; it is answered.\n",
+        encoding="utf-8",
+    )
+    assert not implement_workflow._has_open_decisions(path)

@@ -43,6 +43,11 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   it as a spec gap and update the spec first. A prompt-fixed decision is only acceptable when it is
   explicitly labelled as such, with its rationale, and the ambiguity is named in the
   ask-if-ambiguous clause.
+- A decision you may not take yourself — the cited sources leave it open and choosing it would
+  change the config surface, an exit code, a schema shape or the content of a recorded artefact —
+  goes in the prompt's `Open decisions (blocking)` section, never in the ask-if-ambiguous clause.
+  An implement run is unattended: a prompt that still asks is refused at preflight (exit 2), so the
+  owner answers before the task starts instead of the implementer stopping mid-run (design §17 Z59).
 - IMPORTANT: when you finish writing the task prompt, return exclusively the path to the prompt
   file created — or, when blocked, `blocked: <reason>` — and nothing else.
 
@@ -76,6 +81,12 @@ Read the following spec sections before starting, in full:
 - <repeat for every spec section the task cites — usually 1-2, occasionally more>
 
 Task: <the task's one-line description, copied from the roadmap file>
+
+Open decisions (blocking) — omit this section entirely when there are none:
+- <One owner decision, numbered: the decision, the options, the default you recommend,
+  what each option costs, and the `path:Symbol` pin it changes. A section that survives
+  in the prompt is a refusal — `aidw implement` exits 2 until the owner answers each
+  decision in `Requirements` and deletes the section (design §17 Z59).>
 
 Requirements:
 1. <One behaviour per item, derived from what the cited spec actually says, not
@@ -143,6 +154,12 @@ If the roadmap and spec already settle something, don't re-decide it. If you mus
 underspecification for determinism, put the decision in one line *and* flag it in the
 ask-if-ambiguous clause so the implementer knows it is prompt-fixed, not spec-fixed.
 
+A task that changes validation gets **one requirement bullet per refusal rule** the cited spec
+states — the rule, its dotted issue seat and its exit code — because a contract's last normative
+sentence is as load-bearing as its first, and prose hides exactly that case: 07-C5.2 shipped
+without §3.3's artifact-**name** rule, which sat in the final sentence of a paragraph about
+artifact *values*, until the tester read the contract and found it.
+
 ### Gate and verifier reconciliation (gate-touching tasks)
 
 If the task changes a checker, status vocabulary, or CI gate, the prompt must state the observable
@@ -185,7 +202,10 @@ Where the repo has a traceability or coverage artefact, say what evidence it nee
 The roadmap's own "Done when" line is usually already close to right — make it executable with 3–6
 task-specific checks. If it is already concrete, copy it as-is. Never include the repo's
 build/lint/test gate or its checker list here — the `/record-implementation-results` and
-`/update-traceability` stages own generic verification.
+`/update-traceability` stages own generic verification. A document another stage owns — the
+`design.md` §17 row, the roadmap checkbox, the build-results file, the architecture docs — is
+that stage's gate, never a Done-when item: naming one invites the tester to assert an artefact
+that does not exist yet, because `I2` runs before `I3` (design §17 Z59).
 
 ### Ask-if-ambiguous clause
 Always include it, but scope it: 2–4 task-specific risks named inline plus the generic guard
@@ -205,8 +225,8 @@ context and keep traps (Conciseness budget).
 2. **Trace the authority chain** — every requirement cites the roadmap entry or spec section that fixes it; where new shared code lives is decided from the repository conventions, and labelled `prompt-fixed` if the spec is silent.
 3. **Check repository fit** — paths, names and dependencies exist in the current tree; the claimed prerequisite state is true.
 4. **Review the requested behavior** — failure-path precedence when two failures are possible, and per-mode output contracts on the failure path, are each decided and labelled `prompt-fixed` if the spec is silent.
-5. **Check internal consistency** — the complete label/key vocabulary, why the enumerated set is complete, and exact comparison semantics are all decided; requirements, non-goals, deliverables and Done-when do not contradict.
+5. **Check internal consistency** — the complete label/key vocabulary, why the enumerated set is complete, and exact comparison semantics are all decided; requirements, non-goals, deliverables and Done-when do not contradict, and no Done-when or Tests item requires a document a later stage writes.
 6. **Check task boundaries and dependencies** — one coherent task, adjacent work named as a non-goal, no missing prerequisite.
 7. **Check the proof** — one proof per requirement: every numbered requirement maps to at least one Tests or Done-when assertion that would fail under a broken implementation.
-8. **Check ambiguity severity** — every material ambiguity the spec leaves open is visibly labelled `prompt-fixed` with its rationale and named in the ask-if-ambiguous clause, not left implicit.
+8. **Check ambiguity severity** — every material ambiguity the spec leaves open is visibly labelled `prompt-fixed` with its rationale and named in the ask-if-ambiguous clause, not left implicit; a decision the owner must take is listed in `Open decisions (blocking)` with its options, never in the ask-if-ambiguous clause (an unattended run cannot ask).
 9. **Report findings** — the ask-if-ambiguous clause names its task-specific risks and the generic guard.
