@@ -8,7 +8,7 @@
 - Base commit: 3248ddc
 - Focus: —
 - Supersedes: —
-- Decision: B (boolean precondition + absent-resolves-true), A (widened resolver protocol), A (phase/task branch) — 2026-12-04, recorded as `design.md` §17 Z53; the spec amendments are applied on branch `07-C4.3-preflight`, so the entry is READY once the roadmap text below is applied by `I7` (update-roadmap).
+- Decision: B (boolean precondition + absent-resolves-true), A (widened resolver protocol), A (phase/task branch) — 2026-12-04, recorded as `design.md` §17 Z53. The spec amendments and the entry replacement are applied on branch `07-C4.3-preflight` at the owner's explicit instruction; findings F1–F13 are closed, so a re-run of this preflight should return READY.
 
 ## Verdict
 
@@ -101,8 +101,12 @@ questioned premise here.
 
 Recorded 2026-12-04, owner of 07-C4.3. All three recommendations accepted; the spec amendments the
 report proposed are applied on branch `07-C4.3-preflight` and recorded in the resolved-decisions log
-as `design.md` §17 **Z53**. The roadmap entry was **not** edited (`I7` owns `docs/tasks/*.md`); its
-replacement text below is the remaining work.
+as `design.md` §17 **Z53**. The roadmap entry was the one path `I7` owns exclusively
+(`aidw/conventions.md` §"`docs/tasks/` belongs to `update-roadmap`", design §17 Z13), so it was left
+to `update-roadmap` until the owner instructed this pass to apply the proposed text directly. It is
+now applied in `docs/tasks/07 - Configurable chains.md:169-173` — an unticked entry, same checkbox
+state, no neighbouring entry touched, and no open `aidw run` snapshot for this entry to invalidate
+(`runs/` is empty and the earlier `--dry-run` wrote none, Z14). The re-read below is the applied text.
 
 1. **`review_followups` / decision I2 — option B chosen.** A `bool` token is unmet when it resolves
    `false` as well as when it is absent, and `review_followups` resolves `true` for an absent record.
@@ -125,31 +129,36 @@ replacement text below is the remaining work.
    after `implement`) and C (control-worktree HEAD — no workflow derives the branch that way).
    Applied: `docs/chain-contract.md` §4.1 (the two reserved input names) and §5.4 (the branch rule).
 
-**Verdict status:** the tree this pass judged stays described by the header's verdict line. `Z53` and
-the contract paragraphs are now in the tree, so the decision half is clear; what still clears
-`NEEDS A DECISION FIRST` is applying the entry replacement below through `I7`, after which C4.3 is
-**READY** (its remaining findings F7–F13 are mechanical corrections carried in that text).
+**Verdict status:** the header's verdict line describes the tree this pass judged, before the answers.
+With `Z53` and the contract paragraphs applied, and the entry replacement now written into
+`docs/tasks/07 - Configurable chains.md`, every finding is closed: F1/F7/F9/F10/F13 by the entry text,
+F2/F5/F6 by §5.4 and Z53, F3 by the contract plus the entry's precondition clause, F4 by §5.4/§6, F8
+by the named re-baselines, F11/F12 by the Notes. `uv run aidw tasks --validate` exits 0, the parser
+guard reports 198 tasks with none collapsed, and `aidw prompt 07 C4 C4.3 --dry-run --no-fetch` is
+clean at exit 0 (its only new line is the clean-tree precondition, the tree being dirty by this
+commit). A fresh preflight should return **READY WITH NOTES** at worst; nothing awaits a decision.
 
-## Proposed entry replacement (proposal only — do not apply)
+## Entry replacement (applied 2026-12-04 at the owner's instruction)
 
-The roadmap is `I7`'s file; its postcondition is a byte-exact checkbox flip (Z13). Route: `aidw run`'s
-update-roadmap stage, or the owner's own edit.
+The block below is the applied replacement, re-read from the file. It differs from the pre-decision
+proposal only in the three sentences the §10 answers changed: the branch rule
+(`derive_branch_name(…, phase=<input>, task=<input>)`), the `review_followups` tri-state, and the
+widened resolver protocol.
 
-```diff
--- [ ] **C4.3. Add the worktree, PR and task-prompt discovery tokens** (Design 1.1, Design 9.1, Design 8.6, Design 17)
--  - Done when: the built-in tokens `task_worktree`, `pr_worktree`, `pr_number`, `task_prompt` and `review_followups` resolve from repo state and earlier chain steps, replacing the imperative logic currently inline in `run.py` (`_locate_task_worktree`, `find_pr_number`, `_resolved_task_prompt`, `review_published_followups`); `task_worktree` derives the branch from `repo.branch_pattern` exactly as the workflows do and is unmet (exit 4) when the worktree is absent, printing the same copy-pasteable `git worktree add` command the chain prints today; `pr_worktree` costs one `gh pr view` and is unmet (exit 4) when the PR head has no local worktree; `pr_number` re-reads the newest `implement` run's recorded state for the branch rather than querying `gh`; `review_followups` is the I2 predicate over every `review` run of the PR; `--dry-run` reports the network-dependent tokens as `unknown (dry-run)` without running `gh`. Five gates green.
--  - Deliverable: `aidw/chain_registry.py` (the built-in token table and its resolvers), a shared discovery module if the logic is large enough to warrant one, and the tests below.
--  - Tests: new `tests/test_chain_tokens.py` (each token's resolved value, each unmet case, the `git worktree add` message, the dry-run unknown path, `pr_number` ignoring other branches and workflows), `tests/test_git.py` if a helper moves.
--  - Notes: These four functions are the reason this phase exists — they are the chain's real behaviour, and they must land as tokens, not as special-cased code inside the engine. `task_prompt` must read inside the **task worktree**, not the control worktree, matching today's `prompt_root = repo.root if dry_run else worktree`. Depends on C4.2.
-+- [ ] **C4.3. Add the worktree, PR and task-prompt discovery tokens** (Design 1.1, Design 9.1, Design 8.6, Design 17, docs/chain-contract.md §5.4, §6)
-+  - Done when: the five built-ins are registered as the engine's `builtin` family in `RESOLVERS` and resolve from repo state and earlier chain steps, **reimplementing** the logic that stays inline in `run.py` until C7.1 deletes it (`_locate_task_worktree`, `find_task_prompt`/`_resolved_task_prompt`, `find_pr_number`, `review_published_followups`) — `run.py` and `tests/test_run_workflow.py` must stay green in this task; `task_worktree` derives the branch from `repo.branch_pattern` through `implement.derive_branch_name` exactly as `prompt`/`implement` do and is unmet (exit 4) when the worktree is absent, with `implement.worktree_add_command`'s copy-pasteable command in the unmet message; `pr_worktree` costs one `gh pr_view` call and is unmet (exit 4) when the PR head has no local worktree; `pr_number` re-reads the newest `implement` run's recorded `pr.number` for the branch rather than querying `gh`; `review_followups` is the I2 predicate over every `review` run of the PR; `requires:`/`on_unmet` are evaluated before dispatch (the C4.2 engine does not evaluate them), `fail` → exit 4 and `end` → exit 0; `--dry-run` renders `pr_worktree` and every other unmet built-in as `unknown (dry-run)` without running `gh` and still exits 0. Five gates green.
-+  - Deliverable: `aidw/workflows/chain.py` (the `builtin` family in `RESOLVERS`, the widened resolver protocol, the `requires:`/`on_unmet` evaluation, one `MESSAGES` key for the unmet line), a new `aidw/discovery.py` for the four discovery functions beside `aidw/git.py`/`aidw/github.py`, `docs/chain-contract.md` (§5.4's branch/PR source and dry-run set, §6's boolean-precondition rule), `design.md` §17 (the next free row, appended — never renumbered), and the tests below. `aidw/chain_registry.py` is **not** a deliverable: `BUILTIN_TOKENS` already carries the five names (`:219`) and the module gains no resolver and no import.
-+  - Tests: new `tests/test_chain_tokens.py` (each token's resolved value, each unmet case, the `git worktree add` message, the dry-run unknown path, `pr_number` ignoring other branches and workflows), re-baselined `tests/test_chain_workflow.py` (`:692-706`'s `RESOLVERS.keys() == {"input"}` and the `07-C4.3` reason, `:656-690`'s exit-4 case which uses `pr_number` as the no-resolver token, `:849-861`'s dry-run `unknown` case), and `tests/test_git.py` if a helper moves.
-+  - Notes: These four functions are the reason this phase exists — they are the chain's real behaviour and must land as tokens, not as special-cased code inside the engine; "replacing" is the phase's end state (C7.1 deletes `run.py`), not this task's. `requires:`/`on_unmet` evaluation is **this** task's (Z33 fixes the rule, Z52 records that C4.2 shipped none). `task_prompt` must read inside the **task worktree**, not the control worktree, matching today's `prompt_root = repo.root if dry_run else worktree`; note that its unmet code is 4 where `run.py` today returns 2, and that a chain reproduces the old path only by choosing `on_unmet` deliberately. Keep every operator-visible line in C4.2's `MESSAGES` table — C6.2 pins the strings. Gate impact (H10): no stage id, `when=` token, config key, prompt, agent id, checker or CI gate moves and `uv.lock` is untouched; `docs/chain-contract.md` §5.4/§6 gain text whose required phrases `tests/test_design_doc.py` already pins (`task_worktree`, `` `on_unmet: fail` ``, `` `on_unmet` is `end` ``) and `design.md` gains the §17 row. Depends on C4.2.
+```markdown
+- [ ] **C4.3. Add the worktree, PR and task-prompt discovery tokens** (Design 1.1, Design 9.1, Design 8.6, Design 17, docs/chain-contract.md §5.4)
+  - Done when: the five built-ins are registered as the engine's `builtin` family in `RESOLVERS` and resolve from repo state and earlier chain steps, **reimplementing** the logic that stays inline in `run.py` until C7.1 deletes it (`_locate_task_worktree`, `find_task_prompt`/`_resolved_task_prompt`, `find_pr_number`, `review_published_followups`) — `run.py` and `tests/test_run_workflow.py` stay green in this task; `task_worktree` derives the branch as `derive_branch_name(repo.branch_pattern, phase=<input>, task=<input>)` through `implement`'s one formatter and is unmet (exit 4) when the worktree is absent, with `implement.worktree_add_command`'s copy-pasteable command in the unmet message; `pr_worktree` costs one `gh pr view` and is unmet (exit 4) when the PR head has no local worktree; `pr_number` is the newest `implement` run's recorded `pr.number` for that branch rather than a `gh` query; `review_followups` is the I2 predicate over every `review` run of that PR, unmet when one recorded `followups_published: false` and resolving `true` for an absent record so `on_unmet: end` reproduces I2; `requires:`/`on_unmet` are evaluated before dispatch (`fail` → exit 4, `end` → exit 0), including the boolean-precondition rule; `--dry-run` renders `pr_worktree` and every other absent built-in as `unknown (dry-run)`, calls no `gh`, and still exits 0; the resolver protocol widens once to a frozen chain context plus `dry_run` (design §17 Z53), so `aidw/chain_registry.py` still gains no resolver and no import. Five gates green.
+  - Deliverable: `aidw/workflows/chain.py` (the `builtin` family in `RESOLVERS`, the widened `TokenResolver` protocol, the `requires:`/`on_unmet` evaluation, the unmet `MESSAGES` entry), a new `aidw/discovery.py` for the four discovery functions beside `aidw/git.py`/`aidw/github.py`, `design.md` §17 (a row recording any choice this task must make beyond Z53), and the tests below. `aidw/chain_registry.py` is **not** a deliverable: `BUILTIN_TOKENS` already carries the five names (`:219`) and the module gains no resolver and no import.
+  - Tests: new `tests/test_chain_tokens.py` (each token's resolved value, each unmet case, the `git worktree add` message, the dry-run unknown path, `pr_number` ignoring other branches and workflows, the boolean-precondition path), re-baselined `tests/test_chain_workflow.py` (the `RESOLVERS.keys() == {"input"}` assertion and the `07-C4.3` reason, the exit-4 case that uses `pr_number` as the no-resolver token, and the dry-run `unknown` case), and `tests/test_git.py` if a helper moves.
+  - Notes: These four functions are the reason this phase exists — they are the chain's real behaviour and must land as tokens, not as special-cased code inside the engine; "replacing" is the phase's end state (C7.1 deletes `run.py`), not this task's. `requires:`/`on_unmet` evaluation is **this** task's (Z33 fixes the rule, Z52 records that C4.2 shipped none). `task_prompt` must read inside the **task worktree**, not the control worktree, matching today's `prompt_root = repo.root if dry_run else worktree`; its unmet code is 4 where `run.py` today returns 2, so a chain reproduces the old path only by choosing `on_unmet` deliberately. The branch/PR rule, the boolean-precondition rule and the widened protocol are recorded in `docs/chain-contract.md` §5.4/§6 and design §17 Z53 — implement them, do not invent a second spelling. Keep every operator-visible line in C4.2's `MESSAGES` table: C6.2 pins the strings. Gate impact (H10): no stage id, `when=` token, config key, prompt, agent id, checker or CI gate moves and `uv.lock` is untouched; `docs/chain-contract.md` §5.4/§6 already carry the rules and their pinned phrases stay, `design.md` gains only a §17 row if a new choice appears, and `tests/test_chain_workflow.py`'s three temporary assertions are re-baselined. Depends on C4.2.
 ```
 
-The sentences that change if §10 answers differently are the branch/PR rule (F5), the
-`review_followups` unmet cell (F4) and the widened resolver protocol (F2); the rest is mechanical.
+Applied on the owner's explicit instruction: same checkbox state (`[ ]`), same entry position, no
+neighbouring entry touched. `uv run aidw tasks --validate` exits 0 and the parser guard reports 198
+tasks with none collapsed. The act departs from `aidw/conventions.md`'s "`docs/tasks/` belongs to
+`update-roadmap`" rule for this pre-implementation text correction only; it is not the `I7`
+postcondition edit (no checkbox flipped), and no `aidw run` snapshot for this entry exists to
+invalidate.
 
 ## Proposed amendment text (offer, do not apply)
 
