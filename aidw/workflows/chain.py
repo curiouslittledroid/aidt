@@ -960,8 +960,15 @@ def _stream_filename(step_id: str, suffix: str) -> str:
     Derived from the step id — unique within its chain and readable beside ``chain.json`` —
     with path separators replaced so an id can never point outside the record directory. The
     filename only distinguishes two streams; the record is the authority for what ran.
+
+    The replacement is percent-encoding, not flattening (review follow-up #229): a step id
+    only has to be a non-empty string, so ``a/b`` and ``a_b`` are both valid ids of one
+    chain, and a ``_`` substitution would map both to ``a_b.stdout.txt`` — the second step
+    silently overwriting the first's captured streams. Escaping ``%`` first (to ``%25``)
+    keeps the mapping injective: an id already containing an escape sequence can never
+    collide with one that produced it.
     """
-    safe = step_id.replace("/", "_").replace("\\", "_")
+    safe = step_id.replace("%", "%25").replace("/", "%2F").replace("\\", "%5C")
     return f"{safe}{suffix}"
 
 

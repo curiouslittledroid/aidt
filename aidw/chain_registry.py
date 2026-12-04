@@ -380,14 +380,19 @@ def _is_artifact_path(value: Any) -> bool:
 
     The structural equivalent of :data:`ARTIFACT_PATH_PATTERN`
     (``^(?!/)(?!.*(^|/)\.\.(/|$)).+$``), written out because this module may not import
-    :mod:`re` (its AST import set is pinned, Z51 (b)/Z52). ``Path.joinpath`` semantics are
-    deliberately **not** used anywhere for an artifact: an absolute value would silently
-    replace ``cwd`` and a ``..`` component would escape it, so both are config defects rather
-    than paths to resolve (Z57 (b)).
+    :mod:`re` (its AST import set is pinned, Z51 (b)/Z52). The pattern's ``.`` matches every
+    character except a newline, so the predicate refuses a value containing ``\n`` too —
+    the one gap review follow-up #230 found, where ``a\nb`` passed here but failed the
+    pattern both sides are pinned to. ``Path.joinpath`` semantics are deliberately **not**
+    used anywhere for an artifact: an absolute value would silently replace ``cwd`` and a
+    ``..`` component would escape it, so both are config defects rather than paths to
+    resolve (Z57 (b)).
     """
     if not isinstance(value, str) or not value:
         return False
     if value.startswith("/"):
+        return False
+    if "\n" in value:
         return False
     return ".." not in value.split("/")
 

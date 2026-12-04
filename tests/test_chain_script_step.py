@@ -705,6 +705,122 @@ def test_a_script_that_cannot_be_started_is_exit_4_with_a_failed_row(
     ).read_text(encoding="utf-8")
 
 
+def test_stream_filenames_of_ids_that_differ_only_by_a_separator_never_collide() -> None:
+    """Review follow-up #229: distinct valid step ids must map to distinct stream files.
+
+    A step id only has to be a non-empty string, so ``a/b`` and ``a_b`` can be ids of two
+    steps of one chain. ``_stream_filename`` percent-encodes the separators (and ``%``
+    itself, first) instead of flattening them to ``_``, so the mapping id → filename is
+    injective and no step can overwrite another's captured stdout/stderr. Every produced
+    filename stays free of path separators, so a capture can never escape the record
+    directory (§3.3).
+    """
+    slash = chain._stream_filename("a/b", chain.SCRIPT_STDOUT_SUFFIX)
+    flat = chain._stream_filename("a_b", chain.SCRIPT_STDOUT_SUFFIX)
+    backslash = chain._stream_filename("a\\b", chain.SCRIPT_STDOUT_SUFFIX)
+    escaped = chain._stream_filename("a%2Fb", chain.SCRIPT_STDOUT_SUFFIX)
+
+    assert slash == "a%2Fb.stdout.txt"
+    assert len({slash, flat, backslash, escaped}) == 4
+    for name in (slash, flat, backslash, escaped):
+        assert "/" not in name and "\\" not in name
+        assert Path(name).name == name
+
+
+def test_two_script_steps_whose_ids_collide_when_flattened_keep_separate_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review follow-up #229, end to end: ``a/b`` then ``a_b`` leave four intact files.
+
+    The loader accepts both ids (a step id needs only be a non-empty string, §4), and the
+    chain engine must not let the second step's capture clobber the first's: each step's
+    stdout and stderr land in files named after its own id, with both steps' diagnostics
+    readable beside ``chain.json`` afterwards.
+    """
+    chains = {
+        "demo": {
+            "steps": [
+                {
+                    "id": "a/b",
+                    "script": {
+                        "run": ["codegraph", "init"],
+                        "cwd": "control_worktree",
+                        "artifacts": {},
+                    },
+                },
+                {
+                    "id": "a_b",
+                    "script": {
+                        "run": ["codegraph", "probe"],
+                        "cwd": "control_worktree",
+                        "artifacts": {},
+                    },
+                },
+            ]
+        }
+    }
+    loaded, issues = load_chains(_config(chains), workflows={})
+    assert issues == []
+    assert loaded is not None
+
+    def fake_run(
+        argv: Any, **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        out = "from-a-slash-id" if argv[1] == "init" else "from-a-flat-id"
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    paths = _paths(tmp_path)
+    assert _run(loaded["demo"], paths) == 0
+
+    record_dir = next((paths[2].state_root / "chains").iterdir())
+    assert sorted(p.name for p in record_dir.glob("*.stdout.txt")) == [
+        "a%2Fb.stdout.txt",
+        "a_b.stdout.txt",
+    ]
+    # The second step's capture no longer overwrites the first's (the #229 trigger).
+    assert (record_dir / "a%2Fb.stdout.txt").read_text(encoding="utf-8") == (
+        "from-a-slash-id"
+    )
+    assert (record_dir / "a_b.stdout.txt").read_text(encoding="utf-8") == (
+        "from-a-flat-id"
+    )
+
+
+def test_separator_collision_protection_covers_both_captured_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The collision fix applies equally to stdout and stderr capture files."""
+    definition = chain.ChainDefinition(
+        name="demo",
+        steps=(
+            _script(step_id="a/b", run=["tool", "slash"]),
+            _script(step_id="a_b", run=["tool", "flat"]),
+        ),
+    )
+
+    def fake_run(
+        argv: Any, **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        label = argv[1]
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=f"stdout-{label}", stderr=f"stderr-{label}"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    paths = _paths(tmp_path)
+    assert _run(definition, paths) == 0
+
+    record_dir = next((paths[2].state_root / "chains").iterdir())
+    for stream, suffix in (("stdout", ".stdout.txt"), ("stderr", ".stderr.txt")):
+        assert (record_dir / f"a%2Fb{suffix}").read_text(encoding="utf-8") == (
+            f"{stream}-slash"
+        )
+        assert (record_dir / f"a_b{suffix}").read_text(encoding="utf-8") == (
+            f"{stream}-flat"
+        )
+
+
 def test_an_undeclared_environment_name_never_reaches_the_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -732,10 +848,44 @@ def test_an_undeclared_environment_name_never_reaches_the_child(
 # --------------------------------------------------------------------------- #
 
 #: ``seed``/``numRuns`` pinned, as every seeded sweep in this suite does (design §15): the
-#: alphabet is the three characters the pattern's rule turns on plus a plain path character.
+#: alphabet is the characters the pattern's rule turns on — ``/``, ``.`` and, since review
+#: follow-up #230, the newline the pattern's ``.`` excludes plus two control characters it
+#: does match — with plain path characters for bulk.
 SCRIPT_ARTIFACT_PROPERTY_SEED = 20261218
 SCRIPT_ARTIFACT_PROPERTY_RUNS = 24
-_ARTIFACT_ALPHABET = "/.abc-"
+_ARTIFACT_ALPHABET = "/.abc-\n\r\t"
+
+
+def test_an_artifact_value_with_a_newline_is_refused_on_both_sides() -> None:
+    """Review follow-up #230: the loader's predicate agrees with the pinned pattern on ``\n``.
+
+    ``a\nb`` used to pass :func:`_is_artifact_path` (non-empty, not absolute, no ``..``
+    component) while failing :data:`ARTIFACT_PATH_PATTERN`, whose ``.`` cannot match a
+    newline — a value the loader accepted but the machine-readable contract (and the schema
+    node pinned to the same string) rejects. The predicate now refuses it too, exactly one
+    exit-2 issue on the artifact's seat, and the agreement is asserted against the compiled
+    pattern itself rather than a second spelling of the rule.
+    """
+    pattern = re.compile(ARTIFACT_PATH_PATTERN)
+    for value in ("a\nb", "\n", "a\n", "a\nb/c"):
+        assert pattern.fullmatch(value) is None, value
+        loaded, issues = load_chains(
+            _config(_script_config(artifacts={"log": value})), workflows={}
+        )
+        assert loaded is None, value
+        assert [issue.source for issue in issues] == [
+            "chains.demo.steps[0].script.artifacts.log"
+        ], value
+
+    # The other control characters stay agreed in the accepting direction: the pattern's
+    # ``.`` matches them, and so does the predicate. #230's pin covers both directions.
+    for value in ("a\rb", "a\tb"):
+        assert pattern.fullmatch(value) is not None, value
+        loaded, issues = load_chains(
+            _config(_script_config(artifacts={"log": value})), workflows={}
+        )
+        assert issues == [], value
+        assert loaded is not None
 
 
 def test_script_artifact_path_property(
