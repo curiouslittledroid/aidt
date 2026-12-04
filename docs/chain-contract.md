@@ -115,19 +115,28 @@ reason — never a partially-argumented invocation.
 
 ### 3.2 `gate` step
 
-**Execution model.** A standalone human approval checkpoint: the step calls `gates.decide` with
-the chain's own `approve_all`/`skip`/`deny`/`gate_default` context, prints the same
-`gate:   <name> [<mechanism>]` line a workflow prints, and pauses. Gate names are the chain's
-own; the four workflow gates are **not** addressable here (§7.1). Under `--dry-run` the
-checkpoint is printed and no prompt is shown.
+**Execution model.** A standalone human approval checkpoint: the step calls
+`gates.decide(<name>, <summary>)` with the defaults a configured chain has — `approve_all=False`,
+`skip=None`, `deny=None`, `gate_default=None` (§11, design §17 Z55) — prints the same
+`gate:   <name> [<mechanism>]` line a workflow prints, and pauses. `<name>` is the step's
+free-form `gate:` value; `<summary>` is derived from the chain and the step
+(`chain <chain> step <id> — checkpoint <gate>`) and is **never** a config key, so a gate step's
+declaration stays the closed `id`/`gate`/`requires` shape (§3). Gate names are the chain's own;
+the four workflow gates are **not** addressable here (§7.1). Under `--dry-run` the checkpoint —
+including its gate name — is printed and no prompt is shown.
 
-**Record.** A `GateRecord` on the step's `chain.json` row (name, approved, mechanism, detail)
-and the step's status, so a denied checkpoint is evidence rather than an exit code alone.
+**Record.** The four-key `gate` mapping on the step's `chain.json` row —
+`name`/`approved`/`mechanism`/`detail` (design §17 Z50) — and the step's status, so a denied
+checkpoint is evidence rather than an exit code alone. The seat is a dict, not the
+`state.GateRecord` dataclass, whose field names (`decision`, `at`) belong to the run record.
 
-**Failure semantics.** A denial stops the chain at **exit 3** (blocked, needs a human) and
-records the denial. A non-interactive session fails closed exactly as `gates.decide` already
-does — there is no human present, so there is no approval — and `--yes`/`--skip-gates` remain
-the only ways through.
+**Failure semantics.** A denial stops the chain at **exit 3** (blocked, needs a human), marks
+the step `failed` with exit code 3, and records the decision. A non-interactive session fails
+closed exactly as `gates.decide` already does — there is no human present, so there is no
+approval. A configured chain refuses `--yes`/`--skip-gates`/`--deny-gates`/`--gate-default`
+(§11, design §17 Z52), so a `gate` step is reachable only from an interactive terminal; an
+unattended checkpoint is a `requires:` precondition (§6) or a `workflow` step's per-step policy
+(§7.2), never a `gate` step.
 
 ### 3.3 `script` step
 
@@ -411,7 +420,7 @@ The operator story is therefore: chain `--resume` redoes the failed step; chain 
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
 | **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain/inputs do not match. |
-| **2** | the chain layer itself, **until C5.1/C5.2 ship** (07-C4.2) | The chain declares a `gate` or `script` step this build cannot dispatch: one message names the step `id`, its type and the task that lands it, and nothing runs — no chain record, no partially-executed chain. **Temporary** — 07-C5.1 narrows this row to `script` and 07-C5.2 deletes it. |
+| **2** | the chain layer itself, **until C5.2 ships** (07-C4.2, narrowed by 07-C5.1) | The chain declares a `script` step this build cannot dispatch: one message names the step `id`, its type and the task that lands it, and nothing runs — no chain record, no partially-executed chain. **Temporary** — 07-C5.2 deletes this row. |
 
 `--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
 invents one, and a step's own code is never rewritten.
