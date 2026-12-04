@@ -21,12 +21,14 @@ Four boundaries are deliberate, each bought by an earlier task's decision:
   policy) and the two mode/display flags. ``review.run()`` has no ``skip_gates``/
   ``deny_gates``/``gate_default``, so the intersection is derived from the signature rather
   than assumed — passing them would raise ``TypeError`` mid-chain.
-* **One resolver registration point, and C4.2 registers ``$input`` only.** ``chain_registry``
-  gains no resolver (Z51 (b): its purity and its pinned AST import set stay exactly as they
-  are); C4.3 adds the ``builtin`` family and C5.2 the ``step`` family by adding an entry to
-  :data:`RESOLVERS`, never by editing the binder. A well-formed token whose family has no
-  resolver is exit 4 in a real run (§10: the value is absent, the definition is not malformed
-  — a malformed token is exit 2 at load) and ``unknown (dry-run)`` under ``--dry-run`` (§11).
+* **One resolver registration point.** ``chain_registry`` gains no resolver (Z51 (b): its
+  purity and its pinned AST import set stay exactly as they are); C4.3 registers the
+  ``builtin`` family and C5.2 registers the ``step`` family by adding one entry to
+  :data:`RESOLVERS`, never by editing the binder. A well-formed token whose value is absent
+  is exit 4 in a real run (§10: the definition is not malformed — a malformed token is exit
+  2 at load) and ``unknown (dry-run)`` under ``--dry-run`` (§11), whichever family reported
+  it. The built-ins' repo-state discovery itself lives in :mod:`aidw.discovery`, never here,
+  because ``run.py``'s same four helpers move there for C7.1.
 * **A step type this build cannot dispatch is refused, never skipped or half-run** (§10's
   temporary row): one message naming the step ``id``, its type and the task that lands it,
   at exit 2 and before any chain record exists. Running the prefix and recording the step
@@ -42,11 +44,12 @@ from __future__ import annotations
 import inspect
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aidw import state
+from aidw import discovery, state
 from aidw.chain_registry import (
     ChainDefinition,
     ChainError,
@@ -81,9 +84,21 @@ STEP_TYPE_OWNER: Mapping[str, str] = MappingProxyType(
 #: anything that is not yet available. A **real** run on the same token is exit 4.
 UNKNOWN_DRY_RUN = "unknown (dry-run)"
 
-#: The task that registers each token family's resolver, named in the exit-4 reason.
-TOKEN_FAMILY_OWNER: Mapping[str, str] = MappingProxyType(
-    {"builtin": "07-C4.3", "step": "07-C5.2"}
+#: The task that registers each token family's resolver, named in the exit-4 reason. A
+#: registered family never reaches it: ``builtin`` landed with 07-C4.3 and ``step`` is all
+#: that is left, so the table stays until 07-C5.2 empties it.
+TOKEN_FAMILY_OWNER: Mapping[str, str] = MappingProxyType({"step": "07-C5.2"})
+
+#: §6's two ``on_unmet`` outcomes; ``fail`` is the default when an entry declares none.
+#: Declared locally (like the exit codes) rather than indexed out of the loader's tuple.
+ON_UNMET_FAIL = "fail"
+ON_UNMET_END = "end"
+
+#: The reason recorded for a ``bool`` token that resolved to ``false`` — §6's one place a
+#: token's *value* (not its absence) makes a precondition unmet. A reason, not a line: it
+#: fills the ``unmet``/``unmet_end`` messages, so the formats stay in :data:`MESSAGES`.
+FALSE_TOKEN_REASON = (
+    "it resolves to `false` (§6: a `bool` token is unmet on `false` as well as absence)"
 )
 
 #: Every operator-visible line the chain layer prints, in one table. ``step``/``plan`` go to
@@ -97,6 +112,14 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
         "token": (
             "chain `{chain}` step `{step}`: cannot resolve `{token}` — {reason}; "
             "nothing was run"
+        ),
+        "unmet": (
+            "chain `{chain}` step `{step}`: precondition `{token}` is unmet — {reason}; "
+            "nothing was run"
+        ),
+        "unmet_end": (
+            "chain `{chain}` step `{step}`: precondition `{token}` is unmet — {reason}; "
+            "there is nothing to do, so the chain ends here (`on_unmet: end`)"
         ),
         "unsupported": (
             "chain `{chain}` step `{step}`: a `{type}` step cannot be dispatched by this "
@@ -168,14 +191,34 @@ def _format_flags(flags: Sequence[str]) -> str:
 # The token binder — one resolver registration point (Z51 (b))
 # --------------------------------------------------------------------------- #
 
+@dataclass(frozen=True)
+class ChainContext:
+    """What a token resolver may read, frozen for the whole chain (Z53 (a)).
+
+    The three roots and the chain's resolved inputs are what the built-ins need to reach
+    repo state (§5.4) — ``task_worktree`` reads §4.1's reserved ``phase``/``task`` inputs, the
+    PR-derived tokens read the runs root under ``workspace`` — and ``dry_run`` rides along so
+    one resolver signature covers every family and a resolver can never make a network call
+    a plan promised not to (§11). The field names are this task's (Z53 fixes only "frozen"
+    plus reachability); it is **read-only**, so resolving a token cannot change what a later
+    step or the same plan sees, and a resolver reports absence instead of recording it.
+    """
+
+    repo: TargetRepo
+    aidt: ToolkitPaths
+    workspace: WorkspacePaths
+    inputs: Mapping[str, Any]
+    dry_run: bool = False
+
+
 #: A family resolver: the token's :func:`aidw.chain_registry._token_form` tuple and the
-#: chain's resolved inputs. Taking the parsed form (not just the name) is what lets C5.2's
-#: ``<step>.output.<key>`` family resolve a ``(step_id, key)`` pair without changing the
-#: binder, and what keeps this the **one** registration point for every family.
-TokenResolver = Callable[[tuple[str, ...], Mapping[str, Any]], Any]
+#: frozen :class:`ChainContext`. Taking the parsed form (not just the name) is what lets
+#: C5.2's ``<step>.output.<key>`` family resolve a ``(step_id, key)`` pair without changing
+#: the binder, and what keeps this the **one** registration point for every family.
+TokenResolver = Callable[[tuple[str, ...], ChainContext], Any]
 
 
-def _resolve_input_token(form: tuple[str, ...], inputs: Mapping[str, Any]) -> Any:
+def _resolve_input_token(form: tuple[str, ...], context: ChainContext) -> Any:
     """``$input.<name>``: the chain's typed input, already coerced by the CLI (§4.1).
 
     ``aidw.cli._resolve_chain_inputs`` parsed every ``--set`` value, filled every declared
@@ -186,19 +229,91 @@ def _resolve_input_token(form: tuple[str, ...], inputs: Mapping[str, Any]) -> An
     """
     name = form[1]
     try:
-        return inputs[name]
+        return context.inputs[name]
     except KeyError:
         raise UnresolvableToken(
             f"$input.{name}", f"the chain supplies no value for input `{name}`"
         ) from None
 
 
-#: **The** resolver registration point (Z51 (b)). C4.2 registers ``$input`` and nothing
-#: else: the five built-ins are C4.3's and a ``<step>.output`` key is C5.2's (a ``workflow``
-#: step's output keys do not exist yet — §5.3 refuses one at load). A later family is one
-#: entry here; the binder below is never edited, and ``aidw.chain_registry`` stays pure and
-#: import-thin.
-RESOLVERS: dict[str, TokenResolver] = {"input": _resolve_input_token}
+#: A built-in resolver: the frozen context, and the §5.4 value or a
+#: :class:`aidw.discovery.DiscoveryError` naming why it is absent.
+BuiltinResolver = Callable[[ChainContext], Any]
+
+#: §5.4's five built-ins, one entry per :data:`aidw.chain_registry.BUILTIN_TOKENS` (a test
+#: pins the key set by equality, so a name added to the contract without a resolver fails
+#: there instead of resolving as a literal). The values come from :mod:`aidw.discovery` —
+#: repo-state discovery lives there, beside ``aidw/git.py``, and never in the engine.
+BUILTIN_RESOLVERS: Mapping[str, BuiltinResolver] = MappingProxyType(
+    {
+        "task_worktree": lambda context: discovery.task_worktree(
+            context.repo, context.workspace, context.inputs
+        ),
+        "pr_worktree": lambda context: discovery.pr_worktree(
+            context.repo, context.workspace, context.inputs
+        ),
+        "pr_number": lambda context: discovery.recorded_pr_number(
+            context.repo, context.workspace, context.inputs
+        ),
+        "task_prompt": lambda context: discovery.task_prompt(
+            context.repo, context.workspace, context.inputs
+        ),
+        "review_followups": lambda context: discovery.review_followups(
+            context.repo, context.workspace, context.inputs
+        ),
+    }
+)
+
+#: §5.4's **Type** column, keyed by the bare name. The one place §5.2's type of a built-in
+#: token is stated in the engine: the boolean rule (§6) needs it to know that
+#: ``review_followups`` is the only built-in whose ``false`` makes a precondition unmet,
+#: while an ``int`` ``0`` or an empty ``string`` is a value. Pinned against the resolved
+#: values' Python types by test.
+BUILTIN_TOKEN_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "task_worktree": "path",
+        "pr_worktree": "path",
+        "pr_number": "int",
+        "task_prompt": "path",
+        "review_followups": "bool",
+    }
+)
+
+#: The built-ins whose value costs a ``gh`` call, so a ``--dry-run`` never resolves them:
+#: §5.4/§11 render them ``unknown (dry-run)`` without the network.
+NETWORK_BUILTINS: frozenset[str] = frozenset({"pr_worktree"})
+
+
+def _resolve_builtin_token(form: tuple[str, ...], context: ChainContext) -> Any:
+    """``builtin``: one of §5.4's five repo-state values, or the reason it is absent.
+
+    The network-dependent built-in is reported absent under ``--dry-run`` **before** any
+    resolution, so a plan costs no ``gh`` call (§5.4, §11). Every :class:`DiscoveryError`
+    becomes an :class:`UnresolvableToken` — exit 4 in a real run — rather than escaping as
+    a traceback whose code is outside §10's closed set.
+    """
+    name = form[1]
+    resolver = BUILTIN_RESOLVERS.get(name)
+    if resolver is None:
+        raise UnresolvableToken(name, _no_resolver_reason("builtin"))
+    if context.dry_run and name in NETWORK_BUILTINS:
+        raise UnresolvableToken(
+            name, "resolving it costs one `gh pr view`, which a plan never makes"
+        )
+    try:
+        return resolver(context)
+    except discovery.DiscoveryError as exc:
+        raise UnresolvableToken(name, exc.reason) from None
+
+
+#: **The** resolver registration point (Z51 (b)). C4.3 registers ``builtin`` beside
+#: ``$input``; a ``<step>.output`` key is C5.2's (a ``workflow`` step's output keys do not
+#: exist yet — §5.3 refuses one at load). A later family is one entry here; the binder below
+#: is never edited, and ``aidw.chain_registry`` stays pure and import-thin.
+RESOLVERS: dict[str, TokenResolver] = {
+    "input": _resolve_input_token,
+    "builtin": _resolve_builtin_token,
+}
 
 
 def _no_resolver_reason(family: str) -> str:
@@ -212,19 +327,18 @@ def _no_resolver_reason(family: str) -> str:
     )
 
 
-def resolve_token(
-    value: str, inputs: Mapping[str, Any], *, dry_run: bool = False
-) -> Any:
+def resolve_token(value: str, context: ChainContext) -> Any:
     """Resolve one atomic token, or return the literal it is (§5.1, §5.2, §11).
 
     A string that is not one whole well-formed token is a **literal** workflow argument
     (``main``, ``docs/x.md``) and passes through unchanged — the loader already refused a
     literal with a token embedded in it, so nothing here re-checks a shape rule.
 
-    A token's family resolver is looked up in :data:`RESOLVERS`. A family without one is exit
-    4 in a real run (:class:`UnresolvableToken`) and :data:`UNKNOWN_DRY_RUN` under
-    ``--dry-run``: a plan never refuses for a value it is not supposed to fetch (§11's
-    exit-0-after-plan), and never invents a value either.
+    A token's family resolver is looked up in :data:`RESOLVERS`. A value the resolver cannot
+    produce is :data:`UNKNOWN_DRY_RUN` under ``--dry-run`` — whether the family has no
+    resolver or a **registered** resolver reported the value absent — and exit 4
+    (:class:`UnresolvableToken`) on a real run (§10): a plan never refuses for a value it was
+    never going to fetch (§11's exit-0-after-plan) and never invents one either.
 
     The shape rule is **not** re-implemented here: :func:`aidw.chain_registry._token_form` is
     the one definition (§5.2's three forms, atomicity and never-an-expression), imported
@@ -233,17 +347,18 @@ def resolve_token(
     form = _token_form(value)
     if form is None:
         return value
-    resolver = RESOLVERS.get(form[0])
-    if resolver is None:
-        if dry_run:
+    try:
+        resolver = RESOLVERS.get(form[0])
+        if resolver is None:
+            raise UnresolvableToken(value, _no_resolver_reason(form[0]))
+        return resolver(form, context)
+    except UnresolvableToken:
+        if context.dry_run:
             return UNKNOWN_DRY_RUN
-        raise UnresolvableToken(value, _no_resolver_reason(form[0]))
-    return resolver(form, inputs)
+        raise
 
 
-def resolve_args(
-    step: StepDefinition, inputs: Mapping[str, Any], *, dry_run: bool = False
-) -> dict[str, Any]:
+def resolve_args(step: StepDefinition, context: ChainContext) -> dict[str, Any]:
     """A ``workflow`` step's ``args:`` with every token resolved (§3.1, §5.2).
 
     Resolution happens **before** a step is dispatched, so an unresolvable token is a
@@ -252,11 +367,81 @@ def resolve_args(
     untouched; a non-mutating copy is returned.
     """
     return {
-        key: resolve_token(value, inputs, dry_run=dry_run)
-        if isinstance(value, str)
-        else value
+        key: resolve_token(value, context) if isinstance(value, str) else value
         for key, value in step.args.items()
     }
+
+
+# --------------------------------------------------------------------------- #
+# Preconditions and `on_unmet` (contract §6, Z33)
+# --------------------------------------------------------------------------- #
+
+
+def token_type(definition: ChainDefinition, token: str) -> str | None:
+    """One token's §5.2 type, from its declaration or from §5.4's table (§6's bool rule).
+
+    ``$input.<name>`` takes the type the chain **declared** for that input (§4.1) — the
+    resolved value alone cannot tell a ``bool`` from an ``int`` — and a built-in takes
+    §5.4's Type column (:data:`BUILTIN_TOKEN_TYPES`). ``None`` when the type is not
+    knowable here (a ``step``-family output token, or a name the contract does not carry),
+    which no loaded chain can resolve anyway; only ``bool`` participates in the rule, so an
+    unknown type is simply never truthiness-checked.
+    """
+    form = _token_form(token)
+    if form is None:
+        return None
+    if form[0] == "builtin":
+        return BUILTIN_TOKEN_TYPES.get(form[1])
+    if form[0] == "input":
+        declared = definition.inputs.get(form[1])
+        return declared.type if declared is not None else None
+    return None
+
+
+@dataclass(frozen=True)
+class UnmetPrecondition:
+    """One unmet ``requires:`` entry: the token, why, and what the chain does about it."""
+
+    token: str
+    reason: str
+    on_unmet: str
+
+
+def unmet_precondition(
+    definition: ChainDefinition, step: StepDefinition, context: ChainContext
+) -> UnmetPrecondition | None:
+    """The precondition that stops ``step``, or ``None`` when every entry is met (§6).
+
+    An entry is unmet when its token's value is **absent** (a resolver reports it, exit 4) or
+    — for a ``bool`` token only (§6, Z53 (c)) — when it resolved ``false``. No other type is
+    truthiness-checked: an ``int`` ``0`` and an empty ``string`` are values.
+
+    When several entries are unmet the strongest outcome wins: any ``fail`` entry makes the
+    chain stop at exit 4, and only an all-``end`` set ends it at exit 0. A ``requires:`` list
+    is a set of requirements, not a sequence of decisions, so the outcome must not depend on
+    declaration order — a chain that declared ``end`` next to ``fail`` must not silently end.
+
+    Under ``--dry-run`` nothing is unmet: the plan prints in full and exits 0 (§10, §11), so a
+    recorded ``followups_published: false`` and an absent built-in alike neither ``fail`` nor
+    ``end`` a plan.
+    """
+    if context.dry_run:
+        return None
+    unmet: list[UnmetPrecondition] = []
+    for entry in step.requires:
+        token = entry["token"]
+        outcome = entry.get("on_unmet", ON_UNMET_FAIL)
+        try:
+            value = resolve_token(token, context)
+        except UnresolvableToken as exc:
+            unmet.append(UnmetPrecondition(token, exc.reason, outcome))
+            continue
+        if token_type(definition, token) == "bool" and value is False:
+            unmet.append(UnmetPrecondition(token, FALSE_TOKEN_REASON, outcome))
+    for entry in unmet:
+        if entry.on_unmet == ON_UNMET_FAIL:
+            return entry
+    return unmet[0] if unmet else None
 
 
 # --------------------------------------------------------------------------- #
@@ -459,8 +644,15 @@ def run_chain(
     Returns the chain's exit code (§10): ``0`` when every step succeeded, or the **first**
     non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep design §14's
     meaning and an arbitrary code is never rewritten. The chain layer's own codes are
-    :data:`EXIT_USAGE` (an undispatchable step type, Req 5) and :data:`EXIT_REFUSED` (a step
-    whose ``args:`` cannot resolve, Req 6), both before or instead of dispatching the step.
+    :data:`EXIT_USAGE` (an undispatchable step type, Req 5) and :data:`EXIT_REFUSED` (an
+    unmet ``requires:`` entry, or a step whose ``args:`` cannot resolve, Req 6), both before
+    or instead of dispatching the step; an all-``end`` unmet set returns ``0`` (§6).
+
+    Each step's ``requires:`` is evaluated **before** it is dispatched (:func:`unmet_precondition`,
+    §6): ``fail`` — the default — stops the chain at exit 4 naming step, token and why, and
+    ``end`` ends it by design at exit 0. A stopped step is never dispatched, so its row stays
+    ``planned``: exit 4 is the chain layer's code, not a step's, and a ``failed`` row would
+    fabricate an attempt that never happened (§8, Z50).
 
     The record exists **before** the first step on a real run (:func:`aidw.state.create_chain_run`)
     and each row is updated through :func:`aidw.state.save_chain` under ``chain.json.lock``
@@ -471,7 +663,9 @@ def run_chain(
 
     ``workflows`` is the injected seam (defaults to :data:`aidw.chain_wiring.WORKFLOWS`, the
     one five-module mapping) and ``inputs`` is the chain's complete typed input set from
-    :func:`aidw.cli._resolve_chain_inputs`. Neither is mutated.
+    :func:`aidw.cli._resolve_chain_inputs`. Neither is mutated, and the frozen
+    :class:`ChainContext` handed to every resolver is built from them rather than replacing
+    them, so a token can never write back what a later step reads.
     """
     modules = WORKFLOWS if workflows is None else workflows
     unsupported = undispatchable_step(definition)
@@ -489,6 +683,12 @@ def run_chain(
     root = chains_root(workspace)
     plans = _plan_steps(definition)
 
+    # One frozen context for the whole chain: the roots and inputs a built-in resolves
+    # against, plus the mode (§5.4). Resolving a token reads it, never writes it.
+    context = ChainContext(
+        repo=repo, aidt=aidt, workspace=workspace, inputs=inputs, dry_run=dry_run
+    )
+
     if dry_run:
         # §11: the plan prints and nothing is written. `planned_chain_run` mints no id and
         # creates no directory, and it is the same record shape a real run publishes — so a
@@ -501,7 +701,7 @@ def run_chain(
                 step=row.id,
                 type=row.type,
                 workflow=row.workflow or "-",
-                args=_render_args(resolve_args(step, inputs, dry_run=True)),
+                args=_render_args(resolve_args(step, context)),
             )
         return EXIT_OK
 
@@ -510,8 +710,33 @@ def run_chain(
     runs_root = workspace.state_root / "runs"
 
     for step in definition.steps:
+        unmet = unmet_precondition(definition, step, context)
+        if unmet is not None and unmet.on_unmet == ON_UNMET_END:
+            # §6/§10: the chain ends early **by design** at exit 0 — the "there is nothing
+            # to do" outcome — and the step is never dispatched, so its row stays `planned`
+            # (an `end`ed step did not attempt anything; `skip_reason` is C5.1/C5.2's).
+            _say(
+                "unmet_end",
+                chain=definition.name,
+                step=step.id,
+                token=unmet.token,
+                reason=unmet.reason,
+            )
+            return EXIT_OK
+        if unmet is not None:
+            # §6's default: a preflight/safety refusal at exit 4 naming step, token and why.
+            _say(
+                "unmet",
+                error=True,
+                chain=definition.name,
+                step=step.id,
+                token=unmet.token,
+                reason=unmet.reason,
+            )
+            return EXIT_REFUSED
+
         try:
-            resolved = resolve_args(step, inputs)
+            resolved = resolve_args(step, context)
         except UnresolvableToken as exc:
             # Req 6/§10: exit 4 naming the step, the token and why. The row stays `planned` —
             # the step was never dispatched, so recording a failure would fabricate an
@@ -534,7 +759,7 @@ def run_chain(
                 repo=repo,
                 aidt=aidt,
                 workspace=workspace,
-                dry_run=dry_run,
+                dry_run=context.dry_run,
                 stream=stream,
             ),
             resolved,
