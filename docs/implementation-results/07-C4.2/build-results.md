@@ -3,7 +3,7 @@
 **Branch:** `07-C4.2`
 **Date:** 2026-12-04
 **Spec:** Design §§8.6, 14, 17 (Z51, Z52); `docs/chain-contract.md` §3.1, §5.2, §8, §10, §11; `docs/tasks/07 - Configurable chains.md` (C4.2)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #221 — https://github.com/curiouslittledroid/aidt/pull/221
 
 ## Summary
 
