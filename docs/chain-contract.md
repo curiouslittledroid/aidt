@@ -346,6 +346,11 @@ The record carries, at a schema version from day one:
 - the attempt history: a resumed chain **appends** to the record rather than replacing it, so
   the failed attempt stays visible and the record shows what a resumed run actually ran with.
 
+The record's JSON key spellings are the implementation's, recorded in `design.md` §17 (07-C4.1)
+rather than fixed here: this section fixes *what* the record carries, §17 fixes how it is spelled
+and why. A key this section does not name may be added additively (`null` when absent) at the same
+`schema_version`; a key it names may not be renamed without a version bump.
+
 The row is updated after each step **under the state lock**, so a killed process leaves an
 accurate record; a `running` row left behind by a killed process is **not** treated as success —
 `--resume` re-runs it. `--dry-run` writes no chain record and creates no directory. Nothing
