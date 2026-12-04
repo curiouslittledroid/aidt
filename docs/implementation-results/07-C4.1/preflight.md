@@ -8,7 +8,7 @@
 - Base commit: 8b6a26d
 - Focus: —
 - Supersedes: — (first preflight for this entry)
-- Decision: apply all proposals (owner, 2026-12-04) — landed in `00666ae`; the verdict above describes the pre-edit tree and its notes are now carried in the entry.
+- Decision: apply all proposals (owner, 2026-12-04) — landed in `00666ae`, report committed in `10f9756`, PR #216; the verdict above describes the pre-edit tree and its notes are now carried in the entry.
 
 ## 1. Verdict and why
 
@@ -325,9 +325,12 @@ Re-verified on the committed tree:
 `aidw prompt 07 C4 C4.1` reads a correct citation and a complete field list. The header's verdict
 stays **READY WITH NOTES** because that is the judgement of the tree this pass examined.
 
-**One consequence for the real run.** This file is deliberately **never committed** (§9), so it
-sits untracked in the worktree — and `aidw prompt`'s clean-tree preflight counts untracked paths
+**The report's own commit.** §9's default is that `preflight.md` is never committed, which would
+leave it untracked — and `aidw prompt`'s clean-tree preflight counts untracked paths
 (`aidw/git.py:177-184`: "no staged, unstaged, or untracked changes"), refusing a real run at exit
-4 from `aidw/workflows/prompt.py:3002`. A real `aidw prompt 07 C4 C4.1` from this worktree must
-therefore start with this report moved outside the tree. That is an artefact of the preflight's own
-output, not an environment finding about the task.
+4 from `aidw/workflows/prompt.py:3002`. The owner overrode that default in this run ("commit the
+preflight doc and raise a PR"), so the file is tracked in the same commit series as the corrections
+(`10f9756`, PR #216) and the worktree is clean for the real run. This matches the repository's
+existing practice: every earlier phase-07 preflight (`07-C3.2`, `07-C3.3`, `07-C3.4`) is tracked.
+Nothing else about §9 changes: the file is still no AIDW stage's input or output, still not in
+`REQUIRED_PROMPTS`, and still not mentioned in any conventions list or drift-checked document.
