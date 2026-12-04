@@ -3,7 +3,7 @@
 **Branch:** `07-C4.3`
 **Date:** 2026-12-04
 **Spec:** `docs/chain-contract.md` §4.1, §5.2, §5.4, §6, §10, §11; `design.md` §1.1, §8.6, §9.1, §17 (Z33, Z53)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #223 — https://github.com/curiouslittledroid/aidt/pull/223
 
 ## Summary
 
