@@ -8,9 +8,10 @@ requirement the task states:
   signature accepts (contract §4.2, Req 1/Req 3);
 - **stop-on-nonzero** — the first non-zero step exit is returned **unchanged** and no later
   step is dispatched (§3.1, §10);
-- **the two refusals** — a ``gate``/``script`` step is exit 2 with **no** chain record
-  (§10's temporary row), and an unresolvable token is exit 4 naming step, token and why
-  (§5.2) — the two are different contracts and are never collapsed;
+- **the two refusals** — a ``script`` step is exit 2 with **no** chain record (§10's
+  temporary row, narrowed to ``script`` by 07-C5.1), and an unresolvable token is exit 4
+  naming step, token and why (§5.2) — the two are different contracts and are never
+  collapsed; the ``gate`` step's own contract is ``tests/test_chain_gate_step.py``'s;
 - **the record** — created before the first step, each row ``planned``→``running``→
   ``succeeded``/``failed`` with its exit code, resolved args and observed ``run_id`` (§8);
 - **``--dry-run``** — the ordered plan, printed, with no record and no directory (§11);
@@ -36,7 +37,7 @@ from typing import Any, Callable, Mapping
 
 import pytest
 
-from aidw import lock, state
+from aidw import gates, lock, state
 from aidw.chain_registry import (
     ENGINE_SUPPLIED,
     STEP_TYPES,
@@ -625,11 +626,8 @@ def test_a_review_step_never_receives_the_gate_parameters_it_does_not_declare(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize(
-    ("step_type", "owner"), [("gate", "07-C5.1"), ("script", "07-C5.2")]
-)
 def test_an_undispatchable_step_is_refused_at_exit_2_without_a_record(
-    step_type: str, owner: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Req 5/§10's temporary row: exit 2, one message naming id/type/owner, nothing run.
 
@@ -637,7 +635,11 @@ def test_an_undispatchable_step_is_refused_at_exit_2_without_a_record(
     rest ``skipped`` would report exit 0 having done none of what it declares, and exit 4
     would tell an operator with a complete config that their config was missing something.
     The chains root must not exist — no record, no directory, no partially-executed chain.
+
+    Since 07-C5.1 ``script`` is the **only** undispatchable type (``gate`` is a checkpoint
+    now), so this is the whole refusal: a ``gate`` row is never refused here.
     """
+    step_type, owner = "script", chain.STEP_TYPE_OWNER["script"]
     paths = _paths(tmp_path)
     calls: list[dict[str, Any]] = []
     definition = _definition(
@@ -658,12 +660,60 @@ def test_an_undispatchable_step_is_refused_at_exit_2_without_a_record(
 
 
 def test_the_undispatchable_owner_table_covers_every_undispatchable_type() -> None:
-    """Req 5: the owner table and the dispatchable set cannot drift apart (C5.1/C5.2)."""
+    """Req 5: the owner table and the dispatchable set cannot drift apart (C5.2).
+
+    Re-baselined by 07-C5.1: ``gate`` moved into the dispatchable set and out of the owner
+    table, leaving ``script`` alone. Both move together — if ``gate`` stayed in
+    ``STEP_TYPE_OWNER`` the unsupported-step refusal would fire before the dry-run branch and
+    the checkpoint plan line (§3.2) would be unreachable (design §17 Z55 (d)).
+    """
     assert set(chain.STEP_TYPE_OWNER) == set(STEP_TYPES) - set(
         chain.DISPATCHABLE_STEP_TYPES
     )
-    assert chain.DISPATCHABLE_STEP_TYPES == ("workflow",)
+    assert chain.DISPATCHABLE_STEP_TYPES == ("workflow", "gate")
+    assert dict(chain.STEP_TYPE_OWNER) == {"script": "07-C5.2"}
 
+
+def test_a_gate_step_is_dispatchable_and_a_denial_stops_the_chain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Req 5/§3.2: ``gate`` is no longer refused — a denied checkpoint is exit 3, one record.
+
+    The chain tree carries **exactly one** record (no retry, no second directory), the gate
+    row is ``failed`` with exit 3 and the Z50 four-key mapping, the step after it stays
+    ``planned`` and was never dispatched. The other read of this behaviour, with the pre-
+    ``decide`` save and the authority arguments, is ``tests/test_chain_gate_step.py``'s.
+    """
+    paths = _paths(tmp_path)
+    calls: list[dict[str, Any]] = []
+    decisions: list[tuple[str, str, dict[str, Any]]] = []
+
+    def deny(name: str, summary: str, **authority: Any) -> gates.GateOutcome:
+        decisions.append((name, summary, authority))
+        return gates.GateOutcome(name, False, gates.HUMAN_DENIED, "typed n")
+
+    definition = _definition(
+        _step("first", "prompt", pr=1),
+        StepDefinition(id="checkpoint", type="gate", gate="merge-check"),
+        _step("last", "implement", pr=2),
+    )
+
+    assert _run(definition, {}, paths, _fakes(calls), decide=deny) == chain.EXIT_DENIED
+
+    assert len(decisions) == 1 and decisions[0][0] == "merge-check"
+    assert [call["pr"] for call in calls] == [1]  # the third step was never dispatched
+    records = _records(paths)
+    assert len(records) == 1
+    rows = records[0].steps
+    assert [row.status for row in rows] == [state.SUCCEEDED, state.FAILED, state.PLANNED]
+    assert rows[1].exit_code == chain.EXIT_DENIED
+    assert rows[1].gate == {
+        "name": "merge-check",
+        "approved": False,
+        "mechanism": gates.HUMAN_DENIED,
+        "detail": "typed n",
+    }
+    assert "merge-check" in capsys.readouterr().err
 
 # --------------------------------------------------------------------------- #
 # Req 6: an unresolvable token is exit 4 (never exit 2, which is the load-time shape)
@@ -981,18 +1031,33 @@ def test_the_legacy_flag_table_is_the_surface_a_configured_chain_cannot_use() ->
 
 
 def test_the_engine_does_not_mutate_its_inputs(tmp_path: Path) -> None:
-    """Purity: the resolved inputs and the chain definition are read, never written."""
+    """Purity: the resolved inputs and the chain definition are read, never written.
+
+    The chain carries a ``gate`` step too (07-C5.1), because the checkpoint reads the step's
+    ``requires:`` and ``gate:`` values and must not write either back.
+    """
     paths = _paths(tmp_path)
     inputs = {"label": "07-C4.2", "count": 3}
     supplied = dict(inputs)
     calls: list[dict[str, Any]] = []
-    definition = _definition(_step("one", "implement", pr="$input.count"))
+    gate_step = StepDefinition(
+        id="check",
+        type="gate",
+        gate="ship",
+        requires=(MappingProxyType({"token": "$input.count"}),),
+    )
+    definition = _definition(_step("one", "implement", pr="$input.count"), gate_step)
     declared = dict(definition.steps[0].args)
+    required = tuple(gate_step.requires)
 
-    assert _run(definition, inputs, paths, _fakes(calls)) == 0
+    def approve(name: str, summary: str, **_authority: Any) -> gates.GateOutcome:
+        return gates.GateOutcome(name, True, gates.HUMAN)
+
+    assert _run(definition, inputs, paths, _fakes(calls), decide=approve) == 0
 
     assert inputs == supplied
     assert dict(definition.steps[0].args) == declared
+    assert gate_step.gate == "ship" and tuple(gate_step.requires) == required
 
 
 # --------------------------------------------------------------------------- #
