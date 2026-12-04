@@ -154,15 +154,25 @@ a non-string name or value, and any other key inside the step are exit-2 issues 
 `chains.<chain>.steps[i].env`. `stdout` and `stderr` are captured under the chain record's
 directory. A `script` step is a setup/extension hook, not a verification step (§12).
 
-**Record.** The step's `chain.json` row plus the declared `artifacts: {<name>: <relpath>}`,
-resolved against `cwd` and exposed to later steps as typed `path` tokens
-(`<step>.output.<name>`), and the captured output files under the chain run directory.
+**Record.** The step's `chain.json` row, extended by one additive key: `artifacts`, a map of
+`{<name>: <resolved path>}` written when the step runs and `null` until then — §8's additive-key
+rule lets it land at the row's existing `schema_version` (design §17 Z57 (a)). The declared
+`artifacts: {<name>: <relpath>}` are resolved against `cwd` and exposed to later steps as typed
+`path` tokens (`<step>.output.<name>`), and the captured output files sit under the chain run
+directory.
+
+A declared artifact value is a **relative path inside `cwd`**. An absolute value, or one with a
+`..` component, is an exit-2 issue on `chains.<chain>.steps[i].script.artifacts.<name>`: "resolved
+against `cwd`" means *under* it, never outside, so a value that escapes the working directory is a
+config defect rather than a path to resolve (design §17 Z57 (b)). The artifact's name is the key
+of a `<step>.output.<name>` token, so it must be name-shaped for that form to stay atomic (§5.2).
 
 **Failure semantics.** A non-zero exit stops the chain with that code, unchanged. A declared
 artifact that does not exist afterwards is **unmet** for the step that requires it — never a
 silent empty path — and a token naming an artifact the step did not declare is an unknown key
 (exit 2, fail closed). `--dry-run` prints the argv, the `cwd` and the environment additions and
-spawns nothing.
+spawns nothing; the `cwd` follows §5.4's dry-run rule, so a `cwd: pr_worktree` renders
+`unknown (dry-run)` rather than costing a `gh pr view`.
 
 ### 3.4 What a step type is not
 
