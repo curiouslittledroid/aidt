@@ -69,6 +69,10 @@
       "description": "C3.1 (design §17 Z38/Z40, docs/chain-contract.md §3): configured `aidw run` chains, keyed by chain name, so the map itself stays repo-defined while every object below it is fixed. Requires schema_version 2 (C2.2). The shape is `aidw/chain_registry.py`'s: `chain`/`chainInput` and the three per-type step objects below are the rules C3.1 enforces, and a violation is one load-time `Issue` on the value's dotted path.",
       "additionalProperties": { "$ref": "#/$defs/chain" }
     },
+    "allow_unattended_gates": {
+      "type": "boolean",
+      "description": "C3.4 (design §17 Z34/Z47, docs/chain-contract.md §7.3): the repo-wide lever that licenses a chain step's `gates:` policy to set `approve` on the three protected gates (`approve-task-prompt`, `approve-implementation-pr`, `approve-fix-pr`); `approve-followups` never needs it. Requires schema_version 2, like `chains:`. Declared-only: absent means the default is not to license them, it is never resolved, and it does not appear in `aidw config show` or `config_hash`. A non-boolean value is a load error naming the field. `aidw doctor` reports one WARN per approving (chain, gate) and C5.3 refuses such an approval at load when this is not `true`."
+    },
     "github": {
       "type": "object",
       "description": "Markers and labels persisted to GitHub (D5 / §3.9).",

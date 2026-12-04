@@ -32,6 +32,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aidw import __version__, inventory, stage_registry, verification
+from aidw.chain_registry import (
+    PROTECTED_GATE_NAMES,
+    approved_protected_gates,
+    load_chains,
+)
+# 07-C3.4 (design §17 Z44 (d)/Z47): the one shared name → workflow-module mapping
+# ``load_chains`` needs for its ``args:``/signature check. Doctor may not import
+# ``aidw.cli`` (cli imports doctor), and ``chain_registry`` may import no workflow module,
+# so the mapping is imported rather than rebuilt here.
+from aidw.chain_wiring import WORKFLOWS
 from aidw.layout import LayoutError, check_layout
 from aidw.paths import (
     PROVENANCE_ABSENT,
@@ -518,6 +528,88 @@ def _check_compat(root: Path) -> Check:
     )
 
 
+def _check_chains(root: Path) -> Check:
+    """Validate the target's ``chains:`` block and warn on protected-gate approvals (07-C3.4).
+
+    Two jobs, one line (the roadmap's "one ``chains`` check line"; it is deliberately
+    separate from ``target config`` and ``compat status``):
+
+    * **Shape.** The declared config is re-read the way ``_check_compat`` reads it —
+      :func:`aidw.target_config.resolve_config_path` then
+      :func:`aidw.target_config.load_target_config` — and validated by
+      :func:`aidw.chain_registry.load_chains` with the shared
+      :data:`aidw.chain_wiring.WORKFLOWS` mapping (Z44 (d): never rebuilt, never imported
+      from ``cli``). Every returned ``Issue`` is a FAIL rendered through
+      :func:`aidw.target_config.format_issues`, so each line carries its dotted path
+      (``chains.<name>.steps[i].gates``).
+    * **Authority.** ``docs/chain-contract.md`` §7.3 / design §17 Z34/Z47: a chain that
+      approves one of the three **protected** gates draws one WARN per (chain, gate),
+      naming the chain, the gate and the repo-wide ``allow_unattended_gates: true`` lever
+      that accepts it. The predicate is
+      :func:`aidw.chain_registry.approved_protected_gates`, the same function C5.3's
+      load-time refusal will call, so the warning and the refusal cannot drift. The union
+      across a chain's steps is taken first, so two steps approving the same gate yield
+      **one** warning while one step approving two gates yields **two**.
+
+    Fail-closed in the two ways that matter: a **discovery refusal** (a bad
+    ``aidw.config.yaml`` pointer) is a FAIL carrying that same refusal rather than an OK
+    about a config that was never read — ``_check_compat``'s bad-pointer branch, not
+    :func:`_check_architecture_trigger`'s unconditional load; and with discovery clean the
+    loader and ``load_chains`` still run on the declared block **even when the loader
+    reported ERRORs**, because those stay on the ``target config`` line (they are not this
+    check's to re-report, and the chain shape is still worth naming). A bare ``chains:`` or
+    no block at all is ``load_chains``' ``({}, [])`` — the normal "no chains declared"
+    state, rendered OK and never WARN (C3.1's contract).
+
+    Not repeated here: the ``chains:``-requires-``schema_version: 2`` gate (the loader's,
+    on ``target config``) and ``gates:`` *values* (C5.3's — the WARN fires on the literal
+    ``approve``, never on the flag's value). Read-only: one pointer read, one config read
+    (§3.1).
+    """
+    config_path = resolve_config_path(root)
+    if config_path.issues:
+        # The same shape `target config`/`compat status` render (E8.3's shared source): a
+        # bad pointer is a refusal, never an OK about an unread config.
+        return Check(
+            "chains",
+            FAIL,
+            f"{_config_source(config_path)}\n"
+            f"{format_issues(list(config_path.issues))}",
+        )
+    declared = load_target_config(config_path.path)
+    chains, issues = load_chains(declared, workflows=WORKFLOWS)
+    if chains is None or issues:
+        return Check("chains", FAIL, format_issues(list(issues)))
+
+    findings: list[str] = []
+    for name, chain in chains.items():
+        # Union over the chain's steps before rendering: one WARN per (chain, gate), so a
+        # second step approving the same gate adds nothing.
+        approved = {
+            gate
+            for step in chain.steps
+            for gate in approved_protected_gates(step.gates)
+        }
+        for gate in PROTECTED_GATE_NAMES:
+            if gate not in approved:
+                continue
+            findings.append(
+                f"chain `{name}` approves `{gate}`: set `allow_unattended_gates: true` "
+                "repo-wide to accept it (design \u00a717 Z34/Z47, "
+                "`docs/chain-contract.md` \u00a77.3)"
+            )
+
+    if not chains:
+        return Check("chains", OK, "no chains declared")
+    if findings:
+        return Check("chains", WARN, "\n".join(findings))
+    return Check(
+        "chains",
+        OK,
+        f"{len(chains)} chain(s) valid; no protected gate is approved",
+    )
+
+
 def _check_architecture_trigger(root: Path) -> Check:
     """Warn when ``I4 update-architecture`` is enabled with an **empty** path set (S1.2).
 
@@ -995,6 +1087,10 @@ def collect_checks(explicit: Path | None = None) -> list[Check]:
     # a bare directory must short-circuit first (it has no ``aidw/`` to read).
     checks.append(_check_target_config(target.root))
     checks.append(_check_compat(target.root))
+    # 07-C3.4: the chains block's shape and the protected-gate WARN. Target-side, so it
+    # follows the same early returns as the two lines above (§2.1 discovery reads the
+    # working tree's config).
+    checks.append(_check_chains(target.root))
     checks.append(_check_architecture_trigger(target.root))
     # 04-X3.1: advisory only — a self-defeating declaration still runs, just wrongly, so
     # the diagnosis is a WARN and never moves the exit code.

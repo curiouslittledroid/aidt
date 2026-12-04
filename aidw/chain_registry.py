@@ -30,10 +30,11 @@ layer), and a name the registry declares but the mapping omits is a caller bug �
 **Why the shape is here and not in the loader.** ``aidw/target_config.py`` carries the
 declared ``chains:`` value **verbatim** (Z38: it is a declared-only field, absent from
 ``resolve_config``/``ResolvedConfig``, so ``aidw config show`` and ``config_hash`` do not
-move) and refuses a file that declares ``chains:`` below ``schema_version: 2`` in
-``_check_chains_schema_version``. That version gate is **not** re-checked here: re-raising
-it would double one refusal, and the block arrives already gated. Only the block *shape*
-is this module's.
+move) and refuses a file that declares ``chains:`` — or, since 07-C3.4, the v2-only
+``allow_unattended_gates`` lever — below ``schema_version: 2`` in
+``_check_schema_version_gated_keys``. That version gate is **not** re-checked here:
+re-raising it would double one refusal, and the block arrives already gated. Only the block
+*shape* is this module's.
 
 Dependency direction (design §17 Z40, EXTRACTION.md §3.5): the non-stdlib imports are
 exactly :mod:`aidw.config` (``Issue``/``ERROR``, so a chain refusal renders through the
@@ -74,7 +75,8 @@ Three rules worth stating because a lenient validator is the tempting mistake:
 Boundaries deliberately left to later tasks: C3.2 validates ``args:`` **keys** only (never
 resolves their values — exit 4 is the engine's, C4.2/C4.3); C3.3 owns the ``--set`` string
 only, never its ``path`` resolution; C5.2 owns a ``script`` step's ``artifacts:`` map, whose
-shape is accepted verbatim here; C5.3 owns ``gates`` **values** and the protected-gate rule.
+shape is accepted verbatim here; C5.3 owns ``gates`` **values** and the protected-gate
+rule's enforcement, whose predicate 07-C3.4 already provides here.
 The error hierarchy is mirrored from ``stage_registry``'s: every *config* violation is a
 returned ``Issue``, and the raise sites are :func:`_workflow_run`'s missing-mapping entry —
 a caller contract violation, not config a repo could fix — and :func:`coerce_input`'s
@@ -155,12 +157,22 @@ BOOL_INPUT_VALUES: Mapping[str, bool] = MappingProxyType(
 #: The four workflow gates a ``workflow`` step's ``gates`` policy may name (§7.2). The
 #: deliberate second copy of the workflows' ``GATE``/``GATE_FIX_PR`` constants (they are
 #: pinned against those constants in the module's tests); C5.3 owns the values and the
-#: protected-gate rule.
+#: protected-gate rule's enforcement (:data:`PROTECTED_GATE_NAMES` and
+#: :func:`approved_protected_gates` below are 07-C3.4's shared predicate).
 GATE_NAMES: tuple[str, ...] = (
     "approve-task-prompt",
     "approve-implementation-pr",
     "approve-fix-pr",
     "approve-followups",
+)
+
+#: The gates a chain may **not** auto-approve without the repo-wide
+#: ``allow_unattended_gates: true`` lever (07-C3.4, ``docs/chain-contract.md`` §7.3, design
+#: §17 Z34/Z47): :data:`GATE_NAMES` minus ``approve-followups``, in the same order. Derived
+#: once, so the predicate below, doctor's warning and C5.3's load-time refusal all agree
+#: about which three gates are protected.
+PROTECTED_GATE_NAMES: tuple[str, ...] = tuple(
+    name for name in GATE_NAMES if name != "approve-followups"
 )
 
 #: The nine ``run()`` keyword parameters the **engine** assigns, never config (§4.2, Z42):
@@ -407,6 +419,37 @@ def _matches_input_type(declared: str, value: Any) -> bool:
 def _view(raw: Mapping[Any, Any]) -> Mapping[str, Any]:
     """A read-only copy of a declared mapping (fresh container, keys stringified)."""
     return MappingProxyType({str(key): value for key, value in raw.items()})
+
+
+# --------------------------------------------------------------------------- #
+# The protected-gate predicate (07-C3.4, docs/chain-contract.md §7.3)
+# --------------------------------------------------------------------------- #
+
+
+def approved_protected_gates(gates: Mapping[str, Any]) -> tuple[str, ...]:
+    """Which **protected** gates a step's ``gates:`` policy declares ``approve`` on (07-C3.4).
+
+    ``docs/chain-contract.md`` §7.3 splits the four workflow gates: ``approve-followups``
+    is approvable by config unconditionally (decision I1), while the other three are
+    refused at load unless the repo sets ``allow_unattended_gates: true`` — and then draw
+    one ``aidw doctor`` WARN each. This is the **one shared predicate** Z34/Z47 require: the
+    doctor's warning and C5.3's load-time refusal both call it, so they cannot drift.
+
+    ``gates`` is a loaded :attr:`StepDefinition.gates` (or the declared mapping the loader
+    will store there); only the literal string ``"approve"`` counts, because ``gates:``
+    *values* are C5.3's to validate and ``ask``/``deny``/anything else never widens the
+    boundary. The result is gate-level, not a boolean, so a WARN or a refusal can name the
+    gate; it is in :data:`GATE_NAMES` order (``PROTECTED_GATE_NAMES``' order) and empty
+    when the step approves none — a step approving two protected gates yields both.
+
+    Pure: reads ``gates`` only, with no config/flag access (the flag's value is C5.3's
+    question, never this predicate's), no I/O, no new import.
+    """
+    return tuple(
+        name
+        for name in PROTECTED_GATE_NAMES
+        if gates.get(name) == "approve"
+    )
 
 
 # --------------------------------------------------------------------------- #

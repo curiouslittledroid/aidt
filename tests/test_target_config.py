@@ -216,6 +216,9 @@ TOP_LEVEL_CONFIG_KEYS = {
     "github",
     # C2.2 (design §17 Z36): a recognised top-level key, carried verbatim.
     "chains",
+    # 07-C3.4 (design §17 Z47): the declared-only protected-gate lever, a real
+    # `TargetConfig` field so the schema-agreement case below stays truthful.
+    "allow_unattended_gates",
 }
 
 #: Fields ``TargetConfig`` carries for provenance/validation, not as config keys.
@@ -2784,6 +2787,223 @@ def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
     assert set(entry["properties"]) == set(REQUIRES_KEYS)
     assert entry["required"] == ["token"]
     assert entry["properties"]["on_unmet"]["enum"] == list(ON_UNMET)
+
+
+# --------------------------------------------------------------------------- #
+# 07-C3.4: `allow_unattended_gates`, the second v2-only top-level key
+# (design §17 Z47, docs/chain-contract.md §7.3)
+# --------------------------------------------------------------------------- #
+#
+# The same three gate edges as C2.2's `chains:` — below / at / above
+# `SUPPORTED_SCHEMA_VERSION` — plus the value contract the flag has and `chains:` does not
+# need: it carries a **boolean**, so a string, an int and a bare key (YAML null) are each
+# one wrong-type ERROR, the stored value is `None` on refusal (`False` must keep meaning
+# "declared false", because C5.3 reads this field to decide whether a protected-gate
+# `approve` is licensed), and `to_dict` re-emits the key only when a bool was stored.
+
+FLAG = "allow_unattended_gates"
+
+
+def _flag_errors(config: TargetConfig) -> list[Issue]:
+    return [
+        issue
+        for issue in config.issues
+        if issue.level == ERROR and f"`{FLAG}`" in issue.message
+    ]
+
+
+def test_v1_declaring_the_flag_is_refused_with_one_error_naming_key_and_versions(
+    tmp_path: Path,
+) -> None:
+    """Z47: the flag reuses the `chains:` v2 gate — one error, key and both versions."""
+    config = _load(tmp_path, {"schema_version": 1, FLAG: True})
+
+    errors = [issue for issue in config.issues if issue.level == ERROR]
+    assert len(errors) == 1
+    message = errors[0].message
+    for token in (FLAG, "1", str(SUPPORTED_SCHEMA_VERSION)):
+        assert token in message
+    assert errors[0].source == CONFIG_FILENAME
+    assert "error: config.yaml:" in format_issues(errors)
+    # Declared-only carries the value even when the version refuses it (C2.2's shape).
+    assert config.allow_unattended_gates is True
+    # The D10 verdict is a different question: the version is older, not newer.
+    assert check_compatibility(config, toolkit_version=TOOLKIT_VERSION) == []
+
+
+def test_v2_declaring_the_flag_round_trips_the_bool(tmp_path: Path) -> None:
+    """Z47: v2 accepts `true` and `false`; each survives `to_dict` and a reload."""
+    for value in (True, False):
+        declaration = {"schema_version": 2, FLAG: value}
+
+        config = _load(tmp_path / str(value), declaration)
+
+        assert config.issues == []
+        assert config.allow_unattended_gates is value
+        assert config.to_dict() == declaration
+        reloaded = _load(tmp_path / f"{value}-again", config.to_dict())
+        assert reloaded.issues == []
+        assert reloaded.to_dict() == declaration
+
+
+def test_v2_without_the_flag_is_declared_only_and_absent(tmp_path: Path) -> None:
+    """Z47: absent is `None`, and `to_dict` never injects a default."""
+    config = _load(tmp_path, {"schema_version": 2})
+
+    assert config.issues == []
+    assert config.allow_unattended_gates is None
+    assert config.to_dict() == {"schema_version": 2}
+
+
+def test_v3_with_the_flag_is_refused_only_by_the_greater_than_check(
+    tmp_path: Path,
+) -> None:
+    """Z47 boundary: `< 2`, not `!= 2` — a v3 file is the D10 refusal alone."""
+    declaration = {"schema_version": 3, FLAG: True}
+
+    config = _load(tmp_path, declaration)
+
+    assert config.issues == []
+    assert config.to_dict() == declaration
+    issues = check_compatibility(config, toolkit_version=TOOLKIT_VERSION)
+    assert len(issues) == 1
+    assert "is newer than this toolkit understands" in issues[0].message
+    assert FLAG not in issues[0].message
+
+
+@pytest.mark.parametrize(
+    ("text", "type_name"),
+    [
+        pytest.param("schema_version: 2\nallow_unattended_gates: 'yes'\n", "str", id="str"),
+        pytest.param("schema_version: 2\nallow_unattended_gates: 1\n", "int", id="int-1"),
+        pytest.param("schema_version: 2\nallow_unattended_gates: 0\n", "int", id="int-0"),
+        # A bare key parses to YAML `null`: unlike `chains:`, this key stores a bool, so
+        # the `_read_bool` precedent refuses it rather than treating it as absent.
+        pytest.param("schema_version: 2\nallow_unattended_gates:\n", "null", id="null"),
+    ],
+)
+def test_a_non_boolean_flag_is_one_error_storing_none_and_emitting_nothing(
+    tmp_path: Path, text: str, type_name: str
+) -> None:
+    """Z47 req 1: the standard wrong-type contract, refused *and* not re-emitted."""
+    config = load_target_config(_write_text(tmp_path, text))
+
+    errors = [issue for issue in config.issues if issue.level == ERROR]
+    assert len(errors) == 1
+    assert errors[0].message == f"`{FLAG}` must be a boolean, got {type_name}"
+    assert errors[0].source == CONFIG_FILENAME
+    # Refused and declared-false are different states: a stored `False` would license
+    # nothing but would tell C5.3 the repo declared it, so refusal stores `None`.
+    assert config.allow_unattended_gates is None
+    assert config.to_dict() == {"schema_version": 2}
+    assert FLAG not in config.to_dict()
+
+
+def test_declared_flag_never_reaches_the_resolved_config_or_config_hash(
+    tmp_path: Path,
+) -> None:
+    """Z47: declared-only, so resolution and `config_hash` do not move."""
+    plain = _load(tmp_path / "plain", {"schema_version": 2})
+    with_flag = _load(tmp_path / "with-flag", {"schema_version": 2, FLAG: True})
+
+    assert resolve_config(with_flag).to_dict() == resolve_config(plain).to_dict()
+    assert config_identity(resolve_config(with_flag)) == config_identity(
+        resolve_config(plain)
+    )
+    assert all(not path.startswith(FLAG) for path in resolve_config(with_flag))
+
+
+def test_the_flag_version_gate_refusal_is_an_issue_not_an_exception_and_is_stable(
+    tmp_path: Path,
+) -> None:
+    """Fail-closed/purity: ERROR issues, never a raise, and a second load agrees."""
+    path = _write_text(tmp_path, "schema_version: 1\nallow_unattended_gates: true\n")
+
+    first = load_target_config(path)
+    second = load_target_config(path)
+
+    assert [issue.message for issue in first.issues] == [
+        issue.message for issue in second.issues
+    ]
+    assert all(isinstance(issue, Issue) for issue in first.issues)
+    assert all(issue.level == ERROR for issue in first.issues)
+
+
+#: Pinned seed and run count for 07-C3.4's seeded property run (pytest only, no
+#: `hypothesis` — the repo's convention: a fixed, reproducible sample, no shrinking).
+FLAG_PROPERTY_SEED = 4734
+FLAG_PROPERTY_RUNS = 48
+
+#: Declared-value samples: the four accepted/rejected shapes plus "absent".
+_FLAG_VALUE_SAMPLES: tuple[Any, ...] = (True, False, "true", 1, 0, None)
+
+
+def _random_flag_case(rng: random.Random) -> dict[str, Any]:
+    """One generated declaration: an optional version and an optional flag value."""
+    declaration: dict[str, Any] = {}
+    schema_version = rng.choice([None, -1, 0, 1, 2, 3, 99])
+    if schema_version is not None:
+        declaration["schema_version"] = schema_version
+    if rng.random() < 0.6:
+        declaration[FLAG] = rng.choice(_FLAG_VALUE_SAMPLES)
+    return declaration
+
+
+def test_allow_unattended_gates_gate_property(tmp_path: Path) -> None:
+    """Seeded property run (seed/numRuns pinned above) over generated declarations.
+
+    Invariants for every sample: the version-gate refusal fires exactly when the flag is
+    declared and the declared version is below ``SUPPORTED_SCHEMA_VERSION``; the
+    wrong-type refusal fires exactly when it is declared and not a ``bool``; the stored
+    field is the declared bool when one was declared and ``None`` otherwise (absent *and*
+    refused collapse to ``None``); ``to_dict`` carries the key exactly when a bool was
+    stored; the compatibility refusal fires exactly when the version is above the
+    supported one and never repeats the flag's own message; the input is unmutated; and a
+    second load agrees with the first.
+    """
+    rng = random.Random(FLAG_PROPERTY_SEED)
+
+    for index in range(FLAG_PROPERTY_RUNS):
+        declaration = _random_flag_case(rng)
+        before = copy.deepcopy(declaration)
+        case_dir = tmp_path / f"case-{index}"
+
+        declared = _load(case_dir, declaration)
+
+        version = declaration.get("schema_version")
+        version_is_int = isinstance(version, int) and not isinstance(version, bool)
+        value = declaration.get(FLAG, "absent")
+        declared_flag = FLAG in declaration
+        value_is_bool = isinstance(value, bool)
+
+        expects_version_gate = (
+            declared_flag
+            and version_is_int
+            and version < SUPPORTED_SCHEMA_VERSION
+        )
+        expects_type_gate = declared_flag and not value_is_bool
+        messages = _messages(_flag_errors(declared))
+        version_messages = [m for m in messages if "requires `schema_version`" in m]
+        type_messages = [m for m in messages if "must be a boolean" in m]
+        assert len(version_messages) == int(expects_version_gate), declaration
+        assert len(type_messages) == int(expects_type_gate), declaration
+
+        assert declared.allow_unattended_gates is (
+            value if declared_flag and value_is_bool else None
+        )
+        dumped = declared.to_dict()
+        assert (FLAG in dumped) is (declared_flag and value_is_bool)
+        if FLAG in dumped:
+            assert dumped[FLAG] is value
+
+        compat = check_compatibility(declared, toolkit_version=TOOLKIT_VERSION)
+        expects_compat = version_is_int and version > SUPPORTED_SCHEMA_VERSION
+        assert len(compat) == int(expects_compat), declaration
+        assert all(FLAG not in issue.message for issue in compat)
+
+        assert declaration == before
+        again = _load(case_dir / "again", declaration)
+        assert _messages(again.issues) == _messages(declared.issues)
 
 
 # --------------------------------------------------------------------------- #
