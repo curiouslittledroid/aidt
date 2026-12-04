@@ -1,13 +1,14 @@
-"""Execute a configured chain's ``workflow`` steps (07-C4.2; design §8.6, §14).
+"""Execute a configured chain's ``workflow`` and ``gate`` steps (07-C4.2/C5.1; design §8.6).
 
 ``aidw run <chain>`` stops being a listing and becomes the chain layer's engine. This module
 is the whole of it: it takes the already-validated :class:`aidw.chain_registry.ChainDefinition`
 (the loader's job is C2.2/C3.x and is never re-done here), resolves each step's ``args:``
 through one token binder, dispatches the five existing workflows in declared order through
-:data:`aidw.chain_wiring.WORKFLOWS`, and writes the chain record C4.1 landed in
+:data:`aidw.chain_wiring.WORKFLOWS` (07-C4.2), pauses at a human approval checkpoint through
+:func:`aidw.gates.decide` (07-C5.1), and writes the chain record C4.1 landed in
 :mod:`aidw.state`. The execution contract is ``docs/chain-contract.md`` §3.1 (the ``workflow``
-step), §5.2 (token resolution), §8 (the record) and §10 (exit codes); this module owns the
-three choices the contract leaves to it, recorded in design §17.
+step), §3.2 (the ``gate`` step), §5.2 (token resolution), §8 (the record) and §10 (exit
+codes); this module owns the choices the contract leaves to it, recorded in design §17.
 
 Four boundaries are deliberate, each bought by an earlier task's decision:
 
@@ -32,7 +33,8 @@ Four boundaries are deliberate, each bought by an earlier task's decision:
 * **A step type this build cannot dispatch is refused, never skipped or half-run** (§10's
   temporary row): one message naming the step ``id``, its type and the task that lands it,
   at exit 2 and before any chain record exists. Running the prefix and recording the step
-  ``skipped`` would report exit 0 having run none of the later steps.
+  ``skipped`` would report exit 0 having run none of the later steps. Since 07-C5.1 only
+  ``script`` is refused; the ``gate`` seat is a checkpoint, not a verification command.
 
 Every operator-visible line goes through :func:`_say` — one function and one
 :data:`MESSAGES` table, because C6.2 pins the strings byte-for-byte and three step types each
@@ -49,7 +51,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aidw import discovery, state
+from aidw import discovery, gates, state
 from aidw.chain_registry import (
     ChainDefinition,
     ChainError,
@@ -67,17 +69,22 @@ from aidw.state import ChainRecord, ChainStepPlan, ChainStepRow
 #: imports this module (the workflows' own local ``EXIT_*`` constants are the precedent).
 EXIT_OK = 0
 EXIT_USAGE = 2
+#: §10's **blocked, needs a human** code: a denied ``gate`` step. Not a step's own exit — a
+#: gate has no subprocess — so it is declared here beside the chain layer's other codes, and a
+#: denial is the existing :data:`aidw.state.FAILED` status with this exit code, never a sixth
+#: status (§10, design §17 Z55 (c)).
+EXIT_DENIED = 3
 EXIT_REFUSED = 4
 
-#: The step types this build dispatches (Req 5). ``gate`` (07-C5.1) and ``script``
-#: (07-C5.2) land later; a chain declaring one is refused at exit 2 rather than partially run.
-DISPATCHABLE_STEP_TYPES: tuple[str, ...] = ("workflow",)
+#: The step types this build dispatches (Req 5, §3). ``script`` (07-C5.2) lands later; a chain
+#: declaring one is refused at exit 2 rather than partially run. ``gate`` joined with 07-C5.1.
+DISPATCHABLE_STEP_TYPES: tuple[str, ...] = ("workflow", "gate")
 
 #: The task that lands each undispatchable step type, named in the refusal (§10's temporary
-#: row). Pinned against :data:`DISPATCHABLE_STEP_TYPES` by test, so C5.1/C5.2 must move both.
-STEP_TYPE_OWNER: Mapping[str, str] = MappingProxyType(
-    {"gate": "07-C5.1", "script": "07-C5.2"}
-)
+#: row). Pinned against :data:`DISPATCHABLE_STEP_TYPES` by test, so C5.2 must move both. Only
+#: ``script`` is left, which is why the refusal can no longer fire for a ``gate`` step — and
+#: that is what makes the dry-run checkpoint line (Req 7) reachable (Z55 (d)).
+STEP_TYPE_OWNER: Mapping[str, str] = MappingProxyType({"script": "07-C5.2"})
 
 #: What a token whose resolver is not registered yet renders as under ``--dry-run`` (§11,
 #: prompt-fixed decision (c)): the plan prints the whole argument list without resolving
@@ -107,8 +114,14 @@ FALSE_TOKEN_REASON = (
 MESSAGES: Mapping[str, str] = MappingProxyType(
     {
         "plan": "chain:  plan  {step}  {type}  {workflow}  args: {args}",
+        "gate_plan": "chain:  plan  {step}  gate  {gate}  (checkpoint; nothing is prompted)",
         "step": "chain:  {step}  ({workflow})  succeeded",
         "step_failed": "chain:  {step}  ({workflow})  failed (exit {code})",
+        "gate": "gate:   {gate} [{mechanism}]",
+        "gate_denied": (
+            "chain `{chain}` step `{step}`: gate `{gate}` was denied ({mechanism}) — the "
+            "chain is blocked and needs a human (exit 3); no later step was run"
+        ),
         "token": (
             "chain `{chain}` step `{step}`: cannot resolve `{token}` — {reason}; "
             "nothing was run"
@@ -628,6 +641,107 @@ def _row(record: ChainRecord, step_id: str) -> ChainStepRow:
     return row
 
 
+# --------------------------------------------------------------------------- #
+# The `gate` step (contract §3.2, design §17 Z55)
+# --------------------------------------------------------------------------- #
+
+#: §3.2's four-key ``gate`` mapping, in order, taken from :class:`aidw.gates.GateOutcome`
+#: (design §17 Z50). **Never** :class:`aidw.state.GateRecord`: its ``decision``/``at`` names
+#: belong to the workflow run record, and ``dataclasses.asdict`` on it would record the wrong
+#: vocabulary on a chain row (§3.2, Z55 (c)). Pinned by test, so a fifth key cannot appear.
+GATE_MAPPING_KEYS: tuple[str, ...] = ("name", "approved", "mechanism", "detail")
+
+
+def gate_summary(chain: str, step: str, gate: str) -> str:
+    """``chain <chain> step <id> — checkpoint <gate>``: §3.2's **derived** summary.
+
+    Never a config key (Z55 (b)): a ``gate`` step's declaration stays the closed
+    ``id``/``gate``/``requires`` shape (§3), so the chain, the step and the free-form
+    ``gate:`` name are the only material a summary can be built from. One function, so the
+    engine and its tests cannot disagree about the string ``gates.decide`` prints.
+    """
+    return f"chain {chain} step {step} — checkpoint {gate}"
+
+
+def gate_mapping(outcome: gates.GateOutcome) -> dict[str, Any]:
+    """The Z50 four keys of one gate decision, read off ``decide``'s own outcome.
+
+    ``name``/``approved``/``mechanism``/``detail`` exactly — the same dataclass the workflows
+    record — so a chain row and a ``state.json`` gate record can never describe one decision
+    two ways. No ``skip_reason``: a denial is a decision, not a skip (that is C5.2's seat).
+    """
+    return {key: getattr(outcome, key) for key in GATE_MAPPING_KEYS}
+
+
+def _run_gate_step(
+    definition: ChainDefinition,
+    step: StepDefinition,
+    record: ChainRecord,
+    directory: Path,
+    decide: Callable[..., gates.GateOutcome],
+) -> int:
+    """Pause at one ``gate`` step and record its decision (contract §3.2, Req 5/Req 8).
+
+    The checkpoint's authority is a configured chain's own: no ``--yes``/``--skip-gates``/
+    ``--deny-gates``/``--gate-default`` reaches it (§11, Z52), so ``decide`` is called with
+    ``approve_all=False``, ``skip=None``, ``deny=None``, ``gate_default=None`` and its
+    ``noninteractive`` left at ``None`` — the real TTY detection applies, and a non-interactive
+    session fails closed inside :func:`aidw.gates.decide` exactly as §6 says (Z55 (a)).
+    ``gate_name`` is the step's free-form ``gate:`` value and ``summary`` is
+    :func:`gate_summary`; the engine prints no summary of its own — ``decide`` already prints
+    ``=== Gate: <name> ===``, the summary and the prompt.
+
+    The row is marked ``running`` and saved **before** ``decide`` (mirroring the ``workflow``
+    branch's pre-dispatch save), so a process killed at the prompt leaves a ``running`` row on
+    disk and ``--resume`` re-runs it rather than treating it as success (§8, Z50). An
+    approval is :data:`aidw.state.SUCCEEDED` with exit 0 and the chain continues; a denial is
+    :data:`aidw.state.FAILED` with :data:`EXIT_DENIED` and stops the chain — no sixth status,
+    and ``run_id``/``args`` stay ``None`` because a gate runs no workflow (§8, Z55 (c)).
+    """
+    gate = step.gate
+    if gate is None:
+        # A loaded chain cannot reach this (the loader makes `gate` mandatory for the type,
+        # §3/§7.1); a hand-built descriptor fails closed rather than prompting for `None`.
+        raise ChainFieldError(
+            f"chain `{definition.name}`: step `{step.id}` is a `gate` step with no gate name"
+        )
+    row = _row(record, step.id)
+    row.status = state.RUNNING
+    row.started_at = state.utcnow_iso()
+    state.save_chain(directory, record)
+
+    outcome = decide(
+        gate,
+        gate_summary(definition.name, step.id, gate),
+        approve_all=False,
+        skip=None,
+        deny=None,
+        gate_default=None,
+    )
+
+    row.gate = gate_mapping(outcome)
+    row.ended_at = state.utcnow_iso()
+    if outcome.approved:
+        row.status = state.SUCCEEDED
+        row.exit_code = EXIT_OK
+        state.save_chain(directory, record)
+        _say("gate", gate=outcome.name, mechanism=outcome.mechanism)
+        return EXIT_OK
+
+    row.status = state.FAILED
+    row.exit_code = EXIT_DENIED
+    state.save_chain(directory, record)
+    _say(
+        "gate_denied",
+        error=True,
+        chain=definition.name,
+        step=step.id,
+        gate=outcome.name,
+        mechanism=outcome.mechanism,
+    )
+    return EXIT_DENIED
+
+
 def run_chain(
     definition: ChainDefinition,
     inputs: Mapping[str, Any],
@@ -638,8 +752,9 @@ def run_chain(
     dry_run: bool = False,
     stream: bool = False,
     workflows: Mapping[str, Any] | None = None,
+    decide: Callable[..., gates.GateOutcome] | None = None,
 ) -> int:
-    """Run one configured chain's ``workflow`` steps in declared order (Req 1).
+    """Run one configured chain's steps in declared order (Req 1).
 
     Returns the chain's exit code (§10): ``0`` when every step succeeded, or the **first**
     non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep design §14's
@@ -661,12 +776,22 @@ def run_chain(
     :func:`aidw.state.planned_chain_run` and publishes neither it nor its directory (§11,
     design §9.4), so a plan can never become a ``--resume`` target.
 
+    A ``gate`` step (:func:`_run_gate_step`, contract §3.2) pauses at its checkpoint and
+    returns :data:`EXIT_DENIED` on a denial — §10's blocked-needs-a-human code — after
+    recording the four-key mapping (design §17 Z50) and marking the row ``failed``. Its
+    ``requires:`` is evaluated **before** the checkpoint like any other step's, so a step
+    stopped there never prompts.
+
     ``workflows`` is the injected seam (defaults to :data:`aidw.chain_wiring.WORKFLOWS`, the
-    one five-module mapping) and ``inputs`` is the chain's complete typed input set from
-    :func:`aidw.cli._resolve_chain_inputs`. Neither is mutated, and the frozen
+    one five-module mapping), ``decide`` is the ``gate`` step's (defaults to
+    :func:`aidw.gates.decide`, so a test can capture the exact authority arguments and the
+    outcome it returns — the "authority is the workflow defaults" claim of Z55 (a) is
+    otherwise unprovable), and ``inputs`` is the chain's complete typed input set from
+    :func:`aidw.cli._resolve_chain_inputs`. None is mutated, and the frozen
     :class:`ChainContext` handed to every resolver is built from them rather than replacing
     them, so a token can never write back what a later step reads.
     """
+    gate_decider = gates.decide if decide is None else decide
     modules = WORKFLOWS if workflows is None else workflows
     unsupported = undispatchable_step(definition)
     if unsupported is not None:
@@ -695,6 +820,16 @@ def run_chain(
         # dry run can never disagree with the record about what a chain carries.
         planned = state.planned_chain_run(root, definition.name, inputs, plans)
         for row, step in zip(planned.steps, definition.steps, strict=True):
+            if step.type == "gate":
+                # §3.2/§11: the checkpoint is **named** in the plan and nothing is prompted —
+                # `decide` is never called, so a plan cannot block on a human and exits 0.
+                _say(
+                    "gate_plan",
+                    chain=definition.name,
+                    step=row.id,
+                    gate=step.gate or "-",
+                )
+                continue
             _say(
                 "plan",
                 chain=definition.name,
@@ -751,6 +886,15 @@ def run_chain(
                 reason=exc.reason,
             )
             return EXIT_REFUSED
+
+        if step.type == "gate":
+            # §3.2: the row is `running` on disk before the prompt (inside the helper), and a
+            # denial stops the chain at exit 3. A gate step has no `args:`/`run_id`, so the
+            # workflow dispatch below is never reached for it.
+            code = _run_gate_step(definition, step, record, directory, gate_decider)
+            if code != EXIT_OK:
+                return code
+            continue
 
         run = modules[step.workflow].run
         keywords = dispatch_keywords(
