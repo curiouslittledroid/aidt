@@ -430,7 +430,6 @@ The operator story is therefore: chain `--resume` redoes the failed step; chain 
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
 | **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain/inputs do not match. |
-| **2** | the chain layer itself, **until C5.2 ships** (07-C4.2, narrowed by 07-C5.1) | The chain declares a `script` step this build cannot dispatch: one message names the step `id`, its type and the task that lands it, and nothing runs — no chain record, no partially-executed chain. **Temporary** — 07-C5.2 deletes this row. |
 
 `--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
 invents one, and a step's own code is never rewritten.

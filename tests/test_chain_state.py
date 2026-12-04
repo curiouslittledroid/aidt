@@ -88,6 +88,7 @@ ROW_KEYS = {
     "args",
     "gate",
     "skip_reason",
+    "artifacts",
     "attempts",
 }
 
@@ -182,7 +183,8 @@ def test_create_chain_run_writes_the_record_before_the_first_step(tmp_path: Path
         assert row["exit_code"] is None
         assert row["run_id"] is None
         assert row["args"] is None  # §5.2: resolved only at dispatch
-        assert row["gate"] is None and row["skip_reason"] is None  # C5.1/C5.2's seats
+        assert row["gate"] is None and row["skip_reason"] is None
+        assert row["artifacts"] is None  # C5.2's additive script-output seat
         assert row["attempts"] == []
 
     # The declared workflow name is recorded from the chain definition, not deferred to
@@ -589,11 +591,13 @@ def test_load_chain_round_trips_every_recorded_field(tmp_path: Path) -> None:
         "detail": "denied",
     }
     row.skip_reason = "denied by a human"
+    row.artifacts = {"log": "/worktree/out.log"}
     assert row.archive_attempt() is not None
     save_chain(directory, record)
 
     payload = _payload(directory)
     assert set(payload["steps"][1]["gate"]) == {"name", "approved", "mechanism", "detail"}
+    assert payload["steps"][1]["artifacts"] == {"log": "/worktree/out.log"}
     assert set(payload["steps"][1]["attempts"][0]) == ATTEMPT_KEYS
 
     loaded = load_chain(directory)
@@ -967,7 +971,10 @@ def test_the_section_17_row_records_the_chain_record_choices() -> None:
     assert len(rows) == 1, f"expected exactly one 07-C4.1 record row, found {len(rows)}"
     row = rows[0]
 
-    for key in sorted(TOP_LEVEL_KEYS | ROW_KEYS | ATTEMPT_KEYS):
+    # Z50 predates C5.2's additive seat; its row spellings remain pinned here. The `artifacts`
+    # spelling is Z58's, and the traceability stage owns that row (this suite must stay green
+    # without depending on an artefact another stage writes).
+    for key in sorted((TOP_LEVEL_KEYS | ROW_KEYS | ATTEMPT_KEYS) - {"artifacts"}):
         assert f"`{key}`" in row, key
     for phrase in (
         "CHAIN_SCHEMA_VERSION",

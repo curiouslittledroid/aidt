@@ -387,10 +387,20 @@ def resolve_aidw_dir(target_root: Path) -> AidwDir:
     return AidwDir(path=aidw_dir, pointer=pointer)
 
 
+#: Environment variable naming the **target repo root** to a ``script`` chain step
+#: (``docs/chain-contract.md`` §3.3, design §17 Z58). One of the four names in
+#: :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`, and the constant the chain engine uses so
+#: the two spellings cannot drift. Its value is the **control worktree** (``TargetRepo.root``),
+#: constant for the whole chain: repo identity, never the execution directory — the step's own
+#: ``cwd`` already says where its process runs.
+REPO_ROOT_ENV_VAR = "AIDW_REPO_ROOT"
+
 #: Environment variable the stage runner sets to the toolkit's absolute
 #: ``prompts/scripts`` directory (EXTRACTION.md §3.6). Prompt-invoked helpers such as
 #: ``review_followup.py`` resolve through it, because a path relative to the stage's
-#: working directory would point inside the *target* repository, not the toolkit.
+#: working directory would point inside the *target* repository, not the toolkit. A
+#: ``script`` chain step receives the same value (design §17 Z58), so one name never means
+#: two directories.
 SCRIPTS_DIR_ENV_VAR = "AIDW_SCRIPTS_DIR"
 
 #: Environment variable carrying the target repo's **resolved** ``github.markers`` and
@@ -409,7 +419,10 @@ REVIEW_FOLLOWUP_CONFIG_ENV_VAR = "AIDW_REVIEW_FOLLOWUP_CONFIG"
 #: right run state (EXTRACTION.md E4.8). ``aidw gate run`` reads them to record an
 #: outcome against the run and stage that produced it, which is what lets a later stage
 #: cite it. Unset (a human at a terminal, or a repo under plain ``aidw gate run``) simply
-#: means nothing is recorded; the gate still runs.
+#: means nothing is recorded; the gate still runs. A ``script`` chain step receives the
+#: **chain** run id under this name — the one identity naming a record that exists — so an
+#: ``aidw gate run`` inside it fails loud rather than recording against a phantom run
+#: (design §17 Z58).
 RUN_ID_ENV_VAR = "AIDW_RUN_ID"
 STAGE_ENV_VAR = "AIDW_STAGE"
 
@@ -471,7 +484,11 @@ class ToolkitPaths:
 # Workspace and per-repo state roots (E1.3 / D18 / R1)
 # ---------------------------------------------------------------------------
 
-#: Environment variable overriding the state-root base (EXTRACTION.md §3.10).
+#: Environment variable overriding the state-root base (EXTRACTION.md §3.10). The name is
+#: read as the **pre-slug base** (:func:`_state_base` returns it; the ``<repo_slug>``
+#: component is appended by the caller), so a ``script`` chain step receives
+#: ``workspace.state_root.parent`` — never the slugged ``state_root``, which a nested
+#: ``aidw`` invocation would resolve as ``<base>/<slug>/<slug>`` (design §17 Z58).
 STATE_DIR_ENV_VAR = "AIDW_STATE_DIR"
 
 #: Fallback slug when even the workspace-root basename is empty (filesystem root).

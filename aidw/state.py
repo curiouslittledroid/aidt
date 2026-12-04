@@ -894,9 +894,13 @@ class ChainStepRow:
     (contract §8). ``args`` is the **resolved** form and is ``None`` on a ``planned`` row:
     contract §5.2 resolves a step's args only at dispatch — a token may name an earlier
     step's output or a repo-state built-in that does not exist before the first step — so the
-    declared form here would mislabel it as resolved (design §17 Z50). ``gate`` and
-    ``skip_reason`` are additive seats for the step types that record them (C5.1/C5.2) and are
-    ``null`` until then.
+    declared form here would mislabel it as resolved (design §17 Z50). ``gate``,
+    ``skip_reason`` and ``artifacts`` are additive seats for the step types that record them
+    (C5.1/C5.2) and are ``null`` until then. ``artifacts`` is a ``script`` step's map of
+    ``{<name>: <resolved path>}`` — written when the step runs, ``null`` before it, at the
+    record's existing ``schema_version`` because §8 allows an additive key (design §17
+    Z57 (a)). The attempt history does not repeat it: :data:`_ATTEMPT_FIELDS` is what one
+    dispatch observed, and C6.1's resume reads the row's recorded paths.
     """
 
     id: str
@@ -910,6 +914,7 @@ class ChainStepRow:
     args: dict[str, Any] | None = None
     gate: dict[str, Any] | None = None
     skip_reason: str | None = None
+    artifacts: dict[str, Any] | None = None
     attempts: list[ChainStepAttempt] = field(default_factory=list)
 
     @property
@@ -957,6 +962,7 @@ class ChainStepRow:
             "args": _json_value(self.args),
             "gate": _json_value(self.gate),
             "skip_reason": self.skip_reason,
+            "artifacts": _json_value(self.artifacts),
             "attempts": [attempt.to_dict() for attempt in self.attempts],
         }
 
@@ -1126,6 +1132,7 @@ def _copy_row(
         args=row.args,
         gate=row.gate,
         skip_reason=row.skip_reason,
+        artifacts=row.artifacts,
         attempts=list(row.attempts if attempts is None else attempts),
     )
 
