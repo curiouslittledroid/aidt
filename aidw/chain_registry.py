@@ -115,9 +115,19 @@ STEP_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     }
 )
 
-#: A ``script`` step's inner mapping (§3.3). ``artifacts`` is carried verbatim — its shape
-#: is C5.2's — but it is a **known** key, so it is never refused as unknown.
+#: A ``script`` step's inner mapping (§3.3). ``run`` and ``cwd`` are required; ``env`` is an
+#: allowlisted map of literal strings and ``artifacts`` a map of name to a relative path
+#: inside ``cwd`` (07-C5.2, design §17 Z57/Z58).
 SCRIPT_KEYS: tuple[str, ...] = ("run", "cwd", "env", "artifacts")
+
+#: §3.3's artifact **value** rule (design §17 Z57 (b)): a non-empty path that is not absolute
+#: and carries no ``..`` component. This is the exact regex the JSON schema's ``artifacts``
+#: node carries (``docs/schema/aidw-config.schema.json``), and both sides pin it against this
+#: one string so the loader and the machine-readable contract cannot drift. The validator
+#: itself cannot use :mod:`re` — this module's AST import set is pinned by Z51 (b)/Z52 — so
+#: :func:`_is_artifact_path` implements the same predicate structurally; a test proves the two
+#: agree on generated values.
+ARTIFACT_PATH_PATTERN = r"^(?!/)(?!.*(^|/)\.\.(/|$)).+$"
 
 #: The three declared working directories (§3, §3.3), ``script`` steps only.
 SCRIPT_CWDS: tuple[str, ...] = (
@@ -363,6 +373,28 @@ def _format(names: Sequence[str]) -> str:
 def _is_name(text: str) -> bool:
     """Whether ``text`` can be one half of a token — never an expression (§5.2)."""
     return bool(text) and not (set(text) & _NOT_IN_A_NAME)
+
+
+def _is_artifact_path(value: Any) -> bool:
+    r"""Whether ``value`` is §3.3's artifact value: non-empty, relative, no ``..`` component.
+
+    The structural equivalent of :data:`ARTIFACT_PATH_PATTERN`
+    (``^(?!/)(?!.*(^|/)\.\.(/|$)).+$``), written out because this module may not import
+    :mod:`re` (its AST import set is pinned, Z51 (b)/Z52). The pattern's ``.`` matches every
+    character except a newline, so the predicate refuses a value containing ``\n`` too —
+    the one gap review follow-up #230 found, where ``a\nb`` passed here but failed the
+    pattern both sides are pinned to. ``Path.joinpath`` semantics are deliberately **not**
+    used anywhere for an artifact: an absolute value would silently replace ``cwd`` and a
+    ``..`` component would escape it, so both are config defects rather than paths to
+    resolve (Z57 (b)).
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if value.startswith("/"):
+        return False
+    if "\n" in value:
+        return False
+    return ".." not in value.split("/")
 
 
 def _looks_like_token(value: str) -> bool:
@@ -1004,8 +1036,10 @@ def _parse_script(
 ) -> Mapping[str, Any] | None:
     """A ``script`` step's inner mapping: ``run``/``cwd``/``env``/``artifacts`` (§3.3).
 
-    ``artifacts`` is deliberately accepted verbatim and never validated: C5.2 owns the
-    script artifact contract. Issue sources keep the ``steps[i].<field>`` shape the
+    ``run`` and ``cwd`` are **required** (07-C5.2, design §17 Z58: an undeclared ``cwd`` is
+    exit 2 rather than a default, so the artifact base and the recorded provenance are always
+    the author's choice). ``env`` is validated as an allowlist and ``artifacts`` as relative
+    paths inside ``cwd`` (Z57 (b)). Issue sources keep the ``steps[i].<field>`` shape the
     contract prints for a script step's env (``§3.3``'s
     ``chains.<chain>.steps[i].env``).
     """
@@ -1046,7 +1080,17 @@ def _parse_script(
             )
         )
 
-    if "cwd" in raw:
+    if "cwd" not in raw:
+        issues.append(
+            Issue(
+                ERROR,
+                f"{source}.cwd",
+                f"`{source}.cwd` is required: a `script` step declares one of "
+                f"{_format(SCRIPT_CWDS)}, so its artifacts resolve under a worktree its "
+                f"author chose (docs/chain-contract.md §3.3, design §17 Z58)",
+            )
+        )
+    else:
         cwd = raw.get("cwd")
         if not isinstance(cwd, str) or cwd not in SCRIPT_CWDS:
             issues.append(
@@ -1061,7 +1105,74 @@ def _parse_script(
     if "env" in raw:
         _check_script_env(raw.get("env"), f"{source}.env", issues)
 
+    if "artifacts" in raw:
+        # The contract's dotted path for an artifact is the only script field nested under
+        # `.script`: `chains.<chain>.steps[i].script.artifacts.<name>` (§3.3, Z57 (b)), while
+        # `run`/`cwd`/`env` sit at `steps[i].<field>` (Z41's pinned shape).
+        _check_script_artifacts(
+            raw.get("artifacts"), f"{source}.script.artifacts", issues
+        )
+
     return _view(raw)
+
+
+def _check_script_artifacts(raw: Any, source: str, issues: list[Issue]) -> None:
+    """``artifacts:`` is a map of name to a path **inside** the step's ``cwd`` (§3.3, Z57 (b)).
+
+    One issue each for a non-mapping, a non-string/empty name, a name that is not
+    name-shaped, and a value that is not a non-empty relative path
+    (:func:`_is_artifact_path`). The value is never resolved here and never through
+    ``Path.joinpath`` semantics: an absolute value would replace ``cwd`` and a ``..``
+    component would escape it, so both are refused at load with the path the contract
+    prints — ``chains.<chain>.steps[i].script.artifacts.<name>``.
+
+    A name is the key of a ``<step>.output.<name>`` token, so §3.3 requires it to be
+    **name-shaped** for that form to stay atomic (§5.2). :func:`_is_name` is the one
+    spelling of that half-token rule; without this check ``has space`` loads clean and
+    ``<setup>.output.has space`` can never resolve — a declared artifact no token could
+    name, which is a load-time config defect (exit 2), never an absent value (exit 4).
+    """
+    if not isinstance(raw, Mapping):
+        issues.append(
+            Issue(
+                ERROR,
+                source,
+                f"`{source}` must be a mapping of artifact name to a relative path inside "
+                f"the step's `cwd`, got {_kind(raw)}",
+            )
+        )
+        return
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            issues.append(
+                Issue(
+                    ERROR,
+                    source,
+                    f"`{source}` has a non-string artifact name ({key!r})",
+                )
+            )
+            continue
+        if not _is_name(key):
+            issues.append(
+                Issue(
+                    ERROR,
+                    f"{source}.{key}",
+                    f"`{source}.{key}` must be name-shaped — the artifact name is the key "
+                    f"of a `<step>.output.<name>` token, so a name no token can carry is "
+                    f"refused (docs/chain-contract.md §3.3, §5.2), got {key!r}",
+                )
+            )
+        if not _is_artifact_path(value):
+            issues.append(
+                Issue(
+                    ERROR,
+                    f"{source}.{key}",
+                    f"`{source}.{key}` must be a non-empty relative path inside the "
+                    f"step's `cwd` — an absolute value or one with a `..` component is "
+                    f"refused (docs/chain-contract.md §3.3, design §17 Z57 (b)), "
+                    f"got {value!r}",
+                )
+            )
 
 
 def _check_script_env(raw: Any, source: str, issues: list[Issue]) -> None:
@@ -1198,14 +1309,15 @@ def _check_step_tokens(
 
     The rule that needs the whole chain is **earlier steps only** (§5.2): a step's tokens
     may name a step declared at a lower index in the same chain, so the producers are
-    accumulated as the list is walked. A producer's *type* then decides the key rule of
-    §5.3 — only a ``script`` step declares output keys today.
+    accumulated as the list is walked. The producer *step* then decides the key rule of
+    §5.3: a ``script`` step's declared ``artifacts`` are the only output keys, so a key it
+    did not declare is an unknown key (07-C5.2, Z57 (b)).
 
     The declared step list is complete (and its ids unique, where they are valid) before
     this runs, so an unknown id and a forward/self reference are told apart by name.
     """
     all_ids = {step.id for step in records if step is not None}
-    producers: dict[str, str] = {}
+    producers: dict[str, StepDefinition] = {}
     for index, step in enumerate(records):
         if step is None:
             continue
@@ -1233,7 +1345,7 @@ def _check_step_tokens(
                 source=f"{source}.requires[{position}]",
                 issues=issues,
             )
-        producers[step.id] = step.type
+        producers[step.id] = step
 
 
 def _check_token(
@@ -1250,9 +1362,10 @@ def _check_token(
 
     ``where`` names the declaring field for the message, ``source`` is the dotted issue
     path (the step's ``args``/``requires[j]`` path, never a position inside a literal), and
-    ``producers`` maps the **earlier** steps' ids to their types. Exit 4 (a well-formed
-    token whose value is absent) is deliberately not this function's: shape is load-time,
-    resolution is the engine's.
+    ``producers`` maps the **earlier** steps' ids to the steps themselves — a ``script``
+    step's declared ``artifacts`` decide its output-key membership (§5.3, Z57 (b)). Exit 4
+    (a well-formed token whose value is absent) is deliberately not this function's: shape is
+    load-time, resolution is the engine's.
     """
     if not isinstance(value, str):
         issues.append(
@@ -1312,7 +1425,7 @@ def _check_token(
         )
         return
     produced_by = producers[step_id]
-    if produced_by == "workflow":
+    if produced_by.type == "workflow":
         issues.append(
             Issue(
                 ERROR,
@@ -1323,7 +1436,7 @@ def _check_token(
             )
         )
         return
-    if produced_by == "gate":
+    if produced_by.type == "gate":
         issues.append(
             Issue(
                 ERROR,
@@ -1333,6 +1446,20 @@ def _check_token(
                 f"(docs/chain-contract.md §5.3)",
             )
         )
-    # A `script` step's declared `artifacts` are the only fixed output keys (§5.3). Key
-    # membership against that map is the script contract's (C5.2), so it is not checked
-    # here: `artifacts` is carried verbatim and its shape is C5.2's.
+        return
+    # A `script` step's declared `artifacts` are the only fixed output keys (§5.3, 07-C5.2):
+    # a key the producer did not declare is an **unknown key** (exit 2), never a value that
+    # might turn up at run time — the mismatch is a config defect, so it is refused here
+    # rather than left to the resolver's exit 4 (a well-formed token whose value is absent).
+    script = produced_by.script
+    declared = script.get("artifacts") if isinstance(script, Mapping) else None
+    if not isinstance(declared, Mapping) or key not in declared:
+        issues.append(
+            Issue(
+                ERROR,
+                source,
+                f"{where} (`{value}`) names unknown artifact `{key}` of `script` step "
+                f"`{step_id}`; `<step>.output.<key>` must name one of that step's "
+                f"declared `artifacts:` keys (docs/chain-contract.md §5.3)",
+            )
+        )

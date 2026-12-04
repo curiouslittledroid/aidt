@@ -58,6 +58,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from aidw.chain_registry import (
+    ARTIFACT_PATH_PATTERN,
     CHAIN_KEYS,
     GATE_NAMES,
     INPUT_TYPES,
@@ -2765,19 +2766,23 @@ def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
     assert script["type"] == "object"
     assert script["additionalProperties"] is False
     assert set(script["properties"]) == set(SCRIPT_KEYS)
-    assert script["required"] == ["run"]
+    assert script["required"] == ["run", "cwd"]
     assert script["properties"]["run"]["items"] == {"type": "string"}
     assert script["properties"]["run"]["minItems"] == 1
     assert script["properties"]["cwd"]["enum"] == list(SCRIPT_CWDS)
     env = script["properties"]["env"]
     assert env["additionalProperties"] == {"type": "string"}
     assert env["propertyNames"]["not"]["enum"] == list(SCRIPT_ENV_RESERVED)
-    # `artifacts` is a known key carried verbatim: the shape is C5.2's, not C3.1's.
+    # C5.2 owns the fail-closed artifact shape: non-empty relative paths with no `..`
+    # component, matching the loader's exact Z57 (b) pattern. Both sides pin the same
+    # constant, so the validator and the machine-readable contract cannot drift.
     artifacts = script["properties"]["artifacts"]
-    assert "C5.2" in artifacts["description"]
-    # The schema must not reject an artifact declaration before C5.2 owns its shape.
-    # In particular, C3.1 accepts and carries any value here verbatim.
-    assert set(artifacts) == {"description"}
+    assert artifacts["type"] == "object"
+    assert artifacts["additionalProperties"] == {
+        "type": "string",
+        "minLength": 1,
+        "pattern": ARTIFACT_PATH_PATTERN,
+    }
 
     # Preconditions (§6): one required `token`, an optional closed `on_unmet`.
     requires = _resolve_ref(schema, {"$ref": "#/$defs/requires"})

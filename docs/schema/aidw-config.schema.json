@@ -218,7 +218,7 @@
       "type": "object",
       "description": "The `script` step's inner mapping (contract §3.3).",
       "additionalProperties": false,
-      "required": ["run"],
+      "required": ["run", "cwd"],
       "properties": {
         "run": {
           "type": "array",
@@ -228,7 +228,8 @@
         },
         "cwd": {
           "type": "string",
-          "enum": ["control_worktree", "task_worktree", "pr_worktree"]
+          "enum": ["control_worktree", "task_worktree", "pr_worktree"],
+          "description": "Required (design §17 Z58): the worktree the process runs in and the base its `artifacts` resolve under. An undeclared `cwd` is an exit-2 issue on `chains.<chain>.steps[i].cwd`, never a default."
         },
         "env": {
           "type": "object",
@@ -246,7 +247,16 @@
           "additionalProperties": { "type": "string" }
         },
         "artifacts": {
-          "description": "Declared `{<name>: <relpath>}` artifacts, exposed to later steps as `<step>.output.<name>`. Carried verbatim by C3.1: the script artifact contract is C5.2's, so no shape is validated here."
+          "type": "object",
+          "description": "Declared `{<name>: <relpath>}` artifacts, resolved against the step's `cwd` and exposed to later steps as typed `path` `<step>.output.<name>` tokens (contract §3.3). Each value is a non-empty relative path **inside** `cwd`: an absolute value or one with a `..` component is an exit-2 issue on `chains.<chain>.steps[i].script.artifacts.<name>` (design §17 Z57 (b)). Each name must be name-shaped, because it is the key of a `<step>.output.<name>` token (§3.3, §5.2; design §17 Z58).",
+          "propertyNames": {
+            "pattern": "^[^$<>|(){}+*,\"'` \\t]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+          }
         }
       }
     },

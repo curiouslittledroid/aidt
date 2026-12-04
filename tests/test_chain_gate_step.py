@@ -519,9 +519,9 @@ def test_a_dry_run_prints_the_checkpoint_and_never_decides(
     """§3.2/§11: the plan names the checkpoint (with its gate name), exits 0, writes nothing.
 
     ``decide`` is replaced by a sentinel that fails the test if it is ever called: a plan must
-    never prompt. The ``gate`` step has to leave ``STEP_TYPE_OWNER`` for this branch to be
-    reachable at all — the unsupported-step refusal runs before the dry-run loop (Z55 (d)) —
-    which is why this test would fail with an exit-2 refusal rather than a plan line.
+    never prompt. 07-C5.1 had to move ``gate`` out of ``STEP_TYPE_OWNER`` for this branch to be
+    reachable at all — that refusal ran before the dry-run loop (Z55 (d)) — and 07-C5.2 has
+    since deleted the table itself, so every step type now reaches this loop.
     """
     paths = _paths(tmp_path)
     sentinel = lambda *_args, **_name: pytest.fail("a dry run must not prompt")  # noqa: E731

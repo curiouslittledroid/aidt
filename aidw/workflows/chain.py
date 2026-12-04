@@ -1,16 +1,17 @@
-"""Execute a configured chain's ``workflow`` and ``gate`` steps (07-C4.2/C5.1; design §8.6).
+"""Execute a configured chain's ``workflow``, ``gate`` and ``script`` steps (07-C4.2/C5.1/C5.2).
 
 ``aidw run <chain>`` stops being a listing and becomes the chain layer's engine. This module
 is the whole of it: it takes the already-validated :class:`aidw.chain_registry.ChainDefinition`
 (the loader's job is C2.2/C3.x and is never re-done here), resolves each step's ``args:``
 through one token binder, dispatches the five existing workflows in declared order through
 :data:`aidw.chain_wiring.WORKFLOWS` (07-C4.2), pauses at a human approval checkpoint through
-:func:`aidw.gates.decide` (07-C5.1), and writes the chain record C4.1 landed in
-:mod:`aidw.state`. The execution contract is ``docs/chain-contract.md`` §3.1 (the ``workflow``
-step), §3.2 (the ``gate`` step), §5.2 (token resolution), §8 (the record) and §10 (exit
-codes); this module owns the choices the contract leaves to it, recorded in design §17.
+:func:`aidw.gates.decide` (07-C5.1), runs a repo-owned executable out-of-process (07-C5.2),
+and writes the chain record C4.1 landed in :mod:`aidw.state`. The execution contract is
+``docs/chain-contract.md`` §3.1 (the ``workflow`` step), §3.2 (the ``gate`` step), §3.3 (the
+``script`` step), §5.2 (token resolution), §8 (the record) and §10 (exit codes); this module
+owns the choices the contract leaves to it, recorded in design §17.
 
-Four boundaries are deliberate, each bought by an earlier task's decision:
+Five boundaries are deliberate, each bought by an earlier task's decision:
 
 * **The five workflows are called, never changed.** ``run()`` keeps its signature, its
   preflight, its gates, its run state, its ``--resume`` and its **own** worktree lock
@@ -30,11 +31,19 @@ Four boundaries are deliberate, each bought by an earlier task's decision:
   2 at load) and ``unknown (dry-run)`` under ``--dry-run`` (§11), whichever family reported
   it. The built-ins' repo-state discovery itself lives in :mod:`aidw.discovery`, never here,
   because ``run.py``'s same four helpers move there for C7.1.
-* **A step type this build cannot dispatch is refused, never skipped or half-run** (§10's
-  temporary row): one message naming the step ``id``, its type and the task that lands it,
-  at exit 2 and before any chain record exists. Running the prefix and recording the step
-  ``skipped`` would report exit 0 having run none of the later steps. Since 07-C5.1 only
-  ``script`` is refused; the ``gate`` seat is a checkpoint, not a verification command.
+* **A ``script`` step never sees a shell and never inherits the environment** (contract §3.3):
+  its declared ``run:`` argv list is handed to :func:`subprocess.run` as a list, and the child
+  environment is exactly :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`'s four names plus the
+  step's declared ``env:`` pairs — an allowlist, because ``AGENTS.md``'s no-secrets rule
+  applies to a repo-owned executable exactly as it applies to an agent (design §17 Z58). Its
+  declared ``artifacts`` are resolved against the step's ``cwd``, recorded on the row and
+  exposed to later steps as typed ``path`` tokens through the ``step`` family.
+
+* **Every step type dispatches and every token family resolves.** 07-C5.2 retires the
+  temporary ``DISPATCHABLE_STEP_TYPES``/``STEP_TYPE_OWNER``/``undispatchable_step``/
+  ``TOKEN_FAMILY_OWNER`` surface: a step type with no engine and a family with no resolver no
+  longer exists, so a refusal for one would be dead code. Exit 4 stays reachable through a
+  built-in whose repo state is absent and through a recorded artifact that is missing.
 
 Every operator-visible line goes through :func:`_say` — one function and one
 :data:`MESSAGES` table, because C6.2 pins the strings byte-for-byte and three step types each
@@ -44,9 +53,11 @@ printing its own stop line is how formats drift (epic C6's Notes).
 from __future__ import annotations
 
 import inspect
+import shlex
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -60,7 +71,15 @@ from aidw.chain_registry import (
     _token_form,
 )
 from aidw.chain_wiring import WORKFLOWS
-from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
+from aidw.paths import (
+    REPO_ROOT_ENV_VAR,
+    RUN_ID_ENV_VAR,
+    SCRIPTS_DIR_ENV_VAR,
+    STATE_DIR_ENV_VAR,
+    TargetRepo,
+    ToolkitPaths,
+    WorkspacePaths,
+)
 from aidw.state import ChainRecord, ChainStepPlan, ChainStepRow
 
 #: ``docs/chain-contract.md`` §10's chain-layer codes — the ones this module can raise. A
@@ -76,25 +95,28 @@ EXIT_USAGE = 2
 EXIT_DENIED = 3
 EXIT_REFUSED = 4
 
-#: The step types this build dispatches (Req 5, §3). ``script`` (07-C5.2) lands later; a chain
-#: declaring one is refused at exit 2 rather than partially run. ``gate`` joined with 07-C5.1.
-DISPATCHABLE_STEP_TYPES: tuple[str, ...] = ("workflow", "gate")
-
-#: The task that lands each undispatchable step type, named in the refusal (§10's temporary
-#: row). Pinned against :data:`DISPATCHABLE_STEP_TYPES` by test, so C5.2 must move both. Only
-#: ``script`` is left, which is why the refusal can no longer fire for a ``gate`` step — and
-#: that is what makes the dry-run checkpoint line (Req 7) reachable (Z55 (d)).
-STEP_TYPE_OWNER: Mapping[str, str] = MappingProxyType({"script": "07-C5.2"})
-
-#: What a token whose resolver is not registered yet renders as under ``--dry-run`` (§11,
+#: What a token whose value a plan cannot produce renders as under ``--dry-run`` (§11,
 #: prompt-fixed decision (c)): the plan prints the whole argument list without resolving
-#: anything that is not yet available. A **real** run on the same token is exit 4.
+#: anything that is not yet available — a built-in that costs a ``gh`` call, and a ``step``
+#: output no step has recorded in a plan. A **real** run on the same token is exit 4.
 UNKNOWN_DRY_RUN = "unknown (dry-run)"
 
-#: The task that registers each token family's resolver, named in the exit-4 reason. A
-#: registered family never reaches it: ``builtin`` landed with 07-C4.3 and ``step`` is all
-#: that is left, so the table stays until 07-C5.2 empties it.
-TOKEN_FAMILY_OWNER: Mapping[str, str] = MappingProxyType({"step": "07-C5.2"})
+#: The four toolkit-owned names a ``script`` step's child environment carries, in
+#: :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`'s declared order (contract §3.3). The
+#: constants live in :mod:`aidw.paths`; a test pins this tuple against ``SCRIPT_ENV_RESERVED``
+#: so the engine and the loader's allowlist cannot drift.
+SCRIPT_ENV_NAMES: tuple[str, ...] = (
+    REPO_ROOT_ENV_VAR,
+    STATE_DIR_ENV_VAR,
+    SCRIPTS_DIR_ENV_VAR,
+    RUN_ID_ENV_VAR,
+)
+
+#: The captured-stream filenames under the chain run directory (contract §3.3). This task's to
+#: choose — the contract fixes only that they sit under the record directory — and deliberately
+#: **not** in :data:`MESSAGES`: C6.2 pins operator-visible lines, and a filename is not one.
+SCRIPT_STDOUT_SUFFIX = ".stdout.txt"
+SCRIPT_STDERR_SUFFIX = ".stderr.txt"
 
 #: §6's two ``on_unmet`` outcomes; ``fail`` is the default when an entry declares none.
 #: Declared locally (like the exit codes) rather than indexed out of the loader's tuple.
@@ -115,8 +137,19 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
     {
         "plan": "chain:  plan  {step}  {type}  {workflow}  args: {args}",
         "gate_plan": "chain:  plan  {step}  gate  {gate}  (checkpoint; nothing is prompted)",
+        "script_plan": (
+            "chain:  plan  {step}  script  run: {argv}  cwd: {cwd}  env: {env}"
+        ),
         "step": "chain:  {step}  ({workflow})  succeeded",
         "step_failed": "chain:  {step}  ({workflow})  failed (exit {code})",
+        "script_cwd": (
+            "chain `{chain}` step `{step}`: cannot resolve `cwd: {cwd}` — {reason}; "
+            "nothing was run"
+        ),
+        "script_launch": (
+            "chain `{chain}` step `{step}`: cannot start `{argv}` in `{cwd}` — {reason}; "
+            "no later step was run"
+        ),
         "gate": "gate:   {gate} [{mechanism}]",
         "gate_denied": (
             "chain `{chain}` step `{step}`: gate `{gate}` was denied ({mechanism}) — the "
@@ -133,10 +166,6 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
         "unmet_end": (
             "chain `{chain}` step `{step}`: precondition `{token}` is unmet — {reason}; "
             "there is nothing to do, so the chain ends here (`on_unmet: end`)"
-        ),
-        "unsupported": (
-            "chain `{chain}` step `{step}`: a `{type}` step cannot be dispatched by this "
-            "build — it lands with {owner}; nothing was run"
         ),
         "legacy_flag": (
             "chain `{chain}` is a configured chain and takes no {flags}: it takes gate "
@@ -222,6 +251,15 @@ class ChainContext:
     workspace: WorkspacePaths
     inputs: Mapping[str, Any]
     dry_run: bool = False
+    #: The artifacts **recorded so far** by this run, keyed by step id: ``{step: {name: path}}``.
+    #: The ``step`` resolver reads this map rather than re-deriving ``cwd`` or re-running
+    #: ``gh`` (design §17 Z58, prompt-fixed): ``pr_worktree`` already cost its one
+    #: ``gh pr view`` when the step ran (§5.4), and the recorded path is the provenance
+    #: (§3.3 Record), so a consume-time recompute could disagree with the record and double
+    #: the network cost. The engine rebuilds the context (:func:`dataclasses.replace`) after
+    #: each ``script`` step instead of mutating one, so what a resolver saw cannot change
+    #: under it.
+    artifacts: Mapping[str, Mapping[str, Path]] = field(default_factory=dict)
 
 
 #: A family resolver: the token's :func:`aidw.chain_registry._token_form` tuple and the
@@ -319,25 +357,63 @@ def _resolve_builtin_token(form: tuple[str, ...], context: ChainContext) -> Any:
         raise UnresolvableToken(name, exc.reason) from None
 
 
-#: **The** resolver registration point (Z51 (b)). C4.3 registers ``builtin`` beside
-#: ``$input``; a ``<step>.output`` key is C5.2's (a ``workflow`` step's output keys do not
-#: exist yet — §5.3 refuses one at load). A later family is one entry here; the binder below
-#: is never edited, and ``aidw.chain_registry`` stays pure and import-thin.
+def _resolve_step_token(
+    form: tuple[str, ...], context: ChainContext
+) -> Path:
+    """``<step>.output.<key>``: the producer's **recorded** artifact path, typed ``path``.
+
+    Three ways the value is absent, each an :class:`UnresolvableToken` (exit 4 in a real run,
+    ``unknown (dry-run)`` in a plan): the step recorded no artifacts in this run (a plan, or a
+    step that never ran), the step declared no artifact of that name (a hand-built descriptor
+    — a loaded chain refuses that at exit 2, §5.3), and the recorded path no longer exists.
+    The last is §3.3's "a declared artifact that does not exist afterwards is unmet … never a
+    silent empty path": a ``requires:`` entry reaches the same exit 4 through
+    :func:`unmet_precondition`, and ``args:`` reaches it through this exception.
+
+    The recorded map is the **only** source (design §17 Z58, prompt-fixed). Re-deriving the
+    path from the declaration and ``cwd`` would re-resolve a worktree whose ``gh pr view``
+    was already paid for and could disagree with what the record says the step produced.
+    """
+    step_id, key = form[1], form[2]
+    token = f"{step_id}.output.{key}"
+    recorded = context.artifacts.get(step_id)
+    if recorded is None:
+        raise UnresolvableToken(
+            token, f"step `{step_id}` has recorded no artifacts in this run"
+        )
+    recorded_path = recorded.get(key)
+    if recorded_path is None:
+        raise UnresolvableToken(
+            token, f"step `{step_id}` declares no artifact `{key}`"
+        )
+    path = Path(recorded_path)
+    if not path.exists():
+        raise UnresolvableToken(
+            token,
+            f"artifact `{key}` of step `{step_id}` does not exist at `{path}`",
+        )
+    return path
+
+
+#: **The** resolver registration point (Z51 (b)). One entry per §5.1 family; the binder below
+#: is never edited and ``aidw.chain_registry`` stays pure and import-thin. 07-C5.2 registers
+#: ``step``, so every family the contract names now resolves.
 RESOLVERS: dict[str, TokenResolver] = {
     "input": _resolve_input_token,
     "builtin": _resolve_builtin_token,
+    "step": _resolve_step_token,
 }
 
 
 def _no_resolver_reason(family: str) -> str:
-    """Why a family with no registered resolver is unresolvable in this build (§5.2, §10)."""
-    owner = TOKEN_FAMILY_OWNER.get(family)
-    if owner is None:
-        return f"no resolver is registered for the `{family}` token family in this build"
-    return (
-        f"no resolver for the `{family}` token family is registered in this build; "
-        f"those tokens land with {owner}"
-    )
+    """Why a family with no registered resolver is unresolvable in this build (§5.2, §10).
+
+    Unreachable for a token :func:`aidw.chain_registry._token_form` can produce — all three
+    families are registered — and kept as the fail-closed answer for a family the binder was
+    handed from anywhere else (Z51 (b)'s register-only rule; 07-C5.2 deleted the owner table
+    that used to name the task a missing family landed with).
+    """
+    return f"no resolver is registered for the `{family}` token family in this build"
 
 
 def resolve_token(value: str, context: ChainContext) -> Any:
@@ -555,22 +631,6 @@ def produced_run_id(
 # --------------------------------------------------------------------------- #
 
 
-def undispatchable_step(definition: ChainDefinition) -> StepDefinition | None:
-    """The first step whose type this build cannot dispatch (Req 5, §10's temporary row).
-
-    Refused rather than skipped: a chain that ran its ``workflow`` prefix and recorded the
-    rest ``skipped`` would report exit 0 having done none of the work it declares, and a
-    later ``--resume`` would treat those steps as skippable (Z51 (a) rejects both). Exit 4 is
-    rejected too — §10 defines it as a well-formed token whose *value* is absent, not as an
-    unimplemented step type, and it would tell an operator with a complete config that
-    something in their config is missing.
-    """
-    for step in definition.steps:
-        if step.type not in DISPATCHABLE_STEP_TYPES:
-            return step
-    return None
-
-
 def legacy_flag_refusal(
     chain: str, passed: Mapping[str, Any]
 ) -> int | None:
@@ -742,6 +802,281 @@ def _run_gate_step(
     return EXIT_DENIED
 
 
+# ---------------------------------------------------------------------------
+# The `script` step (contract §3.3, design §17 Z57/Z58)
+# ---------------------------------------------------------------------------
+
+
+def _script_mapping(step: StepDefinition) -> Mapping[str, Any]:
+    """A ``script`` step's declared inner mapping, or fail closed on a hand-built descriptor.
+
+    A loaded chain always carries one (the loader makes ``script`` the step's discriminator and
+    requires ``run``/``cwd``), so this raises rather than treating an absent mapping as "no
+    argv" — dispatching nothing and reporting success would be a silent no-op.
+    """
+    if not isinstance(step.script, Mapping):
+        raise ChainFieldError(
+            f"step `{step.id}` is a `script` step with no script mapping"
+        )
+    return step.script
+
+
+def _script_argv(step: StepDefinition) -> list[str]:
+    """The declared ``run:`` argv list — the value handed to :func:`subprocess.run` directly.
+
+    Never a string and never ``shell=True``: the loader already refuses anything but a
+    non-empty list of strings (§3.3), and this returns a **copy** so a dispatch cannot mutate
+    the definition (purity). ``shlex.join`` is used for display only, in the plan line.
+    """
+    run = _script_mapping(step).get("run")
+    if not isinstance(run, list) or not run or not all(
+        isinstance(item, str) for item in run
+    ):
+        raise ChainFieldError(
+            f"step `{step.id}` is a `script` step whose `run` is not a non-empty argv list"
+        )
+    return list(run)
+
+
+def _script_artifacts(step: StepDefinition, cwd: Path) -> dict[str, Path]:
+    """The declared ``artifacts`` resolved **against** ``cwd``, ``{name: cwd/<relpath>}``.
+
+    The loader has already refused an absolute value and one with a ``..`` component
+    (:func:`aidw.chain_registry._is_artifact_path`, Z57 (b)), so joining here stays under
+    ``cwd`` — never ``Path.joinpath``'s absolute-wins rule and never a process-cwd fallback.
+    The values are resolved once, when the step runs, and both recorded and handed to later
+    steps, so the record and the token cannot disagree.
+    """
+    declared = _script_mapping(step).get("artifacts") or {}
+    return {
+        str(name): Path(cwd) / str(relpath)
+        for name, relpath in dict(declared).items()
+    }
+
+
+def _script_env(
+    step: StepDefinition,
+    *,
+    repo: TargetRepo,
+    aidt: ToolkitPaths,
+    workspace: WorkspacePaths,
+    run_id: str,
+) -> dict[str, str]:
+    """The child environment: exactly the four reserved names plus the declared pairs (§3.3).
+
+    An **allowlist**, never ``os.environ`` passthrough (``AGENTS.md``'s no-secrets rule). The
+    four values are design §17 Z58's, one per name, and never the operator's:
+
+    * ``AIDW_REPO_ROOT`` — ``repo.root``, the control worktree: repo *identity*, constant for
+      the chain (the step's own ``cwd`` says where the process runs).
+    * ``AIDW_STATE_DIR`` — ``workspace.state_root.parent``, the **pre-slug base**. The name is
+      read as a base (``aidw.paths._state_base``), so the slugged ``state_root`` would resolve
+      as ``<base>/<slug>/<slug>`` in a nested ``aidw`` invocation.
+    * ``AIDW_SCRIPTS_DIR`` — ``aidt.scripts_dir``, byte-identical to the stage seam's value, so
+      one name never means two directories.
+    * ``AIDW_RUN_ID`` — the **chain** run id (``run_id``), the only identity naming a record
+      that exists. A misuse by a script running ``aidw gate run`` then fails loud at exit 2
+      rather than silently recording against a phantom run.
+
+    The declared pairs are literal strings the loader already validated (no reserved name, no
+    token value), so ``update`` cannot shadow a reserved one.
+    """
+    values = {
+        REPO_ROOT_ENV_VAR: str(repo.root),
+        STATE_DIR_ENV_VAR: str(workspace.state_root.parent),
+        SCRIPTS_DIR_ENV_VAR: str(aidt.scripts_dir),
+        RUN_ID_ENV_VAR: run_id,
+    }
+    # Ordered by SCRIPT_ENV_NAMES, so the child environment's order is one declaration and a
+    # plan line reads the same on every run. A name here without a value is a code bug the
+    # script suite catches (it asserts the four names and their values one by one).
+    env = {name: values[name] for name in SCRIPT_ENV_NAMES}
+    declared = dict(_script_mapping(step).get("env") or {})
+    env.update({str(name): value for name, value in declared.items()})
+    return env
+
+
+def _render_env(env: Mapping[str, str]) -> str:
+    """The ``--dry-run`` plan's environment column, in the map's declared order."""
+    return ", ".join(f"{name}={value}" for name, value in env.items())
+
+
+def _declared_cwd_name(step: StepDefinition) -> str:
+    """The step's declared ``cwd:`` token, for a message (a loaded chain always has one)."""
+    return str(_script_mapping(step).get("cwd"))
+
+
+def _script_cwd(
+    step: StepDefinition,
+    repo: TargetRepo,
+    workspace: WorkspacePaths,
+    inputs: Mapping[str, Any],
+) -> Path:
+    """Resolve the step's declared ``cwd:`` to a worktree (§3.3, Req 1/Req 7).
+
+    ``control_worktree`` is ``repo.root`` with no discovery at all; the other two go through
+    :mod:`aidw.discovery`, which raises :class:`~aidw.discovery.DiscoveryError` for an absent
+    worktree, a failed ``gh`` or no recorded PR — the caller turns it into **exit 4**, never a
+    traceback (§10's table is closed). A value outside the three names cannot come from a
+    loaded chain; it fails closed rather than falling back to the process cwd.
+    """
+    name = _declared_cwd_name(step)
+    if name == "control_worktree":
+        return Path(repo.root)
+    if name == "task_worktree":
+        return discovery.task_worktree(repo, workspace, inputs)
+    if name == "pr_worktree":
+        return discovery.pr_worktree(repo, workspace, inputs)
+    raise ChainFieldError(
+        f"step `{step.id}` declares `cwd: {name}`, which is not one of "
+        "`control_worktree`, `task_worktree`, `pr_worktree`"
+    )
+
+
+def _planned_script_cwd(
+    step: StepDefinition,
+    repo: TargetRepo,
+    workspace: WorkspacePaths,
+    inputs: Mapping[str, Any],
+) -> str:
+    """The plan line's ``cwd``: a resolved path, or :data:`UNKNOWN_DRY_RUN` (§11, §5.4).
+
+    ``cwd: pr_worktree`` is rendered **before** any resolution, so a plan costs no ``gh pr
+    view`` — the same rule the built-in token follows (§5.4). A ``task_worktree`` that cannot
+    be found is the same unknown: a plan prints every step and exits 0, so an absent worktree
+    must not stop it.
+    """
+    if _declared_cwd_name(step) == "pr_worktree":
+        return UNKNOWN_DRY_RUN
+    try:
+        return str(_script_cwd(step, repo, workspace, inputs))
+    except (discovery.DiscoveryError, ChainFieldError):
+        return UNKNOWN_DRY_RUN
+
+
+def _stream_filename(step_id: str, suffix: str) -> str:
+    """One captured stream's filename under the chain run directory (§3.3).
+
+    Derived from the step id — unique within its chain and readable beside ``chain.json`` —
+    with path separators replaced so an id can never point outside the record directory. The
+    filename only distinguishes two streams; the record is the authority for what ran.
+
+    The replacement is percent-encoding, not flattening (review follow-up #229): a step id
+    only has to be a non-empty string, so ``a/b`` and ``a_b`` are both valid ids of one
+    chain, and a ``_`` substitution would map both to ``a_b.stdout.txt`` — the second step
+    silently overwriting the first's captured streams. Escaping ``%`` first (to ``%25``)
+    keeps the mapping injective: an id already containing an escape sequence can never
+    collide with one that produced it.
+    """
+    safe = step_id.replace("%", "%25").replace("/", "%2F").replace("\\", "%5C")
+    return f"{safe}{suffix}"
+
+
+def _write_stream(directory: Path, filename: str, text: str | None) -> None:
+    """Publish one captured stream beside ``chain.json`` (:data:`SCRIPT_STDOUT_SUFFIX`)."""
+    (Path(directory) / filename).write_text(text or "", encoding="utf-8")
+
+
+def _run_script_step(
+    definition: ChainDefinition,
+    step: StepDefinition,
+    record: ChainRecord,
+    directory: Path,
+    *,
+    inputs: Mapping[str, Any],
+    repo: TargetRepo,
+    aidt: ToolkitPaths,
+    workspace: WorkspacePaths,
+) -> tuple[int, dict[str, Path] | None]:
+    """Run one ``script`` step out-of-process and record what it produced (§3.3).
+
+    Returns the step's exit code **unchanged** (§10: a script's arbitrary code is returned as
+    it is) and the artifacts it was told to produce, or ``(EXIT_REFUSED, None)`` when its
+    declared ``cwd`` cannot be resolved — that is the chain layer's code, so the row stays
+    ``planned`` (the step never ran) exactly as an unresolvable ``args:`` token does.
+
+    The row goes ``running`` **before** the subprocess, so a killed process leaves an accurate
+    record (§8, Z50). Afterwards the row carries the status, the exit code, the resolved
+    ``artifacts`` map (``null`` until now, Z57 (a)) and the `ended_at` time, and the two
+    captured streams sit beside ``chain.json``. A launcher failure (``OSError``, a missing
+    executable) is a ``failed`` row at :data:`EXIT_REFUSED` with the reason printed: §10 has no
+    code for "could not start", and a traceback would be outside its closed set.
+    """
+    row = _row(record, step.id)
+    argv = _script_argv(step)
+    child_env = _script_env(
+        step, repo=repo, aidt=aidt, workspace=workspace, run_id=record.chain_run_id
+    )
+    try:
+        cwd = _script_cwd(step, repo, workspace, inputs)
+    except discovery.DiscoveryError as exc:
+        _say(
+            "script_cwd",
+            error=True,
+            chain=definition.name,
+            step=step.id,
+            cwd=_declared_cwd_name(step),
+            reason=exc.reason,
+        )
+        return EXIT_REFUSED, None
+
+    artifacts = _script_artifacts(step, cwd)
+    row.status = state.RUNNING
+    row.started_at = state.utcnow_iso()
+    state.save_chain(directory, record)
+
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=child_env,
+            capture_output=True,
+            text=True,
+            # A repo-owned executable can emit bytes that are not valid UTF-8; refusing to
+            # decode them would raise outside §10's closed set, so the capture stores them
+            # lossily instead (the record still shows it ran, and the exit code is unchanged).
+            errors="replace",
+            check=False,
+            shell=False,
+        )
+        code = completed.returncode
+        stdout, stderr = completed.stdout, completed.stderr
+    except OSError as exc:
+        code, stdout, stderr = EXIT_REFUSED, "", str(exc)
+        _say(
+            "script_launch",
+            error=True,
+            chain=definition.name,
+            step=step.id,
+            argv=shlex.join(argv),
+            cwd=str(cwd),
+            reason=str(exc),
+        )
+
+    _write_stream(directory, _stream_filename(step.id, SCRIPT_STDOUT_SUFFIX), stdout)
+    _write_stream(directory, _stream_filename(step.id, SCRIPT_STDERR_SUFFIX), stderr)
+
+    row.artifacts = {name: str(path) for name, path in artifacts.items()}
+    row.exit_code = code
+    row.ended_at = state.utcnow_iso()
+    row.status = state.SUCCEEDED if code == EXIT_OK else state.FAILED
+    state.save_chain(directory, record)
+
+    if code == EXIT_OK:
+        # A script step has no workflow; the workflow column carries its type so one
+        # `MESSAGES` row still describes every dispatched step (C6.2 pins the strings).
+        _say("step", chain=definition.name, step=step.id, workflow="script")
+    else:
+        _say(
+            "step_failed",
+            chain=definition.name,
+            step=step.id,
+            workflow="script",
+            code=code,
+        )
+    return code, artifacts
+
+
 def run_chain(
     definition: ChainDefinition,
     inputs: Mapping[str, Any],
@@ -758,9 +1093,10 @@ def run_chain(
 
     Returns the chain's exit code (§10): ``0`` when every step succeeded, or the **first**
     non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep design §14's
-    meaning and an arbitrary code is never rewritten. The chain layer's own codes are
-    :data:`EXIT_USAGE` (an undispatchable step type, Req 5) and :data:`EXIT_REFUSED` (an
-    unmet ``requires:`` entry, or a step whose ``args:`` cannot resolve, Req 6), both before
+    meaning and a ``script`` step's arbitrary code is returned as it is. The chain layer's own
+    codes are :data:`EXIT_USAGE` (a legacy flag on a configured chain) and :data:`EXIT_REFUSED`
+    (an unmet ``requires:`` entry, a step whose ``args:`` cannot resolve, a ``script`` step
+    whose declared ``cwd`` cannot be resolved, or one that could not be launched), each before
     or instead of dispatching the step; an all-``end`` unmet set returns ``0`` (§6).
 
     Each step's ``requires:`` is evaluated **before** it is dispatched (:func:`unmet_precondition`,
@@ -782,6 +1118,12 @@ def run_chain(
     ``requires:`` is evaluated **before** the checkpoint like any other step's, so a step
     stopped there never prompts.
 
+    A ``script`` step (:func:`_run_script_step`, contract §3.3) runs its declared argv list
+    out-of-process under the four-name allowlist, captures both streams beside ``chain.json``,
+    records the resolved ``artifacts`` on its row (Z57 (a)) and folds them into the frozen
+    context, so a later step's ``<step>.output.<name>`` reads **the recorded path** rather than
+    re-deriving a worktree. It is never memoized (§12) and never consulted for verification.
+
     ``workflows`` is the injected seam (defaults to :data:`aidw.chain_wiring.WORKFLOWS`, the
     one five-module mapping), ``decide`` is the ``gate`` step's (defaults to
     :func:`aidw.gates.decide`, so a test can capture the exact authority arguments and the
@@ -793,17 +1135,6 @@ def run_chain(
     """
     gate_decider = gates.decide if decide is None else decide
     modules = WORKFLOWS if workflows is None else workflows
-    unsupported = undispatchable_step(definition)
-    if unsupported is not None:
-        _say(
-            "unsupported",
-            error=True,
-            chain=definition.name,
-            step=unsupported.id,
-            type=unsupported.type,
-            owner=STEP_TYPE_OWNER[unsupported.type],
-        )
-        return EXIT_USAGE
 
     root = chains_root(workspace)
     plans = _plan_steps(definition)
@@ -820,6 +1151,27 @@ def run_chain(
         # dry run can never disagree with the record about what a chain carries.
         planned = state.planned_chain_run(root, definition.name, inputs, plans)
         for row, step in zip(planned.steps, definition.steps, strict=True):
+            if step.type == "script":
+                # §3.3/§11: argv, cwd and the environment additions are **printed** and
+                # nothing is spawned. `pr_worktree` renders unknown before any `gh` call, and
+                # the planned run id is what the child would receive (the plan mints no id).
+                _say(
+                    "script_plan",
+                    chain=definition.name,
+                    step=row.id,
+                    argv=shlex.join(_script_argv(step)),
+                    cwd=_planned_script_cwd(step, repo, workspace, inputs),
+                    env=_render_env(
+                        _script_env(
+                            step,
+                            repo=repo,
+                            aidt=aidt,
+                            workspace=workspace,
+                            run_id=planned.chain_run_id,
+                        )
+                    ),
+                )
+                continue
             if step.type == "gate":
                 # §3.2/§11: the checkpoint is **named** in the plan and nothing is prompted —
                 # `decide` is never called, so a plan cannot block on a human and exits 0.
@@ -886,6 +1238,30 @@ def run_chain(
                 reason=exc.reason,
             )
             return EXIT_REFUSED
+
+        if step.type == "script":
+            # §3.3: out-of-process, `cwd` from the three tokens, the child environment an
+            # allowlist. A non-zero exit is returned unchanged, so the chain stops with the
+            # script's own code; the artifacts it was told to produce are recorded on the row
+            # and become this run's `step` tokens for every later step.
+            code, produced = _run_script_step(
+                definition,
+                step,
+                record,
+                directory,
+                inputs=inputs,
+                repo=repo,
+                aidt=aidt,
+                workspace=workspace,
+            )
+            if produced is not None:
+                context = replace(
+                    context,
+                    artifacts={**context.artifacts, step.id: produced},
+                )
+            if code != EXIT_OK:
+                return code
+            continue
 
         if step.type == "gate":
             # §3.2: the row is `running` on disk before the prompt (inside the helper), and a

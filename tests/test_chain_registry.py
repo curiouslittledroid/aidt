@@ -76,7 +76,13 @@ from aidw.chain_registry import (
 )
 from aidw import chain_wiring
 from aidw.config import ERROR, Issue
-from aidw.paths import toolkit_root
+from aidw.paths import (
+    REPO_ROOT_ENV_VAR,
+    RUN_ID_ENV_VAR,
+    SCRIPTS_DIR_ENV_VAR,
+    STATE_DIR_ENV_VAR,
+    toolkit_root,
+)
 from aidw.stage_registry import DEFAULTS
 from aidw.target_config import TargetConfig
 from aidw.workflows import approve as approve_workflow
@@ -552,7 +558,11 @@ def test_a_step_must_declare_exactly_one_step_type() -> None:
 
     gate_then_script = _declared()
     _chain(gate_then_script)["steps"].append(
-        {"id": "pub", "gate": "manual", "script": {"run": ["scripts/x.sh"]}}
+        {
+            "id": "pub",
+            "gate": "manual",
+            "script": {"run": ["scripts/x.sh"], "cwd": "control_worktree"},
+        }
     )
     issue = _assert_one(
         gate_then_script, f"chains.{CHAIN}.steps[3].script", needle="more than one step type"
@@ -838,17 +848,20 @@ def test_requires_entries_are_token_plus_optional_on_unmet() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_script_cwd_is_one_of_three_and_only_a_script_declares_it() -> None:
-    """§3/§3.3: three worktrees, declared inside the ``script`` mapping."""
+def test_script_cwd_is_required_and_one_of_three_and_only_a_script_declares_it() -> None:
+    """§3/§3.3, design §17 Z58: ``cwd`` is required and drawn from the three worktrees."""
     assert list(SCRIPT_CWDS) == ["control_worktree", "task_worktree", "pr_worktree"]
     for cwd in SCRIPT_CWDS:
         chains = _declared()
         _set(_step_path(2, "script", "cwd"), cwd)(chains)
         assert _load(chains)[1] == [], cwd
 
+    # Z58: an undeclared `cwd` is exit 2, never defaulted — the artifact base and the
+    # recorded path's provenance are always the author's choice.
     absent = _declared()
     _drop(_step_path(2, "script", "cwd"))(absent)
-    assert _load(absent)[1] == []
+    issue = _assert_one(absent, f"chains.{CHAIN}.steps[2].cwd")
+    assert "required" in issue.message
 
     for bad in ("task_worktrees", "", 3):
         chains = _declared()
@@ -870,12 +883,21 @@ def test_script_run_is_a_non_empty_list_of_strings() -> None:
 
 
 def test_script_env_is_an_allowlisted_map_of_literal_strings() -> None:
-    """§3.3, Z40: strings only, no reserved ``AIDW_*`` name, and never a token value."""
+    """§3.3, Z40/Z58: strings only, no reserved ``AIDW_*`` name, and never a token value."""
+    # The four **names** are a literal tuple in this module (no `paths` import: the AST
+    # import set is pinned, Z51 (b)/Z52). The four constants live in `aidw.paths`, so the
+    # equality is pinned test-side and the two spellings cannot drift (design §17 Z58 (3)).
     assert list(SCRIPT_ENV_RESERVED) == [
         "AIDW_REPO_ROOT",
         "AIDW_STATE_DIR",
         "AIDW_SCRIPTS_DIR",
         "AIDW_RUN_ID",
+    ]
+    assert list(SCRIPT_ENV_RESERVED) == [
+        REPO_ROOT_ENV_VAR,
+        STATE_DIR_ENV_VAR,
+        SCRIPTS_DIR_ENV_VAR,
+        RUN_ID_ENV_VAR,
     ]
 
     not_a_mapping = _declared()
@@ -913,22 +935,42 @@ def test_script_env_is_an_allowlisted_map_of_literal_strings() -> None:
     assert "non-string environment name" in issue.message
 
 
-def test_script_artifacts_are_a_known_key_carried_verbatim() -> None:
-    """Requirement 6 boundary: ``artifacts`` is accepted and never validated (C5.2's)."""
+def test_script_artifacts_are_relative_non_empty_paths_and_are_carried() -> None:
+    """07-C5.2/Z57 (b): artifacts are validated at load and preserved in the model."""
     assert "artifacts" in SCRIPT_KEYS
 
-    for artifacts in ({"log": "merge.log"}, {"log": "merge.log", "id": "pr.txt"}):
-        chains = _declared()
-        _set(_step_path(2, "script", "artifacts"), artifacts)(chains)
-        loaded, issues = _load(chains)
-        assert issues == []
-        assert loaded is not None
-        assert loaded[CHAIN].steps[2].script["artifacts"] == artifacts
+    artifacts = {"log": "nested/merge.log", "id": "pr.txt"}
+    chains = _declared()
+    _set(_step_path(2, "script", "artifacts"), artifacts)(chains)
+    loaded, issues = _load(chains)
+    assert issues == []
+    assert loaded is not None
+    assert loaded[CHAIN].steps[2].script["artifacts"] == artifacts
 
-    # Deliberately shape-blind: the shape is C5.2's, so an odd value is not C3.1's refusal.
+    # The Z57 (b) pattern's edges: `.hidden.log` and `./x` stay inside `cwd`, while an
+    # absolute value and any `..` component do not.
+    for good in (".hidden.log", "./merge.log", "a/b/merge.log"):
+        accepted = _declared()
+        _set(_step_path(2, "script", "artifacts"), {"log": good})(accepted)
+        assert _load(accepted)[1] == [], good
+
+    for bad in ("/tmp/merge.log", "../merge.log", "nested/../merge.log", "", "a/.."):
+        invalid = _declared()
+        _set(_step_path(2, "script", "artifacts"), {"log": bad})(invalid)
+        issue = _assert_one(invalid, f"chains.{CHAIN}.steps[2].script.artifacts.log")
+        assert "relative" in issue.message or "artifact" in issue.message
+
     odd = _declared()
     _set(_step_path(2, "script", "artifacts"), "not-a-mapping")(odd)
-    assert _load(odd)[1] == []
+    issue = _assert_one(odd, f"chains.{CHAIN}.steps[2].script.artifacts")
+    assert "mapping" in issue.message
+
+    non_string_name = _declared()
+    _set(_step_path(2, "script", "artifacts"), {3: "merge.log"})(non_string_name)
+    issue = _assert_one(
+        non_string_name, f"chains.{CHAIN}.steps[2].script.artifacts"
+    )
+    assert "non-string artifact name" in issue.message
 
 
 def test_the_documented_merge_readiness_example_loads() -> None:
@@ -1475,13 +1517,30 @@ def test_a_token_may_name_only_earlier_steps() -> None:
     _chain(earlier)["steps"].append(
         {
             "id": "publish",
-            "script": {"run": ["scripts/publish.sh"]},
+            "script": {"run": ["scripts/publish.sh"], "cwd": "control_worktree"},
             "requires": [{"token": "merge.output.log"}],
         }
     )
     loaded, earlier_issues = _load(earlier)
     assert earlier_issues == []
     assert loaded is not None and loaded[CHAIN].steps[-1].id == "publish"
+
+
+def test_a_step_output_token_must_name_a_declared_script_artifact() -> None:
+    """§5.3/07-C5.2: an undeclared artifact key is an unknown key (exit 2), never a guess."""
+    undeclared = _declared()
+    _chain(undeclared)["steps"].append(
+        {
+            "id": "publish",
+            "workflow": "approve",
+            "args": {"pr": "merge.output.missing"},
+        }
+    )
+    issue = _assert_one(
+        undeclared, f"chains.{CHAIN}.steps[{len(VALID_CHAINS[CHAIN]['steps'])}].args"
+    )
+    assert "unknown artifact" in issue.message
+    assert "merge.output.missing" in issue.message
 
 
 def test_an_args_token_may_name_an_earlier_scripts_output() -> None:

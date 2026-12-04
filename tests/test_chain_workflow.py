@@ -8,10 +8,13 @@ requirement the task states:
   signature accepts (contract §4.2, Req 1/Req 3);
 - **stop-on-nonzero** — the first non-zero step exit is returned **unchanged** and no later
   step is dispatched (§3.1, §10);
-- **the two refusals** — a ``script`` step is exit 2 with **no** chain record (§10's
-  temporary row, narrowed to ``script`` by 07-C5.1), and an unresolvable token is exit 4
-  naming step, token and why (§5.2) — the two are different contracts and are never
-  collapsed; the ``gate`` step's own contract is ``tests/test_chain_gate_step.py``'s;
+- **the two refusals** — an unresolvable token is exit 4 naming step, token and why (§5.2),
+  while a malformed definition is exit 2 **at load** and never reaches the engine; the two are
+  different contracts and are never collapsed. 07-C5.2 deleted the temporary "a ``script``
+  step cannot be dispatched" row (§10) because every step type now dispatches, so that
+  refusal no longer exists; the ``gate`` step's own contract is
+  ``tests/test_chain_gate_step.py``'s and the ``script`` step's is
+  ``tests/test_chain_script_step.py``'s;
 - **the record** — created before the first step, each row ``planned``→``running``→
   ``succeeded``/``failed`` with its exit code, resolved args and observed ``run_id`` (§8);
 - **``--dry-run``** — the ordered plan, printed, with no record and no directory (§11);
@@ -626,52 +629,14 @@ def test_a_review_step_never_receives_the_gate_parameters_it_does_not_declare(
 # --------------------------------------------------------------------------- #
 
 
-def test_an_undispatchable_step_is_refused_at_exit_2_without_a_record(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Req 5/§10's temporary row: exit 2, one message naming id/type/owner, nothing run.
-
-    Refused rather than skipped: a chain that ran its ``workflow`` prefix and recorded the
-    rest ``skipped`` would report exit 0 having done none of what it declares, and exit 4
-    would tell an operator with a complete config that their config was missing something.
-    The chains root must not exist — no record, no directory, no partially-executed chain.
-
-    Since 07-C5.1 ``script`` is the **only** undispatchable type (``gate`` is a checkpoint
-    now), so this is the whole refusal: a ``gate`` row is never refused here.
-    """
-    step_type, owner = "script", chain.STEP_TYPE_OWNER["script"]
-    paths = _paths(tmp_path)
-    calls: list[dict[str, Any]] = []
-    definition = _definition(
-        _step("first", "prompt"),
-        StepDefinition(id="checkpoint", type=step_type),
-        _step("last", "implement"),
-    )
-
-    assert _run(definition, {}, paths, _fakes(calls)) == chain.EXIT_USAGE
-
-    assert calls == []
-    assert not _chains_root(paths).exists()
-    stderr = capsys.readouterr().err
-    assert "`checkpoint`" in stderr
-    assert f"`{step_type}`" in stderr
-    assert owner in stderr
-    assert "nothing was run" in stderr
-
-
-def test_the_undispatchable_owner_table_covers_every_undispatchable_type() -> None:
-    """Req 5: the owner table and the dispatchable set cannot drift apart (C5.2).
-
-    Re-baselined by 07-C5.1: ``gate`` moved into the dispatchable set and out of the owner
-    table, leaving ``script`` alone. Both move together — if ``gate`` stayed in
-    ``STEP_TYPE_OWNER`` the unsupported-step refusal would fire before the dry-run branch and
-    the checkpoint plan line (§3.2) would be unreachable (design §17 Z55 (d)).
-    """
-    assert set(chain.STEP_TYPE_OWNER) == set(STEP_TYPES) - set(
-        chain.DISPATCHABLE_STEP_TYPES
-    )
-    assert chain.DISPATCHABLE_STEP_TYPES == ("workflow", "gate")
-    assert dict(chain.STEP_TYPE_OWNER) == {"script": "07-C5.2"}
+def test_script_is_dispatchable_and_the_temporary_owner_surface_is_retired() -> None:
+    """Req 8: every step type dispatches; the temporary refusal tables are gone."""
+    assert set(STEP_TYPES) == {"workflow", "gate", "script"}
+    assert not hasattr(chain, "DISPATCHABLE_STEP_TYPES")
+    assert not hasattr(chain, "STEP_TYPE_OWNER")
+    assert not hasattr(chain, "undispatchable_step")
+    assert not hasattr(chain, "TOKEN_FAMILY_OWNER")
+    assert "unsupported" not in chain.MESSAGES
 
 
 def test_a_gate_step_is_dispatchable_and_a_denial_stops_the_chain(
@@ -723,14 +688,15 @@ def test_a_gate_step_is_dispatchable_and_a_denial_stops_the_chain(
 def test_an_unresolvable_token_stops_the_chain_at_exit_4(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Req 6/§5.2/§10: a well-formed token with no registered resolver, naming all three.
+    """Req 6/§5.2/§10: a well-formed token whose value is absent, naming step, token and why.
 
-    The one family still without a resolver is ``step`` — 07-C4.3 registered ``builtin`` — so
-    ``<step>.output.<key>`` is the reachable exit-4 case, and its reason names the task that
-    lands it (07-C5.2). A malformed token is exit 2 at load and never reaches here — the two
-    contracts are not collapsed. The chain record exists (it is created before the first
-    step, §8) and the refused row stays ``planned``: the step was never dispatched, so a
-    ``failed`` row would fabricate an attempt that did not happen.
+    Since 07-C5.2 every family has a resolver, so the reachable exit-4 case is a **registered**
+    ``step`` token whose producer recorded no artifacts in this run — a ``workflow`` step
+    declares no output keys (§5.3), and nothing named ``second.output.summary`` was ever
+    produced. A malformed token is exit 2 at load and never reaches here — the two contracts
+    are not collapsed. The chain record exists (it is created before the first step, §8) and
+    the refused row stays ``planned``: the step was never dispatched, so a ``failed`` row would
+    fabricate an attempt that did not happen.
     """
     paths = _paths(tmp_path)
     calls: list[dict[str, Any]] = []
@@ -746,7 +712,7 @@ def test_an_unresolvable_token_stops_the_chain_at_exit_4(
     stderr = capsys.readouterr().err
     assert "`third`" in stderr
     assert "`second.output.summary`" in stderr
-    assert "07-C5.2" in stderr
+    assert "has recorded no artifacts" in stderr
     assert "nothing was run" in stderr
     rows = _records(paths)[0].steps
     assert [row.status for row in rows] == [
@@ -765,17 +731,17 @@ def test_a_token_family_without_a_resolver_is_unresolvable_or_unknown(
     The two readings are deliberately different: a plan must not refuse for a value it was
     never going to fetch (``--dry-run`` exits 0 after printing), and it must not invent one.
     """
-    assert chain.RESOLVERS.keys() == {"input", "builtin"}
+    assert chain.RESOLVERS.keys() == {"input", "builtin", "step"}
     paths = _paths(tmp_path)
     context = _context(paths)
     for token in ("step.output.key", "step.output.other"):
         with pytest.raises(chain.UnresolvableToken) as excinfo:
             chain.resolve_token(token, context)
         assert excinfo.value.token == token
-        assert "07-C5.2" in excinfo.value.reason
+        assert "07-C5.2" not in excinfo.value.reason
 
-    # The same absent value is `unknown (dry-run)` on a plan, whichever family reported it:
-    # an unregistered family, and a *registered* built-in with no repo state behind it.
+    # The same absent value is `unknown (dry-run)` on a plan, including the registered step
+    # family and a *registered* built-in with no repo state behind it.
     dry = _context(paths, dry_run=True)
     for token in ("step.output.key", "task_worktree"):
         assert chain.resolve_token(token, dry) == "unknown (dry-run)"
