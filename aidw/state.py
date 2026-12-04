@@ -1010,9 +1010,15 @@ class ChainRecord:
             raise ValueError(
                 f"incomplete chain record: missing or non-string {', '.join(missing)}"
             )
-        inputs = data.get("inputs") or {}
+        inputs = data.get("inputs")
         if not isinstance(inputs, Mapping):
-            raise ValueError("malformed chain record: 'inputs' must be an object")
+            # Only a missing key or an explicit null keeps the {} default; any other value —
+            # including falsy ones like [], 0, "" or false — is a wrong shape, not an
+            # omission. A resume acting on silently empty inputs is the half-parse hazard
+            # the fail-closed rule exists to prevent (design §17 Z50).
+            if inputs is not None:
+                raise ValueError("malformed chain record: 'inputs' must be an object")
+            inputs = {}
         return cls(
             chain=data["chain"],
             chain_run_id=data["chain_run_id"],

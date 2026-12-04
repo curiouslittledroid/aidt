@@ -646,6 +646,26 @@ def test_a_partial_record_loads_with_none_defaults(tmp_path: Path) -> None:
         assert getattr(attempt, name) is None, name
 
 
+def test_explicit_null_inputs_keep_the_optional_field_default(tmp_path: Path) -> None:
+    """A JSON ``null`` input field is the one explicit omission accepted by the loader."""
+    directory = _chains_root(tmp_path) / "20260101T000000Z-legacy-chain"
+    directory.mkdir(parents=True)
+    chain_path(directory).write_text(
+        json.dumps(
+            {
+                "schema_version": CHAIN_SCHEMA_VERSION,
+                "chain": "legacy",
+                "chain_run_id": directory.name,
+                "inputs": None,
+                "steps": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert load_chain(directory).inputs == {}
+
+
 def test_a_schema_version_mismatch_is_refused_with_inequality(tmp_path: Path) -> None:
     """Req 2 / Z49 (a): ``load_chain`` refuses ``!=``, exactly as ``load`` does.
 
@@ -733,6 +753,12 @@ def test_load_chain_refuses_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
         {**identity, "steps": {"implement": {"id": "implement", "type": "workflow"}}},
         {**identity, "steps": ["not-an-object"]},
         {**identity, "inputs": ["task_prompt"]},
+        # Falsy non-objects are wrong shapes, not omissions — ``or {}`` would load all of
+        # these as if no inputs were declared, resuming with silently empty inputs.
+        {**identity, "inputs": []},
+        {**identity, "inputs": 0},
+        {**identity, "inputs": ""},
+        {**identity, "inputs": False},
         {**identity, "steps": [{"id": "s", "type": "gate", "attempts": "once"}]},
     ):
         chain_path(directory).write_text(json.dumps(broken), encoding="utf-8")
