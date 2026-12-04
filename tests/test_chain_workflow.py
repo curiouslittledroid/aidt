@@ -230,6 +230,23 @@ def _run(
     )
 
 
+def _context(
+    paths: tuple[TargetRepo, ToolkitPaths, WorkspacePaths],
+    inputs: Mapping[str, Any] | None = None,
+    *,
+    dry_run: bool = False,
+) -> chain.ChainContext:
+    """The frozen resolver context the engine builds for one chain (Z53 (a))."""
+    repo, aidt, workspace = paths
+    return chain.ChainContext(
+        repo=repo,
+        aidt=aidt,
+        workspace=workspace,
+        inputs=MappingProxyType(dict(inputs or {})),
+        dry_run=dry_run,
+    )
+
+
 def _chains_root(paths: tuple[TargetRepo, ToolkitPaths, WorkspacePaths]) -> Path:
     return paths[2].state_root / "chains"
 
@@ -658,18 +675,19 @@ def test_an_unresolvable_token_stops_the_chain_at_exit_4(
 ) -> None:
     """Req 6/§5.2/§10: a well-formed token with no registered resolver, naming all three.
 
-    ``pr_number`` is a declared built-in (§5.4) and this build registers no ``builtin``
-    resolver, so it is the reachable exit-4 case. A malformed token is exit 2 at load and
-    never reaches here — the two contracts are not collapsed. The chain record exists (it is
-    created before the first step, §8) and the refused row stays ``planned``: the step was
-    never dispatched, so a ``failed`` row would fabricate an attempt that did not happen.
+    The one family still without a resolver is ``step`` — 07-C4.3 registered ``builtin`` — so
+    ``<step>.output.<key>`` is the reachable exit-4 case, and its reason names the task that
+    lands it (07-C5.2). A malformed token is exit 2 at load and never reaches here — the two
+    contracts are not collapsed. The chain record exists (it is created before the first
+    step, §8) and the refused row stays ``planned``: the step was never dispatched, so a
+    ``failed`` row would fabricate an attempt that did not happen.
     """
     paths = _paths(tmp_path)
     calls: list[dict[str, Any]] = []
     definition = _definition(
         _step("first", "review", pr=7),
         _step("second", "implement"),
-        _step("third", "fix", pr="pr_number"),
+        _step("third", "fix", pr="second.output.summary"),
     )
 
     assert _run(definition, {}, paths, _fakes(calls)) == chain.EXIT_REFUSED
@@ -677,8 +695,8 @@ def test_an_unresolvable_token_stops_the_chain_at_exit_4(
     assert [call["pr"] for call in calls] == [7, None]
     stderr = capsys.readouterr().err
     assert "`third`" in stderr
-    assert "`pr_number`" in stderr
-    assert "07-C4.3" in stderr
+    assert "`second.output.summary`" in stderr
+    assert "07-C5.2" in stderr
     assert "nothing was run" in stderr
     rows = _records(paths)[0].steps
     assert [row.status for row in rows] == [
@@ -689,28 +707,37 @@ def test_an_unresolvable_token_stops_the_chain_at_exit_4(
     assert rows[2].exit_code is None
 
 
-def test_a_token_family_without_a_resolver_is_unresolvable_or_unknown() -> None:
+def test_a_token_family_without_a_resolver_is_unresolvable_or_unknown(
+    tmp_path: Path,
+) -> None:
     """§5.2/§11: exit 4 in a real run, ``unknown (dry-run)`` in a plan (prompt-fixed (c)).
 
     The two readings are deliberately different: a plan must not refuse for a value it was
     never going to fetch (``--dry-run`` exits 0 after printing), and it must not invent one.
     """
-    assert chain.RESOLVERS.keys() == {"input"}
-    for token in ("pr_number", "task_worktree", "review_followups"):
+    assert chain.RESOLVERS.keys() == {"input", "builtin"}
+    paths = _paths(tmp_path)
+    context = _context(paths)
+    for token in ("step.output.key", "step.output.other"):
         with pytest.raises(chain.UnresolvableToken) as excinfo:
-            chain.resolve_token(token, {"x": 1})
+            chain.resolve_token(token, context)
         assert excinfo.value.token == token
-        assert "07-C4.3" in excinfo.value.reason
-        assert chain.resolve_token(token, {"x": 1}, dry_run=True) == "unknown (dry-run)"
+        assert "07-C5.2" in excinfo.value.reason
 
-    # `$input` is the one registered family, and it resolves from the chain's inputs.
-    assert chain.resolve_token("$input.x", {"x": 1}) == 1
+    # The same absent value is `unknown (dry-run)` on a plan, whichever family reported it:
+    # an unregistered family, and a *registered* built-in with no repo state behind it.
+    dry = _context(paths, dry_run=True)
+    for token in ("step.output.key", "task_worktree"):
+        assert chain.resolve_token(token, dry) == "unknown (dry-run)"
+
+    # `$input` resolves from the chain's inputs (the other registered family is `builtin`).
+    assert chain.resolve_token("$input.x", _context(paths, {"x": 1})) == 1
     # A literal is not a token and is returned as itself.
-    assert chain.resolve_token("main", {}) == "main"
+    assert chain.resolve_token("main", context) == "main"
     # An undeclared input cannot come from a loaded chain, but it fails closed rather than
     # raising `KeyError` mid-chain.
     with pytest.raises(chain.UnresolvableToken):
-        chain.resolve_token("$input.missing", {})
+        chain.resolve_token("$input.missing", context)
 
 
 # --------------------------------------------------------------------------- #
@@ -849,10 +876,15 @@ def test_the_dry_run_prints_the_ordered_plan_and_writes_nothing(
 def test_the_dry_run_renders_an_unregistered_token_as_unknown(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """§11/prompt-fixed (c): a built-in renders ``unknown (dry-run)`` and never refuses."""
+    """§11/prompt-fixed (c): an absent built-in renders ``unknown (dry-run)``, never refuses.
+
+    ``pr_worktree`` is the network-dependent built-in (§5.4): a plan must render it
+    ``unknown (dry-run)`` without any ``gh`` call, so no run state and no repository are
+    needed to reach the case.
+    """
     paths = _paths(tmp_path)
     calls: list[dict[str, Any]] = []
-    definition = _definition(_step("fix", "fix", pr="pr_number"))
+    definition = _definition(_step("fix", "fix", pr="pr_worktree"))
 
     assert _run(definition, {}, paths, _fakes(calls), dry_run=True) == 0
 
