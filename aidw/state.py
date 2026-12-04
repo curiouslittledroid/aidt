@@ -27,6 +27,15 @@ This lock is **not** :data:`aidw.runner._STATE_LOCK` (in-process, concurrent sta
 one run) and **not** :func:`aidw.lock.acquire` (one run per worktree, held for the whole
 workflow). Design §9.1: the three must not be conflated — a worktree-keyed lock here
 would refuse every ``aidw gate run`` subprocess, because the workflow already holds it.
+
+The **chain record** (07-C4.1, ``docs/chain-contract.md`` §8) lives beside the run records
+at ``<state root>/<repo-slug>/chains/<chain-run-id>/chain.json`` and reuses both mechanics
+above — a writer mutex colocated with the file (:func:`chain_write_lock`) and the same
+fsync + ``os.replace`` publish (:func:`_publish_json`) — so ``load_chain`` is lock-free
+like :func:`load`. It is a *separate* record with its own schema-version constant
+(:data:`CHAIN_SCHEMA_VERSION`, design §17 Z49 (a)): ``load`` refuses a mismatch with
+``!=``, so the two records must be free to move independently. Nothing reads it to derive
+run state that ``runs/`` already owns — ``state.json`` stays the authority inside a step.
 """
 
 from __future__ import annotations
@@ -37,7 +46,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
@@ -357,16 +366,21 @@ class StateLockTimeout(RuntimeError):
 
 
 @contextmanager
-def state_write_lock(
-    directory: Path, *, timeout: float = STATE_LOCK_TIMEOUT_SECONDS
+def _write_lock(
+    directory: Path, filename: str, *, timeout: float = STATE_LOCK_TIMEOUT_SECONDS
 ) -> Iterator[None]:
-    """Hold the run's state write lock across a full read-modify-write.
+    """Hold ``<directory>/<filename>`` for a full read-modify-write (H0.1 Req 4).
 
-    ``fcntl.flock(LOCK_EX | LOCK_NB)`` on ``<run_dir>/state.json.lock``, following
-    :mod:`aidw.lock`'s pattern: the descriptor is opened **fresh per acquire** (``flock``
-    is per open file description, so a cached fd would let two threads of one process
-    both "acquire") and the lock file is **never unlinked** (unlinking would race a
-    second acquirer onto a new inode while this one still holds the old one).
+    The one flock loop both records share: the run record passes
+    :data:`STATE_LOCK_FILENAME` through :func:`state_write_lock`, the chain record passes
+    :data:`CHAIN_LOCK_FILENAME` through :func:`chain_write_lock`. One implementation so the
+    two cannot drift into two locking regimes.
+
+    ``fcntl.flock(LOCK_EX | LOCK_NB)``, following :mod:`aidw.lock`'s pattern: the descriptor
+    is opened **fresh per acquire** (``flock`` is per open file description, so a cached fd
+    would let two threads of one process both "acquire") and the lock file is **never
+    unlinked** (unlinking would race a second acquirer onto a new inode while this one still
+    holds the old one).
 
     ``LOCK_NB`` plus a bounded retry loop, rather than a blocking ``LOCK_EX``: a peer
     holding the lock must be *waited for* (two overlapping ``aidw gate run`` processes
@@ -379,7 +393,7 @@ def state_write_lock(
     """
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    path = state_lock_path(directory)
+    path = Path(directory) / filename
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
     try:
         deadline = time.monotonic() + timeout
@@ -401,21 +415,37 @@ def state_write_lock(
             os.close(fd)
 
 
-def _write_atomic(
-    directory: Path, state: "RunState", outcomes: Sequence["GateOutcome"]
-) -> None:
-    """Publish ``state`` with ``outcomes`` through fsync + ``os.replace`` (H0.1 Req 2).
+@contextmanager
+def state_write_lock(
+    directory: Path, *, timeout: float = STATE_LOCK_TIMEOUT_SECONDS
+) -> Iterator[None]:
+    """Hold the run's state write lock across a full read-modify-write.
 
-    The temp file is created **in the run directory**, not ``/tmp``: ``os.replace`` is
-    only atomic within one filesystem, and a cross-device move reopens the torn-read
-    window this exists to close. Readers never take the lock, so this rename is the only
-    thing standing between them and a partially written file.
+    The run record's half of :func:`_write_lock`: ``<run_dir>/state.json.lock``, deliberately
+    colocated with ``state.json`` instead of ``<state root>/locks`` (H0.1 Req 4). The workflow
+    holds the *worktree* run lock (``aidw.lock``) for its whole lifetime, so a worktree-keyed
+    state lock would refuse every ``aidw gate run`` subprocess the workflow itself spawned
+    (design §9.1's non-conflation). :func:`save`, :func:`append_gate_outcomes` and the mutex
+    tests name this wrapper so the run record's lock file cannot drift.
     """
-    data = state.to_dict()
-    data["gate_outcomes"] = [asdict(outcome) for outcome in outcomes]
+    with _write_lock(directory, STATE_LOCK_FILENAME, timeout=timeout):
+        yield
+
+
+def _publish_json(directory: Path, filename: str, data: dict[str, Any]) -> None:
+    """Publish ``data`` as ``<directory>/<filename>``: fsync + ``os.replace`` (H0.1 Req 2).
+
+    The one atomic publish both records use: :func:`_write_atomic` for ``state.json`` and
+    :func:`_write_chain_atomic` for ``chain.json``. The temp file is created **in the target
+    directory**, not ``/tmp``: ``os.replace`` is only atomic within one filesystem, and a
+    cross-device move reopens the torn-read window this exists to close. Readers never take
+    the lock, so this rename is the only thing standing between them and a partially written
+    file.
+    """
+    directory = Path(directory)
     payload = json.dumps(data, indent=2) + "\n"
     fd, temp_name = tempfile.mkstemp(
-        dir=directory, prefix=f".{STATE_FILENAME}.", suffix=".tmp"
+        dir=directory, prefix=f".{filename}.", suffix=".tmp"
     )
     temp_path = Path(temp_name)
     try:
@@ -423,11 +453,20 @@ def _write_atomic(
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, state_path(directory))
+        os.replace(temp_path, directory / filename)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
     _fsync_directory(directory)
+
+
+def _write_atomic(
+    directory: Path, state: "RunState", outcomes: Sequence["GateOutcome"]
+) -> None:
+    """Publish ``state`` with ``outcomes`` through fsync + ``os.replace`` (H0.1 Req 2)."""
+    data = state.to_dict()
+    data["gate_outcomes"] = [asdict(outcome) for outcome in outcomes]
+    _publish_json(directory, STATE_FILENAME, data)
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -720,3 +759,553 @@ def resume_line(run_id: str, workflow: str, branch: str) -> str:
 def session_id(run_id: str, agent_id: str, stage_name: str, *, shared: bool) -> str:
     base = f"aidw-{run_id}-{agent_id}"
     return base if shared else f"{base}-{stage_name}"
+
+
+# --------------------------------------------------------------------------- #
+# The chain record (07-C4.1, docs/chain-contract.md §8, design §§9.1, 9.2, 17)
+# --------------------------------------------------------------------------- #
+
+#: The chain record's **own** schema version (design §17 Z49 (a), contract §8). Never
+#: :data:`SCHEMA_VERSION`: :func:`load` refuses a mismatch with ``!=``, so borrowing the run
+#: record's constant would let a later chain-record bump invalidate every ``state.json`` on
+#: disk. The two records move independently, and each refuses only its own version.
+CHAIN_SCHEMA_VERSION = 1
+
+#: The chain record, relative to the chain run directory (contract §8).
+CHAIN_FILENAME = "chain.json"
+
+#: The chain record's writer mutex, colocated with the record it protects (design §17
+#: Z49 (c), design §9.1's non-conflation): never under ``locks/`` — that tree holds one
+#: worktree lock per resolved worktree path — and never the worktree lock itself, which the
+#: chain does not hold at all (§8.6).
+CHAIN_LOCK_FILENAME = "chain.json.lock"
+
+#: The id a ``--dry-run`` plans a chain record under (07-C4.1 Req 5). The same literal
+#: :data:`PLANNED_RUN_ID` uses, for the same reason: a plan mints no id, so two dry runs
+#: print identical output and no directory is ever created under it.
+PLANNED_CHAIN_RUN_ID = PLANNED_RUN_ID
+
+#: The row fields one **attempt** snapshots, in persisted order. ``id``/``type``/``workflow``
+#: are the step's identity and are never re-observed; everything here is what one dispatch
+#: observed and what a resumed chain must keep visible (contract §8's attempt history).
+_ATTEMPT_FIELDS = (
+    "status",
+    "started_at",
+    "ended_at",
+    "exit_code",
+    "run_id",
+    "args",
+    "gate",
+    "skip_reason",
+)
+
+
+def _object_list(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """``data[key]`` as a list of objects, ``[]`` when absent, and **refused** in any other shape.
+
+    A missing key is the additive-field case (§8: absent reads as ``None``); a key of the wrong
+    shape is not — silently reading ``steps: {...}`` as an empty chain would hand a resume a
+    record with no steps and no error, so it is refused exactly as a bad version is.
+    """
+    value = data.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise ValueError(f"malformed chain record: {key!r} must be a list of objects")
+    return value
+
+
+def _json_value(value: Any) -> Any:
+    """``value`` as JSON can carry it: a :class:`pathlib.Path` becomes the string it named.
+
+    A ``path`` chain input is resolved by ``aidw.cli._resolve_chain_inputs`` to a
+    :class:`pathlib.Path` (design §17 Z46 (a)), and the dispatch-side ``args`` carry the same
+    resolved values, while the record is JSON. Publishing the string keeps the file writable
+    and ``load_chain`` returns exactly what was published, so a resumed chain and its record
+    never disagree about the path they ran with. Mappings and sequences are rebuilt (never
+    aliased) for the same reason; every other JSON scalar passes through untouched.
+    """
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+@dataclass
+class ChainStepPlan:
+    """One step of a chain, as :func:`create_chain_run` receives it (07-C4.1 Req 3).
+
+    A **plain descriptor** — the step ``id``, the step ``type`` and, for a ``workflow`` step,
+    the declared workflow name (contract §3.1). Deliberately *not*
+    :class:`aidw.chain_registry.StepDefinition`: this module imports nothing from ``aidw``, and
+    taking that type would add its first ``aidw`` edge. The engine (C4.2) adapts its loaded
+    definitions into these at its call site, which is where that coupling belongs.
+    """
+
+    id: str
+    type: str
+    workflow: str | None = None
+
+
+@dataclass
+class ChainStepAttempt:
+    """One dispatch of a chain step, kept after the fact (contract §8's attempt history).
+
+    Field-for-field the observable half of :class:`ChainStepRow`, minus the step's identity:
+    a re-run appends a new attempt rather than overwriting the previous one, so the record
+    still shows what the failed attempt actually ran with.
+    """
+
+    status: str = PLANNED
+    started_at: str | None = None
+    ended_at: str | None = None
+    exit_code: int | None = None
+    run_id: str | None = None
+    args: dict[str, Any] | None = None
+    gate: dict[str, Any] | None = None
+    skip_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "exit_code": self.exit_code,
+            "run_id": self.run_id,
+            "args": _json_value(self.args),
+            "gate": _json_value(self.gate),
+            "skip_reason": self.skip_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ChainStepAttempt":
+        return cls(**_filter(cls, data))
+
+
+@dataclass
+class ChainStepRow:
+    """One step of a chain run: its identity, its current attempt, and its history.
+
+    ``id``/``type``/``workflow`` are the step the chain declared; everything from ``status``
+    down is what the *latest* attempt observed, ``None`` until the engine dispatches it
+    (contract §8). ``args`` is the **resolved** form and is ``None`` on a ``planned`` row:
+    contract §5.2 resolves a step's args only at dispatch — a token may name an earlier
+    step's output or a repo-state built-in that does not exist before the first step — so the
+    declared form here would mislabel it as resolved (design §17 Z50). ``gate`` and
+    ``skip_reason`` are additive seats for the step types that record them (C5.1/C5.2) and are
+    ``null`` until then.
+    """
+
+    id: str
+    type: str
+    workflow: str | None = None
+    status: str = PLANNED
+    started_at: str | None = None
+    ended_at: str | None = None
+    exit_code: int | None = None
+    run_id: str | None = None
+    args: dict[str, Any] | None = None
+    gate: dict[str, Any] | None = None
+    skip_reason: str | None = None
+    attempts: list[ChainStepAttempt] = field(default_factory=list)
+
+    @property
+    def succeeded(self) -> bool:
+        """Whether this step is *done* — the one question a resume asks (contract §8/§9).
+
+        A row a killed process left ``running`` is not success, and neither is ``planned``,
+        ``failed`` or ``skipped``: only the recorded :data:`SUCCEEDED` is, so a resume re-runs
+        the step that never finished rather than trusting the absence of a failure.
+        """
+        return self.status == SUCCEEDED
+
+    def archive_attempt(self) -> ChainStepAttempt | None:
+        """Snapshot this row's current observation into :attr:`attempts` (contract §8).
+
+        A resumed chain **appends** to the record rather than replacing it, so C6.1 calls this
+        before it restarts a step and the failed attempt stays visible beside the re-run.
+        Returns the archived attempt, or ``None`` for a row that has not observed anything yet
+        — a ``planned`` row with no timing, exit code, ``run_id``, ``args``, gate decision or
+        skip reason is not an attempt, and fabricating one would put a dispatch in the history
+        that never happened. The row's identity and its current observation are left in place:
+        the caller decides the next attempt's status, so this is a snapshot, not a transition.
+        """
+        observed = any(getattr(self, name) for name in _ATTEMPT_FIELDS[1:])
+        if self.status == PLANNED and not observed:
+            return None
+        snapshot: dict[str, Any] = {}
+        for name in _ATTEMPT_FIELDS:
+            value = getattr(self, name)
+            snapshot[name] = dict(value) if isinstance(value, dict) else value
+        attempt = ChainStepAttempt(**snapshot)
+        self.attempts.append(attempt)
+        return attempt
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "workflow": self.workflow,
+            "status": self.status,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "exit_code": self.exit_code,
+            "run_id": self.run_id,
+            "args": _json_value(self.args),
+            "gate": _json_value(self.gate),
+            "skip_reason": self.skip_reason,
+            "attempts": [attempt.to_dict() for attempt in self.attempts],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ChainStepRow":
+        scalar = _filter(cls, data)
+        # Missing optional fields keep their ``None`` defaults, so a partial record written
+        # before a field existed still loads at the same schema version (contract §8).
+        scalar["attempts"] = [
+            ChainStepAttempt.from_dict(attempt)
+            for attempt in _object_list(data, "attempts")
+        ]
+        return cls(**scalar)
+
+
+@dataclass
+class ChainRecord:
+    """A chain run's record: what ran, how far it got, and what each attempt ran with.
+
+    One chain run is ``<state root>/<repo-slug>/chains/<chain-run-id>/chain.json`` (contract
+    §8): machine-local and never committed, written before the first step. The key spellings
+    are this record's own — §8 fixes *what* it carries, design §17 Z50 fixes *how* — and a
+    §8 does not name may be added additively (``null`` when absent) at the same
+    ``schema_version``. Nothing derives run state from here: ``state.json`` stays the authority
+    inside a step.
+    """
+
+    chain: str
+    chain_run_id: str
+    inputs: dict[str, Any] = field(default_factory=dict)
+    schema_version: int = CHAIN_SCHEMA_VERSION
+    steps: list[ChainStepRow] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "chain": self.chain,
+            "chain_run_id": self.chain_run_id,
+            "inputs": _json_value(self.inputs),
+            "steps": [row.to_dict() for row in self.steps],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ChainRecord":
+        missing = [
+            key for key in ("chain", "chain_run_id") if not isinstance(data.get(key), str)
+        ]
+        if missing:
+            # Fail closed: an unidentified record is not a record, and inventing a name or an
+            # id would make the file resumable under a run that never existed.
+            raise ValueError(
+                f"incomplete chain record: missing or non-string {', '.join(missing)}"
+            )
+        inputs = data.get("inputs")
+        if not isinstance(inputs, Mapping):
+            # Only a missing key or an explicit null keeps the {} default; any other value —
+            # including falsy ones like [], 0, "" or false — is a wrong shape, not an
+            # omission. A resume acting on silently empty inputs is the half-parse hazard
+            # the fail-closed rule exists to prevent (design §17 Z50).
+            if inputs is not None:
+                raise ValueError("malformed chain record: 'inputs' must be an object")
+            inputs = {}
+        return cls(
+            chain=data["chain"],
+            chain_run_id=data["chain_run_id"],
+            inputs=dict(inputs),
+            schema_version=data.get("schema_version", CHAIN_SCHEMA_VERSION),
+            steps=[ChainStepRow.from_dict(row) for row in _object_list(data, "steps")],
+        )
+
+    def step(self, step_id: str) -> ChainStepRow | None:
+        for row in self.steps:
+            if row.id == step_id:
+                return row
+        return None
+
+    def record_step(self, row: ChainStepRow) -> ChainStepRow:
+        """Upsert one row by step id, mirroring :meth:`RunState.record_stage`."""
+        existing = self.step(row.id)
+        if existing is not None:
+            self.steps[self.steps.index(existing)] = row
+        else:
+            self.steps.append(row)
+        return row
+
+    def with_steps(self, steps: Iterable[ChainStepRow]) -> "ChainRecord":
+        """A copy of this record carrying ``steps``, so a save never mutates its input."""
+        return ChainRecord(
+            chain=self.chain,
+            chain_run_id=self.chain_run_id,
+            inputs=dict(self.inputs),
+            schema_version=self.schema_version,
+            steps=list(steps),
+        )
+
+
+def chain_dir(chains_root: Path, chain_run_id: str) -> Path:
+    return Path(chains_root) / chain_run_id
+
+
+def chain_path(directory: Path) -> Path:
+    """``<chain run dir>/chain.json`` — the one record of one chain run (contract §8)."""
+    return Path(directory) / CHAIN_FILENAME
+
+
+def chain_lock_path(directory: Path) -> Path:
+    """``<chain run dir>/chain.json.lock``: colocated with the record, never in ``locks/``."""
+    return Path(directory) / CHAIN_LOCK_FILENAME
+
+
+@contextmanager
+def chain_write_lock(
+    directory: Path, *, timeout: float = STATE_LOCK_TIMEOUT_SECONDS
+) -> Iterator[None]:
+    """Hold the chain record's writer mutex across a full read-modify-write.
+
+    ``<chain dir>/chain.json.lock`` by the ``state.json.lock`` convention (design §17
+    Z49 (c), design §9.2): colocated with the file it protects, never under ``locks/`` (one
+    worktree lock per resolved worktree path) and never the worktree lock, which a chain does
+    not hold (design §8.6). Same flock loop, same bounded wait, same "never nest"
+    restriction as :func:`state_write_lock` — a chain run has one writer, so a nested acquire
+    would only wait for itself.
+    """
+    with _write_lock(directory, CHAIN_LOCK_FILENAME, timeout=timeout):
+        yield
+
+
+def _write_chain_atomic(directory: Path, record: ChainRecord) -> None:
+    """Publish a chain record through the same fsync + ``os.replace`` as ``state.json``.
+
+    A direct ``write_text`` would reopen the torn-read window the lock convention exists to
+    close, and ``load_chain`` takes no lock.
+    """
+    _publish_json(Path(directory), CHAIN_FILENAME, record.to_dict())
+
+
+def merge_chain_attempts(
+    base: Iterable[ChainStepAttempt], extra: Iterable[ChainStepAttempt]
+) -> list[ChainStepAttempt]:
+    """``base`` in order, then every ``extra`` attempt not already among them, in order.
+
+    Pure: neither argument is mutated and no I/O happens. Only *identical* attempts collapse;
+    two attempts that differ in any field both survive, because two dispatches are two pieces
+    of evidence and the record's job is to show what each one actually ran with (contract §8).
+    ``base`` is the older side (already on disk), so the history keeps its chronological order.
+    """
+    merged = list(base)
+    for attempt in extra:
+        if not any(attempt == seen for seen in merged):
+            merged.append(attempt)
+    return merged
+
+
+def _copy_row(
+    row: ChainStepRow, attempts: list[ChainStepAttempt] | None = None
+) -> ChainStepRow:
+    """A copy of ``row`` (optionally with other ``attempts``) — never the argument itself."""
+    return ChainStepRow(
+        id=row.id,
+        type=row.type,
+        workflow=row.workflow,
+        status=row.status,
+        started_at=row.started_at,
+        ended_at=row.ended_at,
+        exit_code=row.exit_code,
+        run_id=row.run_id,
+        args=row.args,
+        gate=row.gate,
+        skip_reason=row.skip_reason,
+        attempts=list(row.attempts if attempts is None else attempts),
+    )
+
+
+def merge_chain_steps(
+    base: Iterable[ChainStepRow], extra: Iterable[ChainStepRow]
+) -> list[ChainStepRow]:
+    """Merge the rows already on disk (``base``) into the rows being published (``extra``).
+
+    ``extra`` wins a shared row's identity and current observation — the engine is the
+    authority for what its step is doing now — while that row's ``attempts`` are the lossless
+    union of both sides (``base`` first), so an attempt already recorded survives a writer
+    that loaded the record before it existed (contract §8: a resumed chain appends, never
+    replaces). A ``base`` row whose id ``extra`` does not carry is kept **in place** and a row
+    ``base`` never saw is appended in ``extra``'s order: earlier rows are evidence and are not
+    discarded. Pure: neither argument is mutated.
+    """
+    incoming = {row.id: row for row in extra}
+    merged: list[ChainStepRow] = []
+    for row in base:
+        replacement = incoming.pop(row.id, None)
+        if replacement is None:
+            merged.append(row)
+        else:
+            merged.append(
+                _copy_row(
+                    replacement,
+                    merge_chain_attempts(row.attempts, replacement.attempts),
+                )
+            )
+    merged.extend(incoming.values())
+    return merged
+
+
+def _new_chain_record(
+    chain_run_id: str,
+    chain: str,
+    inputs: Mapping[str, Any],
+    steps: Sequence[ChainStepPlan],
+) -> ChainRecord:
+    """The one chain-record construction :func:`create_chain_run` and
+    :func:`planned_chain_run` share.
+
+    Private so a new ``ChainRecord`` field reaches a real run and a dry-run plan in the same
+    edit; the two callers differ only in the id they pass and whether they publish. Every step
+    starts as a ``planned`` row carrying the declared workflow name (contract §3.1) with
+    everything dispatch produces still ``None``; ``inputs`` is copied and normalised so neither
+    the caller's mapping nor a ``path`` input's :class:`pathlib.Path` leaks into the record.
+
+    The workflow name is **normalised by step type**, not passed through: it is recorded only
+    when ``plan.type == "workflow"`` and forced to ``None`` otherwise (design §17 Z50, §3.1's
+    row field). A *declared* chain can never carry a stale name on a ``gate``/``script`` step —
+    :data:`aidw.chain_registry.STEP_KEYS` gives those types no ``workflow`` key, so the loader
+    refuses it and the descriptor's value is already ``None``. The normalisation is therefore
+    free, and it is kept because this module accepts plain :class:`ChainStepPlan` descriptors
+    from any caller (design §17 Z50: ``state.py`` imports nothing from ``aidw``, so it cannot
+    lean on the loader's refusal) and because the persisted invariant — the field is meaningful
+    only on a ``workflow`` row — must hold for a hand-built plan too, rather than depending on
+    every future call site having built it correctly.
+    """
+    return ChainRecord(
+        chain=chain,
+        chain_run_id=chain_run_id,
+        inputs={str(name): _json_value(value) for name, value in dict(inputs).items()},
+        steps=[
+            ChainStepRow(
+                id=plan.id,
+                type=plan.type,
+                workflow=plan.workflow if plan.type == "workflow" else None,
+            )
+            for plan in steps
+        ],
+    )
+
+
+def create_chain_run(
+    chains_root: Path,
+    chain: str,
+    inputs: Mapping[str, Any],
+    steps: Sequence[ChainStepPlan],
+) -> ChainRecord:
+    """Create a chain run's record **before its first step** (contract §8).
+
+    Writes ``<chains root>/<chain-run-id>/chain.json`` — the chains root being
+    ``<state root>/<repo-slug>/chains``, accepted exactly as :func:`create_run` accepts
+    ``runs_root``, so the record never lands in a working tree. The id is minted with
+    ``new_run_id(chain, "chain")`` (design §17 Z49 (b)), whose leading ``<utc-stamp>`` keeps
+    the directory order chronological for C6.1's newest-record selection, and it is carried
+    **inside** the payload as well as in the directory name so a record is never identified by
+    its path alone.
+
+    One ``planned`` row per step: the declared workflow name is recorded from the start on a
+    ``workflow`` row and is ``None`` on a ``gate``/``script`` row, which has no workflow to
+    declare (contract §3.1 — the name is known from the chain definition, so it is recorded
+    here rather than deferred to dispatch; ``_new_chain_record`` normalises the field by step
+    type, design §17 Z50), while timing, exit code,
+    ``run_id``, resolved ``args``, the gate decision and the skip reason stay at their
+    pre-dispatch values. ``args`` is deliberately **not** the declared form: contract §5.2
+    resolves a step's args only at dispatch, and the declared form may name an earlier step's
+    output that does not exist yet, so the dispatch-side :func:`save_chain` update records the
+    resolved value and C6.1's provenance read depends on that distinction.
+    """
+    record = _new_chain_record(new_run_id(chain, "chain"), chain, inputs, steps)
+    save_chain(chain_dir(chains_root, record.chain_run_id), record)
+    return record
+
+
+def planned_chain_run(
+    chains_root: Path,
+    chain: str,
+    inputs: Mapping[str, Any],
+    steps: Sequence[ChainStepPlan],
+) -> ChainRecord:
+    """A ``--dry-run``'s chain record: :func:`create_chain_run`'s arguments, no record.
+
+    It returns the same :class:`ChainRecord` under :data:`PLANNED_CHAIN_RUN_ID` and writes
+    nothing — no chain directory, no ``chain.json`` — so a plan can never become a resume
+    target (design §9.4). The signature is deliberately identical to
+    :func:`create_chain_run`, argument for argument, so a caller picks one with ``planned_
+    chain_run if dry_run else create_chain_run`` and the two cannot disagree about what a chain
+    run records. ``chains_root`` is accepted and unused: it is the one input only a real run
+    needs (its published path), and dropping it would make the two calls differ at every call
+    site.
+    """
+    return _new_chain_record(PLANNED_CHAIN_RUN_ID, chain, inputs, steps)
+
+
+def _load_chain_if_present(directory: Path) -> ChainRecord | None:
+    """The chain record on disk, or ``None`` when this run's directory is new."""
+    if not chain_path(directory).is_file():
+        return None
+    return load_chain(directory)
+
+
+def save_chain(directory: Path, record: ChainRecord) -> None:
+    """Publish a chain record, keeping every row and attempt already on disk.
+
+    The chain record's writer (the engine, C4.2), so it publishes the whole record rather
+    than appending one field the way :func:`append_gate_outcomes` does — but it is **not**
+    :func:`save`: ``gate_outcomes`` is a ``RunState``-specific list (H0.1 Req 3) and a chain
+    record has no such rows to merge.
+
+    What it does merge is the row set and each row's attempt history
+    (:func:`merge_chain_steps`), because a resumed chain **appends** to the record rather than
+    replacing it (contract §8): an in-memory record loaded before the failed attempt was
+    written must not publish over it. Unlike :func:`save`, that merge is not folded back into
+    the caller's record — ``record`` is never mutated, so a caller that keeps writing keeps
+    its own copy. Two fail-closed refusals: a ``chain.json`` that cannot be read (or carries
+    another schema version) aborts the write rather than overwriting evidence nobody could
+    parse, and a record for one chain run never overwrites another's directory.
+    """
+    directory = Path(directory)
+    with chain_write_lock(directory):
+        disk = _load_chain_if_present(directory)
+        if disk is None:
+            _write_chain_atomic(directory, record)
+            return
+        if disk.chain_run_id != record.chain_run_id:
+            raise ValueError(
+                f"refusing to publish chain run {record.chain_run_id!r} over "
+                f"{disk.chain_run_id!r} in {directory}"
+            )
+        merged = record.with_steps(merge_chain_steps(disk.steps, record.steps))
+        _write_chain_atomic(directory, merged)
+
+
+def load_chain(directory: Path) -> ChainRecord:
+    """Read a chain run's record. Lock-free by design: the writer publishes atomically.
+
+    The schema-version refusal is :func:`load`'s, ``!=`` and on the record's **own** constant
+    (design §17 Z49 (a)): an unsupported version raises :class:`ValueError` rather than
+    loading a record whose keys may mean something else. An unreadable file raises too
+    (``OSError``, ``json.JSONDecodeError``) — a half-parsed record is worse than a refusal,
+    because a resume would act on it.
+    """
+    data = json.loads(chain_path(directory).read_text(encoding="utf-8"))
+    version = data.get("schema_version")
+    if version != CHAIN_SCHEMA_VERSION:
+        raise ValueError(
+            f"unsupported chain schema_version {version!r} in {directory} "
+            f"(expected {CHAIN_SCHEMA_VERSION})"
+        )
+    return ChainRecord.from_dict(data)
