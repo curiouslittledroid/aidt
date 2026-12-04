@@ -369,9 +369,6 @@ Rules for this file:
 - **§10 edits this file in place.** A recorded decision is an added `## Decision` section and one
   `- Decision:` header line in the *same* file — never a second path, a second file or an appendix
   under another directory.
-- **Never commit it, and never let it contaminate the report.** §0's `git status --short`
-  describes the tree *before* this run; the new untracked path is this prompt's own output, so do
-  not list it as an environment finding, and do not stage, commit or push it.
 
 Name the path once in the chat, with the verdict: `saved to
 docs/implementation-results/07-C3.1/preflight.md`. If the write fails, say so and paste the
