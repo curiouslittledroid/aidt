@@ -180,6 +180,11 @@ value that does not parse as the declared type, or a missing required input, nam
 the input, the value and the expected type. `bool` accepts `true`/`false`/`yes`/`no`/`1`/`0` and
 refuses anything else; a `path` input resolves against the control worktree and must exist.
 
+Two input names are reserved by the built-in token vocabulary (§5.4): `phase` and `task`, of type
+`string`, are the values `task_worktree` formats through `repo.branch_pattern` to find the task
+branch, and every other built-in resolves against that branch or the worktree/pr it names. A chain
+that declares neither is a legal chain — it simply cannot use a built-in.
+
 ### 4.2 `args:` are validated against the workflow signature
 
 Every `args:` key on a `workflow` step is checked against that workflow's `run()` keyword
@@ -262,11 +267,20 @@ never an empty string.
 | `pr_worktree` | `path` | The PR head's local worktree. Costs one `gh pr view`. | The PR head has no local worktree — exit 4. |
 | `pr_number` | `int` | The newest `implement` run's recorded `pr.number` for the branch — never a second `gh` query. | No recorded `implement` run carries a PR number. |
 | `task_prompt` | `path` | The task prompt file, read inside the **task worktree** (never the control worktree), matching today's `prompt_root = repo.root if dry_run else worktree`. | The prompt file does not exist. |
-| `review_followups` | `bool` | The decision-I2 predicate over every `review` run of the PR: whether **any** of them recorded `followups_published: true`. | No review run is recorded for the PR. |
+| `review_followups` | `bool` | The decision-I2 predicate over every `review` run of the PR: whether **any** of them recorded `followups_published: true`. | A `review` run of the PR recorded `followups_published: false` — an absent record resolves `true`, keeping decision I2's pre-I2 fallback. |
 
 A built-in is resolved from repo state and earlier chain steps, not from a step the chain
-declares, and no built-in is writable. Under `--dry-run` the network-dependent built-ins
-(`pr_worktree`, `pr_number`) resolve to `unknown (dry-run)` and no `gh` call is made.
+declares, and no built-in is writable. The branch a built-in resolves against is the task branch
+`derive_branch_name(repo.branch_pattern, phase=<input>, task=<input>)` — the same formatter
+`prompt` and `implement` use — so `phase` and `task` are the only input names a built-in reads
+(§4.1 records that reservation). `pr_number` is the newest `implement` run recorded for that
+branch, `pr_worktree` that PR's head worktree (one `gh pr view`), and `review_followups` the
+decision-I2 predicate over that PR's `review` runs. `task_prompt` is read inside the task
+worktree, never the control worktree. `pr_number` and `review_followups` read run state only and
+never make a `gh` call. Under `--dry-run` the network-dependent built-in (`pr_worktree`) resolves
+to `unknown (dry-run)` and no `gh` call is made; **every** built-in whose value is absent also
+renders `unknown (dry-run)` under `--dry-run` rather than stopping the plan, because a plan
+exits 0 (§11).
 
 ## 6. Preconditions and `on_unmet`
 
@@ -277,6 +291,14 @@ input, an earlier step's output, or a built-in) under `token:`, plus an optional
 |---|---|
 | `fail` (the default) | The step does not run and the chain stops at **exit 4** (preflight/safety refusal), naming the step, the token and why it is unmet. |
 | `end` | The chain ends **early by design at exit 0** and records why — the "there is nothing to do" outcome, not a failure. |
+
+A `bool` token is unmet when it resolves to `false` as well as when it is absent — the one place a
+token's *value* participates in `on_unmet`, and it exists because `on_unmet` is the contract's only
+conditional. `review_followups` is the only `bool` built-in today: it resolves `true` when no
+`review` run of the PR is recorded, preserving decision I2's pre-I2 fallback (`design.md` §8.6),
+and `false` when one recorded `followups_published: false`, so `on_unmet: end` reproduces the I2
+graceful end. No other type is truthiness-checked: an `int` `0` or an empty `string` is a value,
+and for those only absence is unmet.
 
 Every precondition is re-evaluated on **every** attempt: a resumed chain does not assume a
 worktree or an artifact that was there when the failed step ran is still there, so a vanished
