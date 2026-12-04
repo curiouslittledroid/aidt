@@ -113,6 +113,35 @@ a step's `1`/`2`/`3`/`4` keep the meaning `design.md` §14 gives them. A step wh
 cannot be resolved stops the chain at exit 4 with a message naming the step, the token and the
 reason — never a partially-argumented invocation.
 
+**Load-time refusals.** Every row below is a refusal `aidw/chain_registry.py` emits while the
+chain loads, so each is exit 2 (§10 is the sole authority for exit codes) before any chain
+record or worktree exists. `seat` is the exact `Issue.source` the validator prints, `rule` a
+verbatim fragment of that issue's message that distinguishes the row from every other row on
+the same seat. The `id` and `requires` rows are the **shared step-level rules**: one validator
+site each, reached by all three step types, documented here once — never repeated in §3.2 or
+§3.3. The `args` rows are §4.2's signature rule and §7.2's gate parameters, whose prose home is
+§4.2/§7.2 but whose refusal site is this step type's. A token *shape* refusal that surfaces on
+a `workflow` step's `args:` seat is owned by kind, never by this seat: its form kinds are §5.2's
+rows and its `<step>.output` membership kinds are §3.3's, each on the same `args` seat.
+
+| rule | seat | exit | pinned by |
+|---|---|---|---|
+| must be a non-empty string, got | `chains.<chain>.steps[i].id` | 2 | `_parse_step`; `test_step_ids_are_required_and_unique_within_their_chain` |
+| is declared more than once in | `chains.<chain>.steps[i].id` | 2 | `_parse_step`; `test_step_ids_are_required_and_unique_within_their_chain` |
+| must name a registered workflow | `chains.<chain>.steps[i].workflow` | 2 | `_parse_workflow`; `test_a_workflow_names_a_stage_registry_key_not_the_command_spelling` |
+| must be a mapping of workflow keyword arguments, got | `chains.<chain>.steps[i].args` | 2 | `_parse_args`; `test_unknown_keys_are_refused_at_every_level` |
+| `args` key `approve_all` is refused — the four gate parameters | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_a_gate_parameter_review_does_not_declare_is_still_refused` |
+| `args` key `repo` is refused — `repo` is engine-supplied | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_each_engine_supplied_arg_is_refused_in_its_own_issue` |
+| `args` key `plan` is refused — `prompt.run()` declares no such keyword parameter | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_an_args_key_the_workflow_does_not_accept_is_refused` |
+| must be a mapping of gate name to policy, got | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates`; `test_gates_names_only_the_four_workflow_gates` |
+| the four workflow gates are | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates`; `test_gates_names_only_the_four_workflow_gates` |
+| must be a list of mappings, got | `chains.<chain>.steps[i].requires` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
+| must be a mapping with `token` and an optional `on_unmet`, got | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
+| a precondition entry declares only | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
+| declares no `token`; a precondition entry carries exactly one | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
+| must be one of `fail`, `end` | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
+| for a `workflow` step; a `workflow` step declares only `id`, `workflow`, `args`, `gates`, `requires` | `chains.<chain>.steps[i].<key>` | 2 | `_parse_step`'s `STEP_KEYS["workflow"]` allowlist; `test_the_per_type_step_allowlist_is_the_contracts` |
+
 ### 3.2 `gate` step
 
 **Execution model.** A standalone human approval checkpoint: the step calls
@@ -137,6 +166,17 @@ approval. A configured chain refuses `--yes`/`--skip-gates`/`--deny-gates`/`--ga
 (§11, design §17 Z52), so a `gate` step is reachable only from an interactive terminal; an
 unattended checkpoint is a `requires:` precondition (§6) or a `workflow` step's per-step policy
 (§7.2), never a `gate` step.
+
+**Load-time refusals.** A `gate` step's declaration is the closed `id`/`gate`/`requires` shape
+(§3), so its load-time surface is two rows: the shared per-type unknown-key refusal, naming
+this type's three-key allowlist, and the checkpoint name's shape. The `id` and `requires` rows
+are the shared step-level rules §3.1 owns; they are not repeated here. Both rows are exit 2,
+`seat` is the validator's `Issue.source`, and `rule` is the distinguishing verbatim fragment.
+
+| rule | seat | exit | pinned by |
+|---|---|---|---|
+| must be a string checkpoint name, got | `chains.<chain>.steps[i].gate` | 2 | `_parse_gate`; `test_a_gate_steps_name_is_the_chains_own_free_form_checkpoint` |
+| for a `gate` step; a `gate` step declares only `id`, `gate`, `requires` | `chains.<chain>.steps[i].<key>` | 2 | `_parse_step`'s `STEP_KEYS["gate"]` allowlist; `test_the_per_type_step_allowlist_is_the_contracts` |
 
 ### 3.3 `script` step
 
@@ -173,6 +213,39 @@ silent empty path — and a token naming an artifact the step did not declare is
 (exit 2, fail closed). `--dry-run` prints the argv, the `cwd` and the environment additions and
 spawns nothing; the `cwd` follows §5.4's dry-run rule, so a `cwd: pr_worktree` renders
 `unknown (dry-run)` rather than costing a `gh pr view`.
+
+**Load-time refusals.** Every rule the two paragraphs above state is refused while the chain
+loads, so every row below is exit 2 (§10). `seat` is the exact `Issue.source`, `rule` a
+verbatim fragment of that issue's message that distinguishes the row from every other row on
+the same seat — the artifact seat carries two rows told apart by nothing but that cell. Six
+rows are §5.3's **one** membership rule surfacing on a consuming step's two seats, because
+`_check_token` is seat-agnostic and its `Issue.source` is the bare seat threaded from
+`_check_step_tokens`' two call sites: an unknown artifact of a `script` step, the output of a
+`workflow` step and the output of a `gate` step, each on `…args` and on `…requires[j]`. The
+step-level `id`/`requires`/unknown-key rows are §3.1's and §3.2's; they are not repeated here.
+
+| rule | seat | exit | pinned by |
+|---|---|---|---|
+| must be a mapping with `run`, `cwd`, `env`, `artifacts`, got | `chains.<chain>.steps[i].script` | 2 | `_parse_script`; `test_unknown_keys_are_refused_at_every_level` |
+| a `script` step declares only `run`, `cwd`, `env`, `artifacts` | `chains.<chain>.steps[i].script` | 2 | `_parse_script`; `test_unknown_keys_are_refused_at_every_level` |
+| must be a non-empty list of strings (an argv, never a shell string), got | `chains.<chain>.steps[i].run` | 2 | `_parse_script`; `test_script_run_is_a_non_empty_list_of_strings` |
+| is required: a `script` step declares one of | `chains.<chain>.steps[i].cwd` | 2 | `_parse_script`; `test_script_cwd_is_required_and_one_of_three_and_only_a_script_declares_it` |
+| must be one of `control_worktree`, `task_worktree`, `pr_worktree` | `chains.<chain>.steps[i].cwd` | 2 | `_parse_script`; `test_script_cwd_is_required_and_one_of_three_and_only_a_script_declares_it` |
+| must be a mapping of environment name to literal string, got | `chains.<chain>.steps[i].env` | 2 | `_check_script_env`; `test_script_env_is_an_allowlisted_map_of_literal_strings` |
+| has a non-string environment name | `chains.<chain>.steps[i].env` | 2 | `_check_script_env`; `test_script_env_is_an_allowlisted_map_of_literal_strings` |
+| re-declares the reserved environment name | `chains.<chain>.steps[i].env` | 2 | `_check_script_env`, `SCRIPT_ENV_RESERVED`; `test_script_env_is_an_allowlisted_map_of_literal_strings` |
+| must be a literal string, got | `chains.<chain>.steps[i].env` | 2 | `_check_script_env`; `test_script_env_is_an_allowlisted_map_of_literal_strings` |
+| declares a token | `chains.<chain>.steps[i].env` | 2 | `_check_script_env`; `test_script_env_is_an_allowlisted_map_of_literal_strings` |
+| must be a mapping of artifact name to a relative path inside the step's `cwd` | `chains.<chain>.steps[i].script.artifacts` | 2 | `_check_script_artifacts`; `test_loader_rejects_non_mapping_script_and_enforces_artifact_paths` |
+| has a non-string artifact name | `chains.<chain>.steps[i].script.artifacts` | 2 | `_check_script_artifacts`; `test_script_artifacts_are_relative_non_empty_paths_and_are_carried` |
+| must be name-shaped — the artifact name is the key of a `<step>.output.<name>` token | `chains.<chain>.steps[i].script.artifacts.<name>` | 2 | `_check_script_artifacts` (`_is_name`); `test_loader_rejects_artifact_names_that_cannot_form_atomic_output_tokens` |
+| must be a non-empty relative path inside the step's `cwd` | `chains.<chain>.steps[i].script.artifacts.<name>` | 2 | `_check_script_artifacts` (`_is_artifact_path`); `test_script_artifacts_are_relative_non_empty_paths_and_are_carried` |
+| names unknown artifact | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_a_step_output_token_must_name_a_declared_script_artifact` |
+| names the output of `workflow` step | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_a_workflow_steps_output_key_is_refused_until_the_engine_defines_them` |
+| names the output of `gate` step | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_a_gate_step_declares_no_output_keys` |
+| names unknown artifact | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_step_output_token_must_name_a_declared_script_artifact` |
+| names the output of `workflow` step | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_workflow_steps_output_key_is_refused_until_the_engine_defines_them` |
+| names the output of `gate` step | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_gate_step_declares_no_output_keys` |
 
 ### 3.4 What a step type is not
 
@@ -269,6 +342,28 @@ the three forms, a token embedded in a larger literal, `$input` naming an undecl
 a forward or self step reference are each refused at **exit 2** by the chain validator when the
 chain loads — never discovered mid-chain. Exit 2 is the malformed definition; exit 4 is a
 well-formed token whose value is absent (§6).
+
+**Load-time refusals.** `_check_token` is seat-agnostic: its `Issue.source` is the bare seat
+threaded from `_check_step_tokens`' two call sites, `chains.<chain>.steps[i].args` and
+`chains.<chain>.steps[i].requires[j]`, so every form kind carries one row per seat it can
+surface on and the paired rows differ only in `seat`. One kind has no `args` row: the
+non-string token value, because the `args` call site passes only values satisfying
+`isinstance(value, str) and _looks_like_token(value)` — a non-string `args` value is a plain
+literal and is never inspected — so it surfaces on `…requires[j]` only. The `<step>.output`
+membership kinds are §3.3's rows on these same two seats. Every row is exit 2 and its `rule`
+is the distinguishing verbatim fragment of the message.
+
+| rule | seat | exit | pinned by |
+|---|---|---|---|
+| is not a token: the whole value must be one | `chains.<chain>.steps[i].args` | 2 | `_check_token` (`_token_form`); `test_an_args_value_that_tries_to_be_a_token_is_refused` |
+| names input | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_an_input_token_must_name_a_declared_input` |
+| names unknown step | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_a_token_may_name_only_earlier_steps` |
+| is not declared before this step (a forward reference or a self reference is refused | `chains.<chain>.steps[i].args` | 2 | `_check_token`; `test_a_token_may_name_only_earlier_steps` |
+| must be a token string, got | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_token_must_be_a_string` |
+| is not a token: the whole value must be one | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token` (`_token_form`); `test_a_requires_token_must_be_one_whole_well_formed_token` |
+| names input | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_an_input_token_must_name_a_declared_input` |
+| names unknown step | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_token_may_name_only_earlier_steps` |
+| is not declared before this step (a forward reference or a self reference is refused | `chains.<chain>.steps[i].requires[j]` | 2 | `_check_token`; `test_a_token_may_name_only_earlier_steps` |
 
 ### 5.3 `<step>.output.<key>`
 
