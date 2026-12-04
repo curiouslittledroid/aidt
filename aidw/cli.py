@@ -80,6 +80,7 @@ from aidw.target_config import (
     resolve_config_path,
 )
 from aidw.workflows import approve as approve_workflow
+from aidw.workflows import chain as chain_workflow
 from aidw.workflows import fix as fix_workflow
 from aidw.workflows import implement as implement_workflow
 from aidw.workflows import prompt as prompt_workflow
@@ -1076,9 +1077,12 @@ def run_chain(
 
     ``--list`` prints every configured chain and its declared inputs in declaration order
     (``--json`` emits the same content and order as one object); ``<chain>`` runs a
-    configured chain, whose inputs arrive only through repeatable ``--set k=v``. Until
-    C4.2's engine ships, a declared chain whose inputs parse refuses at exit 2 naming C4.2
-    and runs nothing (design §17 Z44 (c)).
+    configured chain, whose inputs arrive only through repeatable ``--set k=v``. Since
+    07-C4.2 the run is the chain engine's — ``aidw.workflows.chain.run_chain`` executes the
+    declared ``workflow`` steps in order and returns the first non-zero step exit unchanged
+    (``docs/chain-contract.md`` §3.1, §10; design §8.6). A legacy-only flag beside a
+    configured chain's name is refused at exit 2 (Req 3): gate authority is a step's
+    ``gates:`` policy's and inputs are ``--set``'s.
 
     The three legacy chains are unchanged by 07-C3.3: ``prompt-to-fix`` is the full cycle
     (prompt, implement, review, approve-followups, fix); its ``approve-followups`` gate is
@@ -1200,7 +1204,7 @@ def run_chain(
             stream=bool(_state["verbose"]),
         )
     else:
-        # A declared config chain (07-C3.3). Its inputs are `--set` only: the three
+        # A declared config chain (07-C3.3/C4.2). Its inputs are `--set` only: the three
         # positionals that follow `<chain>` are the *legacy* form's, so a value in one of
         # them would otherwise be silently ignored (§4.1: `--set` is the only input
         # channel).
@@ -1211,25 +1215,54 @@ def run_chain(
                 err=True,
             )
             raise typer.Exit(EXIT_USAGE)
+        # 07-C4.2 Req 3: this command still declares the three historical chains' flags, so
+        # an operator can pass one beside a configured chain's name. A configured chain
+        # takes gate authority from its declared `gates:` policy (§7.2; C5.3) and inputs
+        # from `--set` only (§4.1, §11), so a non-default value here would be silently
+        # dropped — and an operator passing `--deny-gates` believes a protection is active.
+        # The rule and its one message are the engine's (`aidw/workflows/chain.py`); this is
+        # the spelling table only, refused at exit 2 before anything is loaded or written.
+        refused = chain_workflow.legacy_flag_refusal(
+            chain,
+            {
+                "--pr": pr,
+                "--yes": yes,
+                "--skip-gates": list(skip_gates),
+                "--deny-gates": list(deny_gates),
+                "--gate-default": gate_default,
+                "--strict": strict,
+                "--parallel": parallel,
+                "--force-model": force_model,
+                "--max-iterations": max_iterations,
+                "--allow-incomplete-prereqs": allow_incomplete_prereqs,
+            },
+        )
+        if refused is not None:
+            raise typer.Exit(refused)
         # The declared block is loaded under the same discovery ladder as `--list`, so both
         # forms read one file (§2.1). An unknown name raises UnknownChainError (Z41) and
         # every refusal here happens at exit 2 *before* a chain record could exist (§10).
         try:
             definition = _configured_chain(_configured_chains(repo), chain)
-            _resolve_chain_inputs(definition, set_inputs, repo.root)
+            inputs = _resolve_chain_inputs(definition, set_inputs, repo.root)
         except (UnknownChainError, ChainFieldError) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(EXIT_USAGE) from None
-        # Temporary §10 row until C4.2 ships: there is no engine yet, so a valid
-        # invocation refuses rather than exiting 0 for a run that never happened (Z44 (c),
-        # preflight decision 1A). `--dry-run` is not an escape hatch — the plan is the
-        # engine's to print, so it refuses here too.
-        typer.echo(
-            f"chain `{chain}`: the inputs parse, but this build has no chain engine — "
-            "executing a declared chain needs C4.2 (07-C4.2); nothing was run",
-            err=True,
+        # The engine (07-C4.2, design §8.6, `docs/chain-contract.md` §3.1): steps in declared
+        # order, one whole workflow run each, the first non-zero exit returned unchanged
+        # (§10). `--dry-run` prints the plan and writes nothing (§11). The chain holds no
+        # worktree lock: each workflow acquires and releases its own.
+        raise typer.Exit(
+            chain_workflow.run_chain(
+                definition,
+                inputs,
+                repo=repo,
+                aidt=aidt,
+                workspace=workspace,
+                dry_run=dry_run,
+                stream=bool(_state["verbose"]),
+            )
         )
-        raise typer.Exit(EXIT_USAGE)
 
     raise typer.Exit(code)
 

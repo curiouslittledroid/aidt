@@ -29,6 +29,7 @@ from aidw.cli import (
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths, toolkit_root
 from aidw.workflows import (
     approve as approve_workflow,
+    chain as chain_workflow,
     fix as fix_workflow,
     implement as implement_workflow,
     prompt as prompt_workflow,
@@ -349,6 +350,82 @@ def _assert_no_chain_record(target: Path) -> None:
     assert list(state_root.rglob("chains")) == []
 
 
+def _chain_record(target: Path) -> dict:
+    """The one published chain record of ``target``, as the engine wrote it (§8)."""
+    state_root = WorkspacePaths.resolve(TargetRepo.resolve(target)).state_root
+    paths = sorted((state_root / "chains").glob("*/chain.json"))
+    assert len(paths) == 1, [str(path) for path in paths]
+    return json.loads(paths[0].read_text(encoding="utf-8"))
+
+
+def _fake_chain_workflows(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[dict] | None = None,
+    *,
+    code: int = 0,
+) -> list[dict]:
+    """Replace the engine's five workflow modules with fakes (no real Pi model, ever).
+
+    The fake's parameters mirror what the chains in this file declare (``zulu`` passes
+    ``task_prompt_path``, ``alpha`` a literal ``pr``) plus the engine-supplied names, and it
+    is **explicit** — never ``**kwargs`` — so an ``args:`` key the loader would refuse is
+    refused here too and a dispatch that passed an unsupported keyword raises ``TypeError``.
+    """
+    from types import MappingProxyType, SimpleNamespace
+
+    calls = [] if calls is None else calls
+
+    def run(
+        *,
+        repo,
+        aidt,
+        workspace,
+        task_prompt_path=None,
+        pr=None,
+        strict=False,
+        approve_all=False,
+        skip_gates=None,
+        deny_gates=None,
+        gate_default=None,
+        dry_run=False,
+        stream=False,
+    ) -> int:
+        calls.append(
+            {
+                "repo": repo,
+                "aidt": aidt,
+                "workspace": workspace,
+                "task_prompt_path": task_prompt_path,
+                "pr": pr,
+                "strict": strict,
+                "approve_all": approve_all,
+                "skip_gates": skip_gates,
+                "deny_gates": deny_gates,
+                "gate_default": gate_default,
+                "dry_run": dry_run,
+                "stream": stream,
+            }
+        )
+        return code
+
+    monkeypatch.setattr(
+        chain_workflow,
+        "WORKFLOWS",
+        MappingProxyType({name: SimpleNamespace(run=run) for name in _CHAIN_WORKFLOW_NAMES}),
+    )
+    return calls
+
+
+#: The five registry names a chain may declare (``docs/chain-contract.md`` §1).
+_CHAIN_WORKFLOW_NAMES: tuple[str, ...] = (
+    "prompt",
+    "implement",
+    "review",
+    "fix",
+    "approve",
+)
+
+
 def test_run_list_prints_declaration_order_types_and_requiredness(tmp_path: Path) -> None:
     """Requirement 1/§11: declaration order, every input's name, type and required-ness."""
     target = _init_chain_repo(tmp_path)
@@ -538,10 +615,19 @@ def test_a_set_without_a_value_is_a_usage_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("word", ["true", "false", "yes", "no", "1", "0"])
-def test_every_declared_bool_word_parses(word: str, tmp_path: Path) -> None:
-    """Requirement 5: all six words are accepted, so the refusal is C4.2's, not `bool`'s."""
+def test_every_declared_bool_word_parses(
+    word: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 5: all six words are accepted and reach the engine (re-baselined by C4.2).
+
+    The pre-C4.2 build refused every parsed invocation at exit 2 naming the missing engine,
+    so this asserted the refusal. The engine exists now: the same argv must run the chain,
+    which is the only way the six accepted spellings are proven end to end — a word `bool`
+    rejects is still a refusal, and it names the input rather than C4.2.
+    """
     target = _init_chain_repo(tmp_path)
     (target / "task.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
 
     result = runner.invoke(
         app,
@@ -559,19 +645,25 @@ def test_every_declared_bool_word_parses(word: str, tmp_path: Path) -> None:
         ],
     )
 
-    assert result.exit_code == 2
+    assert result.exit_code == 0, result.output
     assert "does not parse" not in result.stderr
-    assert "C4.2" in result.stderr
+    assert len(calls) == 1
+    assert _chain_record(target)["steps"][0]["status"] == "succeeded"
 
 
-def test_a_valid_set_invocation_exits_2_naming_c4_2_and_runs_nothing(tmp_path: Path) -> None:
-    """Requirement 6/§10's temporary row: inputs parse, then there is no engine yet.
+def test_a_valid_set_invocation_runs_the_chain_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 6 (re-baselined by C4.2): a parsed invocation reaches the engine and runs.
 
-    A `path` value may legitimately contain `=`, so `--set` splits on the first one only
-    and a relative path resolves against the control worktree (`repo.root`).
+    A `path` value may legitimately contain `=`, so `--set` splits on the first one only and
+    a relative path resolves against the control worktree (`repo.root`). The chain's
+    `<state root>/<repo-slug>/chains/<id>/chain.json` is created, the resolved inputs are
+    recorded, and the step's exit code is the chain's.
     """
     target = _init_chain_repo(tmp_path)
     (target / "notes=1.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
 
     result = runner.invoke(
         app,
@@ -591,11 +683,22 @@ def test_a_valid_set_invocation_exits_2_naming_c4_2_and_runs_nothing(tmp_path: P
         ],
     )
 
-    assert result.exit_code == 2
-    assert "C4.2" in result.stderr
-    assert "nothing was run" in result.stderr
-    assert result.stdout == ""  # nothing ran, so nothing printed
-    _assert_no_chain_record(target)
+    assert result.exit_code == 0, result.output
+    assert "nothing was run" not in result.stderr
+    assert len(calls) == 1
+    assert calls[0]["task_prompt_path"] == (target / "notes=1.md").resolve()
+    record = _chain_record(target)
+    assert record["chain"] == "zulu"
+    assert record["inputs"] == {
+        "phase": "07",
+        "revisions": 3,
+        "unattended": True,
+        "prompt_file": str((target / "notes=1.md").resolve()),
+    }
+    assert record["steps"][0]["args"] == {
+        "task_prompt_path": str((target / "notes=1.md").resolve())
+    }
+    assert "author" in result.stdout and "implement" in result.stdout
 
 
 def test_set_parsing_applies_defaults_and_resolves_default_paths(tmp_path: Path) -> None:
@@ -659,11 +762,14 @@ def test_a_declared_default_path_that_does_not_exist_is_the_exit_2_refusal(
     assert str(tmp_path / "missing.txt") in message
 
 
-def test_a_path_input_accepts_an_absolute_value(tmp_path: Path) -> None:
-    """Requirement 5: pathlib's absolute-wins rule, the same `_target_path` convention."""
+def test_a_path_input_accepts_an_absolute_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 5 (re-baselined by C4.2): absolute-wins, and the run reaches the engine."""
     target = _init_chain_repo(tmp_path / "target")
     outside = tmp_path / "outside.md"
     outside.write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
 
     result = runner.invoke(
         app,
@@ -679,9 +785,149 @@ def test_a_path_input_accepts_an_absolute_value(tmp_path: Path) -> None:
         ],
     )
 
-    assert result.exit_code == 2
+    assert result.exit_code == 0, result.output
     assert "does not exist" not in result.stderr
-    assert "C4.2" in result.stderr
+    assert len(calls) == 1
+    assert calls[0]["task_prompt_path"] == outside.resolve()
+
+
+#: The ten flags `aidw run` still declares for the three legacy chains, each with a
+#: non-default value (`aidw/workflows/chain.py:LEGACY_FLAG_DEFAULTS`).
+LEGACY_FLAG_ARGV: tuple[tuple[str, list[str]], ...] = (
+    ("--pr", ["--pr", "7"]),
+    ("--yes", ["--yes"]),
+    ("--skip-gates", ["--skip-gates", "approve-task-prompt"]),
+    ("--deny-gates", ["--deny-gates", "approve-followups"]),
+    ("--gate-default", ["--gate-default", "deny"]),
+    ("--strict", ["--strict"]),
+    ("--parallel", ["--parallel"]),
+    ("--force-model", ["--force-model"]),
+    ("--max-iterations", ["--max-iterations", "3"]),
+    ("--allow-incomplete-prereqs", ["--allow-incomplete-prereqs"]),
+)
+
+
+@pytest.mark.parametrize(("flag", "argv"), LEGACY_FLAG_ARGV)
+def test_a_configured_chain_refuses_every_legacy_only_flag(
+    flag: str,
+    argv: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """07-C4.2 Req 3: exit 2 naming the flag, no chain record, and the engine never runs.
+
+    The refusal is not cosmetic: a configured chain takes gate authority from its declared
+    `gates:` policy (§7.2, C5.3) and inputs from `--set` only (§4.1, §11), so an operator
+    passing `--deny-gates approve-followups` would believe a protection is active while
+    nothing honoured it. The engine fake records every dispatch, so "the engine never ran"
+    is asserted rather than inferred from an empty output.
+    """
+    target = _init_chain_repo(tmp_path)
+    calls = _fake_chain_workflows(monkeypatch)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "zulu", *argv])
+
+    assert result.exit_code == 2, result.output
+    assert flag in result.stderr
+    assert "configured chain" in result.stderr
+    assert "`gates:`" in result.stderr and "`--set`" in result.stderr
+    assert calls == []
+    _assert_no_chain_record(target)
+
+
+@pytest.mark.parametrize("word", ["true", "false"])
+def test_the_legacy_flag_defaults_are_tolerated_on_a_configured_chain(
+    word: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Req 3 is about *passed* flags: spelling the default value runs the chain normally.
+
+    `--gate-default`/`--max-iterations` are the two whose default a `--set`-only chain could
+    plausibly be given, so they are the ones a naive "flag present ⇒ refuse" rule would
+    break. The engine runs and the record is written.
+    """
+    target = _init_chain_repo(tmp_path)
+    (target / "task.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--max-iterations",
+            "10",
+            "--set",
+            "phase=07",
+            "--set",
+            "prompt_file=task.md",
+            "--set",
+            f"unattended={word}",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert _chain_record(target)["steps"][0]["exit_code"] == 0
+
+
+def test_a_failing_step_code_is_the_cli_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Req 1/§10: the CLI exits with the chain's code, which is the step's, unchanged."""
+    target = _init_chain_repo(tmp_path)
+    (target / "task.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch, code=5)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--set",
+            "phase=07",
+            "--set",
+            "prompt_file=task.md",
+        ],
+    )
+
+    assert result.exit_code == 5, result.output
+    assert len(calls) == 1
+    assert _chain_record(target)["steps"][0]["exit_code"] == 5
+    assert _chain_record(target)["steps"][0]["status"] == "failed"
+
+
+def test_a_configured_chain_dry_run_prints_the_plan_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§11: `--dry-run` exits 0 after printing the plan, with no record and no directory."""
+    target = _init_chain_repo(tmp_path)
+    (target / "task.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "zulu",
+            "--set",
+            "phase=07",
+            "--set",
+            "prompt_file=task.md",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "author" in result.stdout and "implement" in result.stdout
+    assert str((target / "task.md").resolve()) in result.stdout
+    assert calls == []
+    _assert_no_chain_record(target)
 
 
 @pytest.mark.parametrize(
