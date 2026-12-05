@@ -1,0 +1,15 @@
+id: preflight
+description: Preflights one roadmap entry against the spec sections it cites and writes its preflight report.
+provider: deepseek
+model: deepseek-v4-pro
+thinking: high
+agents_md: agents/preflight/AGENTS.md
+tools:
+  - read
+  - bash
+  - write
+prompt_templates:
+  - prompts
+session: fresh
+timeout_seconds: 1800
+output: json

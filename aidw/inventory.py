@@ -40,6 +40,10 @@ LEGACY_MANIFEST = "VENDOR.md"
 
 #: Prompts the workflows invoke (design §8). Keep in step with the workflow modules.
 REQUIRED_PROMPTS = (
+    # 07-C8.2 (design §8.1, §17 Z61): the ``P0`` preflight. Listed here so a rename fails
+    # loudly at `prompts check` instead of at Pi invocation, exactly as every other
+    # scheduled prompt does.
+    "preflight.md",
     "task-prompt.md",
     "task-review.md",
     "task-review-fixes.md",

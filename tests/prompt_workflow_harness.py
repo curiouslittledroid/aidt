@@ -236,8 +236,78 @@ def _run_git(args: list[str], cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+#: The two anchors of the ``P0`` stage context (``_preflight_report_context``). The fake
+#: reproduces the ``Done when`` block the stage was *told* to cover rather than re-reading the
+#: roadmap, so a fixture with a custom ``paths.roadmap_dir`` needs no second reader here.
+_DONE_BLOCK_START = "### Done when (verbatim)\n\n"
+_DONE_BLOCK_END = "\n\n### Cited spec sections"
+
+#: The report path the ``P0`` stage context names, absolutely.
+_PREFLIGHT_REPORT_PATH_RE = re.compile(r"- Report to write: `([^`]+)`")
+
+
+def _write_ready_preflight_report(spec) -> None:
+    """Fake what the ``P0`` agent does: write a ``READY`` report the checker accepts.
+
+    07-C8.2's stage writes ``preflight-report.md`` into the directory its context names; the
+    report must carry the entry's ``Done when`` block verbatim behind dispositions or the
+    workflow's completeness checker refuses it. The fixture entries open no seam the harness
+    needs to model, so every line is tagged ``entry`` and the report carries no decision.
+    A test that owns a seam or an omission writes its own report over this one.
+    """
+    match = _PREFLIGHT_REPORT_PATH_RE.search(spec.extra)
+    assert match is not None, spec.extra
+    block = spec.extra.split(_DONE_BLOCK_START, 1)[1].split(_DONE_BLOCK_END, 1)[0]
+    lines = block.split("\n")
+    coverage = "\n".join(
+        f"- entry :: {line}"
+        + (prompt_workflow.COVERAGE_BREAK if index < len(lines) - 1 else "")
+        for index, line in enumerate(lines)
+    )
+    phase, _epic, task = spec.variables
+    body = (
+        f"# Preflight report — {phase}-{task}\n\n"
+        "Verdict: READY\n\n"
+        "## Findings\n\n"
+        "- none: every line of the entry is settled by its own wording.\n\n"
+        "## Decisions\n\n"
+        "(none)\n\n"
+        "## Coverage\n\n"
+        f"{coverage}\n"
+    )
+    path = Path(match.group(1))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
 def _explode_stage(*args: object, **kwargs: object) -> object:
     raise AssertionError("no stage may run when the preflight refuses")
+
+
+def _explode_after_preflight_stages():
+    """A fake that fakes ``P0`` and raises for every later stage.
+
+    07-C8.2 seats the preflight at the end of the ladder — *after* the free checks and the
+    L1.1 fetch, *before* branch setup — so a refusal that happens at branch setup (H1.2
+    req 2's dirty reused worktree, leftover branch) is a refusal **after** a paid call. The
+    "no stage may run" bound those tests assert therefore applies to the run's own stages,
+    which is what this fake explodes on.
+    """
+    from aidw.state import SUCCEEDED, StageRecord
+
+    def fake_run_stage(spec, **kwargs):
+        if spec.name != "preflight":
+            raise AssertionError("no stage of the run may run when branch setup refuses")
+        if not kwargs.get("dry_run"):
+            _write_ready_preflight_report(spec)
+        return StageRecord(
+            name=spec.name,
+            agent=spec.agent_id,
+            model="test-model",
+            status=SUCCEEDED,
+        )
+
+    return fake_run_stage
 
 def _init_repo(path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=path, check=True)
@@ -346,22 +416,34 @@ def _fake_stages(
     fake author writes, so the L5.3 budget tests can seed an over-budget fixture.
     ``round_bodies`` overrides the review text for named rounds, so a later round can restate
     the previous review with per-finding verdicts (X2.1) while round 1 still raises findings.
+
+    ``seen`` is **the run's own stage sequence**, so the ``P0`` preflight is not in it: 07-C8.2
+    runs ``P0`` before ``create_run``, which means the stage can never appear in
+    ``state.stages`` and every fixture run has exactly one preflight ahead of the author. A
+    test that needs to see the stage reads ``fake.preflight`` instead, which records the same
+    ``(name, variables, extra)`` tuples for it.
     """
     from aidw.state import SUCCEEDED, StageRecord, run_dir
 
     seen: list[tuple[str, list[str], str]] = []
+    preflight: list[tuple[str, list[str], str]] = []
     repo_roots: list[Path] = []
 
     def fake_run_stage(spec, **kwargs):
         repo = kwargs["repo_root"]
         repo_roots.append(repo)
         state = kwargs["state"]
+        is_preflight = spec.name == "preflight"
+        if is_preflight and not kwargs.get("dry_run"):
+            _write_ready_preflight_report(spec)
         if spec.name == "task-prompt" and not kwargs.get("dry_run"):
             created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
             created.parent.mkdir(parents=True, exist_ok=True)
             created.write_text(prompt_body, encoding="utf-8")
 
-        seen.append((spec.name, list(spec.variables), spec.extra))
+        (preflight if is_preflight else seen).append(
+            (spec.name, list(spec.variables), spec.extra)
+        )
         index = _review_index(spec.name)
         if index is not None:
             if index == blocked_review:
@@ -413,6 +495,7 @@ def _fake_stages(
         return record
 
     fake_run_stage.repo_roots = repo_roots
+    fake_run_stage.preflight = preflight
     return seen, fake_run_stage
 
 def _roots(
@@ -514,6 +597,7 @@ def _blocked_author_stages(
     from aidw.state import SUCCEEDED, StageRecord, run_dir
 
     seen: list[str] = []
+    preflight: list[str] = []
 
     def fake_run_stage(spec, **kwargs):
         repo = kwargs["repo_root"]
@@ -521,8 +605,12 @@ def _blocked_author_stages(
         directory = run_dir(kwargs["runs_root"], state.run_id)
         stages = directory / "stages"
         stages.mkdir(parents=True, exist_ok=True)
-        seen.append(spec.name)
+        # `seen` is the run's own stage sequence; the `P0` preflight precedes the run
+        # record, so it is recorded separately (see `_fake_stages`).
+        (preflight if spec.name == "preflight" else seen).append(spec.name)
 
+        if spec.name == "preflight":
+            _write_ready_preflight_report(spec)
         if spec.name == "task-prompt":
             if write_prompt:
                 created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
@@ -541,6 +629,7 @@ def _blocked_author_stages(
         state.record_stage(record)
         return record
 
+    fake_run_stage.preflight = preflight
     return seen, fake_run_stage
 
 

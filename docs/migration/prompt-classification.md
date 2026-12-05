@@ -34,18 +34,24 @@ Class `(iv)` is the post-cutover additions: `update-roadmap.md`, the core `I7` s
 the roadmap tick has an owner independent of the repo-optional traceability stage;
 `summarize-implementation-results.md`, the core `I8` stage X1.1 added so the build results are
 distilled into a human-readable summary; `write-integration-test-guide.md`, the core `I9`
-stage X1.2 added so a human has a hand-run procedure for the change; and `fix-commit.md`, the
+stage X1.2 added so a human has a hand-run procedure for the change; `fix-commit.md`, the
 core `F5 commit-and-push` stage 05-P1.1 added so a converged `fix` run publishes its own work
-(design §17 Z9). None was part of §4.2's
+(design §17 Z9); and `preflight.md`, the core `P0` planning stage 07-C8.2 added so an
+unanswered owner decision becomes a blocked task instead of an implementer that stops to ask
+(design §8.1, §17 Z61). None was part of §4.2's
 31-file inventory, so they carry their own class rather than being back-dated into one of the
-three buckets. The last name is deliberately **not** `integration-tests.md`: that is a product
+three buckets. `preflight.md` deliberately does **not** take the name of the artifact it
+writes (`preflight-report.md`): an entry's `<NAME>.md` token resolves by unique basename, and
+`preflight.md` already names eight reports under `docs/implementation-results/`, so the stage's
+own artifact would be an ambiguous citation for itself (roadmap-format.md §8.2, design §17
+Z19). The last name is deliberately **not** `integration-tests.md`: that is a product
 prompt MF owns (listed under the moved files below), and a target repo's same-named file would
 shadow this stage's prompt by filename (D14).
 
 here and the 17 that must be absent — so a prompt that is deleted, re-added, or quietly re-bucketed
 fails there rather than after the next release.
 
-## In the toolkit (18 files)
+## In the toolkit (19 files)
 
 | Prompt file | Class | Action | Destination |
 |---|---|---|---|
@@ -67,6 +73,7 @@ fails there rather than after the next release.
 | `summarize-implementation-results.md` | (iv) | added after the cutover | toolkit `prompts/` |
 | `write-integration-test-guide.md` | (iv) | added after the cutover | toolkit `prompts/` |
 | `fix-commit.md` | (iv) | added after the cutover | toolkit `prompts/` |
+| `preflight.md` | (iv) | added after the cutover | toolkit `prompts/` |
 
 The three retained files are the ones the default registry invokes: `task-prompt.md` is stage
 `P1` of the `prompt` workflow, and `update-traceability.md` / `update-architecture.md` are stages

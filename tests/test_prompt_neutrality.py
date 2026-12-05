@@ -664,6 +664,20 @@ RETAINED_KEYS: Mapping[str, tuple[str, ...]] = {
 }
 
 
+#: The artifact 07-C8.2's `P0` preflight writes, and the product token its prompt-fixed name
+#: necessarily contains. A ``<NAME>.md`` token resolves by unique basename and eight
+#: ``preflight.md`` reports already exist, so the artifact cannot be called ``preflight.md`` —
+#: which leaves ``report.md`` unavoidable as a substring of the name. It is tolerated **only**
+#: where every occurrence sits inside the full artifact name; a bare ``report.md`` still trips.
+REPORT_ARTIFACT = "preflight-report.md"
+REPORT_TOKEN = "report.md"
+
+
+def _report_artifact_only(text: str) -> bool:
+    """True when every ``report.md`` occurrence in ``text`` is part of the artifact's full name."""
+    return text.count(REPORT_TOKEN) == text.count(REPORT_ARTIFACT)
+
+
 @pytest.mark.parametrize("name", sorted(RETAINED_DEFAULTS))
 def test_retained_defaults_name_no_package_manager_product_path_or_product_doc(
     name: str,
@@ -672,8 +686,15 @@ def test_retained_defaults_name_no_package_manager_product_path_or_product_doc(
 
     They are the toolkit's defaults for `P1`/`I3`/`I4`, so a product token here would leak into
     every repo that does not override them — the de-branding the extraction exists to finish.
+    ``task-prompt.md`` must name the preflight's artifact, so the one tolerated token is
+    ``report.md`` inside that artifact's own name (07-C8.2, see :data:`REPORT_ARTIFACT`).
     """
-    hits = _forbidden_hits(render_prompt_file(_path(name), RETAINED_DEFAULTS[name]))
+    rendered = render_prompt_file(_path(name), RETAINED_DEFAULTS[name])
+    hits = _forbidden_hits(rendered)
+    if REPORT_TOKEN in hits:
+        assert name == "task-prompt.md", name
+        assert _report_artifact_only(rendered), (name, "a bare `report.md` product token")
+        hits = [token for token in hits if token != REPORT_TOKEN]
 
     assert hits == [], f"{name}: forbidden token(s) in the rendered prompt: {hits}"
 
@@ -695,6 +716,35 @@ def test_retained_defaults_name_config_keys_that_resolve_under_both_configs(
             resolved = config[f"paths.{key}"]
             assert resolved.value is not None, (name, key)
             assert resolved.source in (SOURCE_DEFAULT, SOURCE_CONFIG), (name, key)
+
+
+# --------------------------------------------------------------------------- #
+# The `P0` preflight default (07-C8.2, class (iv))
+# --------------------------------------------------------------------------- #
+
+#: The positional arity the `P0` stage passes (``aidw/stage_registry.py``): phase, epic, task.
+PREFLIGHT_DEFAULT = ("03", "E4", "E4.1")
+
+
+def test_the_preflight_default_is_neutral_and_names_its_results_key() -> None:
+    """The `P0` prompt is a toolkit default like the others, swept by the same vocabulary.
+
+    Its one tolerated token is ``report.md``, and only inside the prompt-fixed artifact name
+    ``preflight-report.md`` (see :data:`REPORT_ARTIFACT`): the artifact cannot be called
+    ``preflight.md``, because a ``<NAME>.md`` token resolves by unique basename and eight
+    ``preflight.md`` reports already exist (roadmap-format.md §8.2, design §17 Z19).
+    """
+    rendered = render_prompt_file(_path("preflight.md"), PREFLIGHT_DEFAULT)
+
+    hits = _forbidden_hits(rendered)
+    assert hits == [REPORT_TOKEN], hits
+    assert _report_artifact_only(rendered)
+    # The key it must name instead of the product literal, resolvable in both configs.
+    assert "implementation_results_dir" in rendered
+    for config in (_mythical_forge_shaped_config(), _neutral_config()):
+        resolved = config["paths.implementation_results_dir"]
+        assert resolved.value is not None
+        assert str(resolved.value) not in rendered
 
 
 def test_the_traceability_default_states_the_roadmap_ownership_rule() -> None:
