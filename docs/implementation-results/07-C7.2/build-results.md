@@ -3,7 +3,7 @@
 **Branch:** `07-C7.2`
 **Date:** 2026-12-05
 **Spec:** `design.md` §12.1 ("The resolved target config"), §3.2 ("`aidw/` means two things"), §17 (Z35, Z36, Z73; new row Z74); `docs/target-repo-config.md` ("The `aidw.config.yaml` pointer")
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #248 — https://github.com/curiouslittledroid/aidt/pull/248
 
 ## Summary
 
