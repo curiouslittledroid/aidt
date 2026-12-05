@@ -29,6 +29,13 @@ stop-and-ask trigger, it is a guard that must stay quiet. (``(03-E2.9)`` is misa
 to ``pr.md`` by §4.2's row — it lives in the pr-publisher agent guidance, §4.3. The real
 ``pr.md`` task-id examples are ``02-D2`` and ``(D2)``.)
 
+**One more contract (05-Y1.1)**: a shipped prompt cites the design of record as
+``the AIDT decision log (Zxx)`` — ids comma-separated where a site carries two, no path and no
+section number (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/08-decisions.md §17 Z77). The
+nine sites that carried ``design §`` keep their surviving ids, and that is asserted on the
+**rendered** text for the same reason as above: an override or a conventions injection can change
+what the agent reads, so a template grep would prove the wrong bytes.
+
 **Three traps this module closes**, each pinned by its own test rather than a comment:
 
 1. *Keys vs paths.* The prompts must now name ``implementation_results_dir``; they must
@@ -765,3 +772,107 @@ def test_the_traceability_default_states_the_roadmap_ownership_rule() -> None:
     assert "None for traceability" in rendered
     assert "Never edit anything under it" in rendered
     assert "docs/tasks" not in rendered
+
+
+# --------------------------------------------------------------------------- #
+# The settled decision-log citation form (05-Y1.1, §7.1 and §17 Z77)
+# --------------------------------------------------------------------------- #
+
+#: The three prompts that carried a `design §` reference, at the arity their stage passes
+#: (``aidw/stage_registry.py``: `P1` phase/epic/task, the task reviewer its prompt file, the
+#: test stage none), with the surviving decision ids in **document order** — one entry per site,
+#: the last `task-prompt.md` entry carrying the two ids that site cites. The nine values are the
+#: hand-calculated mapping: six in `task-prompt.md` (Z59, Z70, Z13, Z59, Z59, and Z59/Z61), two
+#: in `task-review.md` (Z59 twice) and one in `test.md` (Z59).
+DECISION_LOG_ARITY: Mapping[str, tuple[str, ...]] = {
+    "task-prompt.md": ("03", "E4", "E4.1"),
+    "task-review.md": ("docs/task-prompts/03-E4.1-prompt.md",),
+    "test.md": (),
+}
+
+DECISION_LOG_SITES: Mapping[str, tuple[str, ...]] = {
+    "task-prompt.md": ("Z59", "Z70", "Z13", "Z59", "Z59", "Z59, Z61"),
+    "task-review.md": ("Z59", "Z59"),
+    "test.md": ("Z59",),
+}
+
+#: §7.1's settled form: the phrase, then the surviving id(s) and nothing else. Matching the
+#: whole parenthetical is what forbids a path or a section number inside the citation; the
+#: template's double parenthesis (`(… the AIDT decision log (Z59))`) is the owner's bytes, so
+#: the outer one is outside this pattern and never “tidied”.
+_DECISION_LOG = re.compile(r"the AIDT decision log \((?P<ids>Z\d+(?:, Z\d+)?)\)")
+
+#: A section reference directly after a site (`… (Z59), §8.1`) reintroduces the form this
+#: task removes, so the site's tail is checked for it rather than only its own span.
+_SECTION_AFTER_SITE = re.compile(r"^\s*\)?\s*,?\s*§")
+
+#: A repo-relative path directly after a site (`… (Z59), docs/specs/...`) is the rejected
+#: repointing form in disguise, so reject it even when the decision-log span itself is correct.
+_PATH_AFTER_SITE = re.compile(r"^\s*\)?\s*,?\s*`?[^)\n]*/")
+
+
+def _decision_log_ids(text: str) -> tuple[str, ...]:
+    """Every decision id in ``text``, in document order — no site can hide an id outside the form."""
+    return tuple(re.findall(r"\bZ\d+\b", text))
+
+
+def _dropped_or_dangling(text: str) -> list[str]:
+    """The ways ``text`` breaks the settled form, collected rather than raising on the first.
+
+    A reintroduced ``design §``, a section reference trailing a site, and a decision id
+    outside that form are distinct regressions, and a fail-closed guard has to see each one.
+    """
+    problems: list[str] = []
+    if "design §" in text:
+        problems.append("`design §` reappeared")
+    sites = list(_DECISION_LOG.finditer(text))
+    for site in sites:
+        tail = text[site.end() :]
+        if _SECTION_AFTER_SITE.match(tail):
+            problems.append(f"section number beside {site.group(0)}")
+        if _PATH_AFTER_SITE.match(tail):
+            problems.append(f"path beside {site.group(0)}")
+    formed = [token for site in sites for token in site.group("ids").split(", ")]
+    if _decision_log_ids(text) != tuple(formed):
+        problems.append("a decision id sits outside the settled form")
+    return problems
+
+
+@pytest.mark.parametrize("name", sorted(DECISION_LOG_SITES))
+def test_every_design_reference_renders_as_the_settled_decision_log_form(name: str) -> None:
+    """Nine sites render as `the AIDT decision log (Z…)` with exactly their surviving ids.
+
+    Asserted on the rendered prompt, never the template (§7.3): a repo override or the
+    conventions injection can change the bytes the agent reads. The ordered tuple is what
+    fails a dropped or changed id, and the flattened-id equality is what fails an id that
+    survived somewhere outside the form.
+    """
+    rendered = render_prompt_file(_path(name), DECISION_LOG_ARITY[name])
+
+    assert tuple(_DECISION_LOG.findall(rendered)) == DECISION_LOG_SITES[name], name
+    assert _decision_log_ids(rendered) == tuple(
+        token for site in DECISION_LOG_SITES[name] for token in site.split(", ")
+    ), name
+    assert _dropped_or_dangling(rendered) == [], name
+
+
+def test_the_decision_log_guard_rejects_the_old_form_a_section_and_a_stray_id() -> None:
+    """The guard is live: it catches what Requirement 1 removes, not just today's tree.
+
+    A regression that reintroduces the dangling `design §` form, keeps a section number beside
+    a site, or leaves a decision id outside the settled form must fail — an extractor that only
+    found today's nine sites would pass each of them. A *dropped* id is caught by the mapping
+    equality above, which knows the hand-calculated nine-site list.
+    """
+    assert _dropped_or_dangling("carries one (design §17 Z59).") != []
+    assert _dropped_or_dangling("nothing (the AIDT decision log (Z59)), §8.1.") != []
+    assert _dropped_or_dangling("nothing (the AIDT decision log (Z59)), §8.1).") != []
+    assert _dropped_or_dangling(
+        "nothing (the AIDT decision log (Z59)), docs/specs/08-decisions.md §17)."
+    ) != []
+    assert _dropped_or_dangling(
+        "nothing (the AIDT decision log (Z59), `docs/specs/08-decisions.md`)."
+    ) != []
+    assert _dropped_or_dangling("kept Z59 outside the form") != []
+    assert _dropped_or_dangling("nothing (the AIDT decision log (Z59)).") == []
+    assert _dropped_or_dangling("both (the AIDT decision log (Z59, Z61)).") == []

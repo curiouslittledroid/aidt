@@ -187,7 +187,7 @@ the owner settled it once — neutral prose naming the log with no path — beca
 is a product-contract decision rather than copy-editing. The entry's `Notes` below carries the
 settlement; the decision row and the stated convention are that entry's own deliverable.
 
-- [ ] **Y1.1. Decide how a shipped prompt cites the design of record, and apply it** (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/03-gates-and-prompts.md §7.3, docs/specs/08-decisions.md §17)
+- [x] **Y1.1. Decide how a shipped prompt cites the design of record, and apply it** (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/03-gates-and-prompts.md §7.3, docs/specs/08-decisions.md §17)
   - Done when: every `design §` reference in `prompts/task-prompt.md` and
     `prompts/task-review.md` and in the test prompt is replaced by the settled form — neutral
     prose naming the decision log with no path — applied identically to all nine rather than

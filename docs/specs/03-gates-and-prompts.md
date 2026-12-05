@@ -63,6 +63,15 @@ it does not override falls back to the toolkit default. `prompts/scripts/` stays
 in every case: the helper scripts are GitHub bookkeeping, not repo-specific, and a target repo
 has no scripts tree to shadow them with.
 
+A shipped prompt cites the design of record as **`the AIDT decision log (Zxx)`** — the surviving
+decision ids comma-separated where a site carries two, with **no path and no section number**
+(settled in §17 Z77). The form is neutral prose naming the log, because a prompt is rendered into
+a *target* repo: a path into this repository's document set would dangle there or, where the
+target has its own `docs/specs/`, resolve into the target's own documents, while the ids name the
+rows in `docs/specs/08-decisions.md` §17 that carry the maintainer trail. `prompts/test.md`,
+`prompts/task-prompt.md` and `prompts/task-review.md` carry the form today, and
+`tests/test_prompt_neutrality.py` asserts it on the **rendered** text (§7.3), never the template.
+
 ### 7.2 Frozen GitHub contracts (D5)
 
 Some strings in this tree are **already written into live GitHub issues** in Mythical Forge, the
