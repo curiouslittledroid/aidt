@@ -182,19 +182,21 @@ Nine references of the form `design §17 Zxx` sit inside three prompts that ship
 repo — the task authoring prompt, the task review prompt and the test prompt — added with the
 Z59 work as the rationale trail for rules those prompts state. A target repo can resolve none
 of them: the design of record is the toolkit's own document set, at a path a target repo does
-not have. They must be repointed, made neutral, or dropped, and which one is a product-contract
-decision rather than copy-editing, so it is settled once here and recorded.
+not have. Repointing them, making them neutral, and dropping them were the three candidates, and
+the owner settled it once — neutral prose naming the log with no path — because which one it is
+is a product-contract decision rather than copy-editing. The entry's `Notes` below carries the
+settlement; the decision row and the stated convention are that entry's own deliverable.
 
 - [ ] **Y1.1. Decide how a shipped prompt cites the design of record, and apply it** (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/03-gates-and-prompts.md §7.3, docs/specs/08-decisions.md §17)
   - Done when: every `design §` reference in `prompts/task-prompt.md` and
-    `prompts/task-review.md` and in the test prompt either names a resolvable location or is
-    neutral prose, with one chosen form applied to all nine rather than decided per line; the
-    chosen form is stated once, in the convention section named in Deliverable, so the next
-    prompt edit follows it instead of re-deciding; no shipped prompt tells a target repo to
-    read a path only this checkout has, unless the decision row named in Deliverable says
-    that is intended and why; the rationale each reference carried still gets a maintainer to
-    the decision, the decision id surviving even where the path does not; and the five gates
-    above are green.
+    `prompts/task-review.md` and in the test prompt is replaced by the settled form — neutral
+    prose naming the decision log with no path — applied identically to all nine rather than
+    decided per line; the settled form is stated once, in the convention section named in
+    Deliverable, so the next prompt edit follows it instead of re-deciding; the rationale each
+    reference carried still gets a maintainer to the decision, the decision id surviving even
+    where the path does not; no shipped prompt names a path into the toolkit's own document
+    set, or a section number of it, and none tells a target repo to read a path only this
+    checkout has; and the five gates above are green.
   - Deliverable: `prompts/task-prompt.md`, `prompts/task-review.md` and the test prompt (the
     nine references), docs/specs/03-gates-and-prompts.md §7.1 (the stated convention),
     docs/specs/08-decisions.md §17 (the row recording the choice), and the tests below.
@@ -202,12 +204,19 @@ decision rather than copy-editing, so it is settled once here and recorded.
     not by grepping the template), `tests/test_prompt_workflow_rendering.py` (render arity is
     unchanged), and `tests/test_conventions_injection.py` if a prompt gains or loses a
     convention channel.
-  - Notes: All nine are §17 decision ids — Z59 six times, Z70 once, Z13 once, plus one §8.1
-    reference — so the decision is narrow and the work is what the decision implies. Three
-    candidate answers, to be settled rather than defaulted: (a) the full path, accurate inside
-    the toolkit and dangling in a target repo; (b) neutral prose naming the log without a path,
-    which keeps the trail for a maintainer and never lies to a target repo; (c) drop the
-    reference and keep only the rule, losing the trail. This is a task rather than a drive-by
+  - Notes: All nine are §17 decision ids — Z59 six times, Z70 once, Z13 once, plus one workflow
+    section — so the decision is narrow and the work is what the decision implies. **Settled by
+    the owner (2026-12-05): the second candidate — neutral prose naming the log with no path.**
+    Each reference becomes `the AIDT decision log (Z59)`, the ids comma-separated where a site
+    carries two (`the AIDT decision log (Z59, Z61)`), with no path and no section number because
+    a target repo has the log in neither form. The nine sites are six in
+    `prompts/task-prompt.md` — one of them inside the `Prompt Format` template, so it renders
+    into every generated prompt — two in `prompts/task-review.md`, and one in the test prompt.
+    Rejected: the full path, which dangles in every target repo, resolves *into* a target's own
+    spec directory when that repo declares one, and puts into nine lines of product contract a
+    filename the spec refactor calls an implementation detail; and dropping the reference down
+    to a bare id, which loses the maintainer trail this entry's Done-when requires and leaves a
+    reader an id it cannot identify. This is a task rather than a drive-by
     edit because AGENTS.md is explicit that editing a prompt is a behaviour change, not
     copy-editing: nine lines of prompt text is nine lines of the product contract, and it does
     not belong inside a documentation refactor. Three constraints found while authoring
