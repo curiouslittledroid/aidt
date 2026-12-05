@@ -421,11 +421,7 @@ Rules for the questions:
   and the exact texts to apply. Keep the header's verdict line — it describes the tree the pass
   judged — and add `- Decision: <option> — <one line>` plus what clears the verdict ("merge the
   amendment and the entry correction; the entry is then READY").
-- **Do not apply what the answer does not license**, and never apply the roadmap entry: §5's rule
-  and `I7`'s ownership do not soften because the owner spoke. When the owner says "make the
-  changes" to the spec, the maximum is the amendments the report proposed — a `design.md` §17 row,
-  a `docs/chain-contract.md` §N paragraph, the entry text — on a **branch**, committed there, never
-  on `main`, never pushed, never merged, with the files and the commit named back to the owner.
+- **Update any relevant documents**, and commit the chang in the current branch.
 - **If the answer is "not yet"**, leave the report as written and say the verdict stands.
 - **On a later re-run**, re-derive the decision section from the tree: if the spec now carries the
   rule, say so and record that the earlier decision was applied instead of asking again.
