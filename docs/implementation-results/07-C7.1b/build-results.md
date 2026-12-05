@@ -3,7 +3,7 @@
 **Branch:** `07-C7.1b`
 **Date:** 2026-12-05
 **Spec:** Design §§3, 8.6, 14, 17
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #244 — https://github.com/curiouslittledroid/aidt/pull/244
 
 ## Summary
 
