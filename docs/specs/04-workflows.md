@@ -58,6 +58,24 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   `Design 09` matches `## 9`, never an exact string), and treats a section as non-empty only
   when at least one non-blank, non-heading line follows its heading before the next heading of
   equal-or-higher level — a bare `<NAME>.md` ref asks only that the file locate uniquely.
+  A document citation has **two forms** (G1.4, roadmap-format.md §8.2): a backticked code span
+  whose text contains a `/` and ends in `.md` names exactly that repo-relative path, one
+  non-overlapping token whose closing backtick both ends it and starts the section window — so
+  the span never also yields its last space-delimited segment or an inner `Design N` token, and
+  a `§N` after it is checked inside that file — while a token with no `/` keeps the
+  unique-basename search. That search now enumerates what git keeps (tracked plus
+  untracked-but-not-ignored, in one spawn per preflight rather than one per token) instead of
+  walking the disk, so a gitignored build cache holding a second copy of a cited filename
+  cannot turn a correct citation into an ambiguity, while `.git`, `.venv` and `node_modules`
+  stay pruned by filtering that list, so even a tracked file under one of them stays pruned; a
+  document that is both untracked and ignored is unlocatable, which is the correct reading of
+  "a citation names something the repo has". A path token that is absolute, carries a `..`
+  component (which can escape the target root, so it is refused rather than normalised) or
+  names no file is a gap naming the path, never a fallback to a basename search. The two
+  unlocatable causes are reported **distinctly**, because their repairs differ: absent names
+  the token and the root searched, ambiguous names the token and every candidate path it
+  matched, sorted and repo-relative — and the `P2` bundle renders the same two strings from
+  the same enumerator, so bundle and preflight cannot disagree.
   With the optional `paths.specs_dir` declared (G1.3), `Design N` names a *document*: it
   resolves to the one file sitting directly in that directory whose filename carries the
   `Design <number> - ` prefix (a flat scan, no recursion), with the numbers compared

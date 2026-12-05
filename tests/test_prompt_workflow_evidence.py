@@ -12,6 +12,7 @@ import pytest
 
 from aidw import git, state
 from aidw.paths import TargetRepo
+from aidw.roadmap import RoadmapTask
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
@@ -556,3 +557,74 @@ def test_l33_snapshot_writer_copies_the_prompt_verbatim(tmp_path: Path) -> None:
     assert destination.read_text(encoding="utf-8") == body
     # Read-only: the writer never rewrites the source prompt.
     assert prompt.read_text(encoding="utf-8") == body
+
+
+# ---------------------------------------------------------------------------
+# G1.4 — the bundle's cited-specs section shares the preflight's two messages
+#        (docs/specs/04-workflows.md §8.1, roadmap-format.md §8.2; docs/specs/08-decisions.md §17 Z76)
+# ---------------------------------------------------------------------------
+
+
+def test_g14_the_bundle_renders_the_same_absent_and_ambiguous_messages(
+    tmp_path: Path,
+) -> None:
+    """One wording per cause, byte-identical across the bundle and the preflight.
+
+    Both readers enumerate through ``_cited_specs``, so the two must not spell the same
+    failure differently — the old split (``unavailable — could not locate the file uniquely``
+    beside ``could not locate the cited file uniquely``) is what made an absent citation read
+    as a duplicate. One fixture carries both causes, on a real git repo, so the bundle's
+    section is read from the git-aware enumeration as well.
+    """
+    entry_line = (
+        "- [ ] **E4.1. Both causes** (EXTRACTION.md §3.1, "
+        "`docs/specs/Missing Thing.md` §2)"
+    )
+    _make_control_repo(
+        tmp_path,
+        files={
+            "docs/tasks/03 - Test Phase.md": (
+                "# Phase 3: Test Phase\n\n## Epic E4: Defensive Combat\n\n"
+                f"{entry_line}\n"
+                "  - Done when: the effect is fixed.\n"
+            ),
+            "docs/archive/EXTRACTION.md": "# A\n\n## 3.1 Section\n\nProse.\n",
+            "docs/migration/EXTRACTION.md": "# B\n\n## 3.1 Section\n\nProse.\n",
+        },
+    )
+    repo = TargetRepo.resolve(tmp_path)
+    entry = RoadmapTask(
+        phase="03",
+        epic="E4",
+        task="E4.1",
+        title="Both causes",
+        done=False,
+        file="03 - Test Phase.md",
+        line=5,
+        citations=[],
+    )
+
+    absent = f"no such file under the repository root {tmp_path}"
+    ambiguous = (
+        "ambiguous under the repository root "
+        f"{tmp_path}: `docs/archive/EXTRACTION.md`, `docs/migration/EXTRACTION.md`"
+    )
+    gaps = prompt_workflow._spec_feasibility_gaps(repo, entry, entry_line, "")
+    assert gaps == [
+        f"EXTRACTION.md → {ambiguous}",
+        f"docs/specs/Missing Thing.md → {absent}",
+    ]
+
+    bundle = prompt_workflow._render_evidence_bundle(
+        stage="task-review-1",
+        repo=repo,
+        entry=entry,
+        entries=[entry],
+        rel="docs/task-prompts/03-E4.1-prompt.md",
+        roadmap_dir="docs/tasks",
+    )
+    section = bundle.split("## Cited spec sections", 1)[1].split(
+        "## Prerequisites", 1
+    )[0]
+    lines = [line for line in section.splitlines() if line.strip()]
+    assert lines == [f"- {gap}" for gap in gaps]

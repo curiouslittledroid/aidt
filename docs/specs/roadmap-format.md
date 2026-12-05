@@ -351,21 +351,59 @@ This channel captures **only** `Design N` tokens. It never captures a filename.
 ### 8.2 `<NAME>.md` doc refs → the prompt stage's cited-specs section
 
 `aidw/workflows/prompt.py:_render_cited_specs` re-reads the entry's task line and the full
-`Done when` block (`_done_when_block`, §6) and recovers markdown filename tokens
-(`[A-Za-z0-9_.\-]+\.md`). Each is rendered with the resolved path and a section when one can be
-determined:
+`Done when` block (`_done_when_block`, §6) and recovers document tokens in **two forms**. Each is
+rendered with the resolved path and a section when one can be determined:
+
+- **Path form** (G1.4): a backticked code span whose text contains a `/` and ends in `.md`
+  names exactly that repo-relative path, e.g. `` `docs/specs/Intent Parser Output
+  Contract.md` ``. The span is one token that covers its own closing backtick, so the text the
+  cited-specs section prints is the path *without* the backticks, one non-overlapping match
+  that never also yields the span's last space-delimited segment (`Contract.md`) or an inner
+  `Design 04` token. The section window starts after the closing backtick, so a `§N` written
+  there is checked inside that file.
+- **Basename form**: a token with no `/` (`EXTRACTION.md`) keeps the unique-basename search.
+  That search enumerates what git keeps — tracked (`git ls-files --cached`) plus
+  untracked-but-not-ignored (`git ls-files --others --exclude-standard`) — enumerated once per
+  preflight, never once per token, so a gitignored build cache holding a second copy of a cited
+  filename cannot make a correct citation ambiguous. `.git`, `.venv` and `node_modules` stay
+  pruned by filtering that list, not by asking gitignore, so a *tracked* file under one of them
+  is unsearchable too. A document that is both untracked and ignored is therefore
+  unlocatable — a citation names something the repo has.
+
+For either form:
 
 - a literal `§N`/`§N.M` after the token is used as the section;
 - otherwise a `D<nn>` decision id after the token is mapped to the section number of the
   located file's own heading that names that decision;
-- a token that cannot be located uniquely under the target root renders as `unavailable — could
-  not locate the file uniquely` rather than being guessed;
 - the literal token `design.md` is skipped (the `Design N` channel already covers it).
+
+A document token that does not resolve is reported with one of **two distinct messages**, never
+collapsed into one (their repairs differ):
+
+- **absent** — `no such file under the repository root <root>`: the token is not a file the
+  search enumerated. A bad *path* is refused here too, never retried as a basename search — an
+  absolute path token, a path carrying a `..` component (which can escape the target root, so
+  the exact-path form refuses it rather than normalising it, even when it exists on disk) and a
+  path that names no file are all absent.
+- **ambiguous** — ``ambiguous under the repository root <root>: `<candidate>`, `<candidate>` ``:
+  several files carry that basename, and every candidate is listed repo-relative and sorted.
+
+The preflight's exit-3 refusal and the `P2` evidence bundle (`aidw/workflows/prompt.py:
+_spec_feasibility_gaps` / `_render_cited_specs`) render both strings from the same `_CitedSpec`
+fields — `cause` and `candidates` — so the bundle and the preflight cannot disagree about a
+cited document any more than about the documents themselves.
 
 So the reference style is one parenthesised detail on the task line, naming both channels:
 
 ```text
 - [ ] **E1.1. TargetRepo resolution (D19)** (Design 12, EXTRACTION.md §3.1)
+```
+
+and a document whose filename contains spaces is cited by its backticked path, so the section
+that follows it is checked in that file:
+
+```text
+- [ ] **E1.2. Intent parser output** (`docs/specs/Intent Parser Output Contract.md` §4.2)
 ```
 
 `RoadmapTask.citations` for that entry is `["Design 12"]` — the `EXTRACTION.md` ref lives only

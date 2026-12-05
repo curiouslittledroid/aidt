@@ -2152,3 +2152,95 @@ def test_x32_decision_row_records_the_cli_and_resume_transparency_decisions() ->
     # This task's row is the new one, never a reused old id.
     assert "`Z27`" in row
     assert not row.startswith("| Z26 |")
+
+
+def test_g14_section_81_states_the_path_form_and_both_messages() -> None:
+    """G1.4: §8.1 states the path citation, the git enumeration and the distinct messages.
+
+    Without it a later reader would keep the single "could not locate" string (so an absent
+    citation reads as a duplicate) and keep walking the disk for a basename (so a gitignored
+    cache copy makes a correct citation ambiguous).
+    """
+    block = " ".join(_section_81_block(_design_md()).split())
+
+    assert "backticked code span" in block
+    assert "contains a `/`" in block
+    assert "non-overlapping token" in block
+    assert "inner `Design N` token" in block
+    assert "unique-basename search" in block
+    assert "what git keeps" in block
+    assert "one spawn per preflight" in block
+    assert "gitignored build cache" in block
+    assert "`.git`, `.venv` and `node_modules`" in block
+    assert "both untracked and ignored is unlocatable" in block
+    assert "`..`" in block
+    assert "never a fallback to a basename search" in block
+    assert "reported **distinctly**" in block
+    assert "absent names the token and the root searched" in block
+    assert "sorted and repo-relative" in block
+    assert "same two strings" in block
+
+
+def test_g14_decision_row_records_the_path_form() -> None:
+    """G1.4: exactly one §17 row records the task, its files and its prompt-fixed choices.
+
+    Matched by task id + wording, never by a ``Z`` number: ``docs/aidw/conventions.md``
+    forbids reusing or renumbering an id, so this pin must not pin the number.
+    """
+    decisions = _section(_design_md(), "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if re.match(r"^\| Z\d+ \|", line)
+        and "05-G1.4" in line
+        and "`_DOC_PATH_TOKEN_RE`" in line
+        and "absent" in line
+        and "ambiguous" in line
+    ]
+    assert len(rows) == 1, f"expected exactly one 05-G1.4 decision row, found {len(rows)}"
+    row = rows[0]
+    # The token rule, the path branch and the cause-carrying dataclass.
+    assert "`_CITATION_TOKEN_RE`" in row
+    assert "one non-overlapping match" in row
+    assert "`Design 04`" in row
+    assert "`_locate_doc`" in row
+    assert "`_CitedSpec`" in row
+    assert "`_unlocated_message(cited, root)`" in row
+    # Both consumers render the same bytes from the same fields.
+    assert "`_spec_feasibility_gaps`" in row
+    assert "`_render_cited_specs`" in row
+    assert "`_cited_specs`" in row
+    assert "`cause`" in row and "`candidates`" in row
+    # The git enumeration and its one-spawn hoist.
+    assert "`git ls-files --cached" in row
+    assert "hoisted out of the" in row
+    assert "filtering that list rather than by" in row
+    # The prompt-fixed refusal precedence (requirement 3) travels with the row.
+    assert "**before** existence" in row
+    assert "refused rather than normalised" in row
+    # The §14 confirmation is recorded instead of a wording change.
+    assert "docs/specs/06-configuration.md §14" in row
+    assert "needs no wording change" in row
+    # The prompt-fixed decisions travel with the row (Z2/Z9/Z11's precedent).
+    assert "Prompt-fixed decisions" in row
+    for decision in ("(a)", "(b)", "(c)", "(d)"):
+        assert decision in row, decision
+    # The spec sections and the touched set are named, so the contract tests are findable.
+    for cited in (
+        "docs/specs/04-workflows.md §8.1",
+        "docs/specs/08-decisions.md §17",
+        "`docs/specs/roadmap-format.md` §8.2",
+    ):
+        assert cited in row, cited
+    for path in (
+        "aidw/workflows/prompt.py",
+        "tests/test_prompt_workflow_cited_specs.py",
+        "tests/test_prompt_workflow_evidence.py",
+        "tests/test_roadmap_format.py",
+        "tests/test_design_doc.py",
+    ):
+        assert path in row, path
+    # No §17 id is reused: every Z id appears exactly once (``docs/aidw/conventions.md``).
+    ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
+    duplicates = sorted({identifier for identifier in ids if ids.count(identifier) > 1})
+    assert duplicates == [], f"reused §17 decision ids: {duplicates}"
