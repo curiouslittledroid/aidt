@@ -3,7 +3,7 @@
 **Branch:** `05-Y1.1`
 **Date:** 2026-12-05
 **Spec:** `docs/specs/03-gates-and-prompts.md` §7.1, §7.3; `docs/specs/08-decisions.md` §17
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #252 — https://github.com/curiouslittledroid/aidt/pull/252
 
 ## Summary
 
