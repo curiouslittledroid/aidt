@@ -3,7 +3,7 @@
 **Branch:** `07-C6.2`
 **Date:** 2026-12-05
 **Spec:** `docs/chain-contract.md` §6 (Preconditions and `on_unmet`), §10 (Exit codes), §11 (CLI surface), §13 (Output); `design.md` §8.6 (chain layer invariants I1/I2), §17 (Z66, Z67)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #238 — https://github.com/curiouslittledroid/aidt/pull/238
 
 ## Summary
 
