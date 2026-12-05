@@ -36,7 +36,7 @@ The workflow groups in scope:
 | Code review + issue creation | `aidw review` | R1 code review, R2 publish findings as GitHub issues |
 | Review-follow-up approval | `aidw approve-followups` | A1 approve, without the fix loop |
 | Issue fixing | `aidw fix` | A1 approval + bounded fix/test/re-review loop (F1–F4) |
-| Chains | `aidw run` | `task-to-pr`, `review-and-fix`, `prompt-to-fix` |
+| Chains | `aidw run` | a target-declared `chains:` block; `chains.example.yaml` is the reference |
 | Inspection / primitives | `aidw tasks`, `agents`, `runs`, `prompts`, `config`, `worktree`, `gate`, `doctor`, `exec` | §14 |
 
 The groups were derived from an earlier human-run workflow document that lived in the product
