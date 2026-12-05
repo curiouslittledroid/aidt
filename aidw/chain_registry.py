@@ -9,11 +9,12 @@ block of a target config into frozen :class:`ChainDefinition` models, or into th
 ``Issue`` per violation that makes a caller print :func:`aidw.config.format_issues` and
 stop at exit 2. It implements design §§8.6, 12.1 and §17 Z38/Z40 (the rules Z41 records the
 implementation of) against
-``docs/chain-contract.md`` §§3–7.2 — the step types and their per-type key allowlists
+``docs/chain-contract.md`` §§3–7.3 — the step types and their per-type key allowlists
 (§3), typed inputs (§4.1), the three token forms and their shape rules (§5.1–§5.4),
-preconditions (§6) and the closed set of four workflow gate names (§7.2) — and, since
-07-C3.2, §4.2's rule that every ``args:`` key is validated against the workflow's real
-``run()`` signature (design §17 Z42).
+preconditions (§6), the closed set of four workflow gate names with their three policy
+values (§7.2) and the protected-gate rule enforced at load (§7.3) — and, since 07-C3.2,
+§4.2's rule that every ``args:`` key is validated against the workflow's real ``run()``
+signature (design §17 Z42).
 
 **The ``args:`` key set is derived, never curated** (§4.2, design §17 Z42): a ``workflow``
 step's every ``args:`` key must be a keyword parameter of that workflow's ``run()`` minus
@@ -65,8 +66,12 @@ Three rules worth stating because a lenient validator is the tempting mistake:
   loader would silently drop, so each is one issue on ``chains.<name>.steps[i].<field>``.
 * **``gates`` and ``gate`` are different things** (§7.1/§7.2). A ``gate`` step's value is
   the chain's own free-form checkpoint name — ``gate: merge-check`` is valid — so no
-  vocabulary or emptiness check is applied to it; only a ``workflow`` step's ``gates`` keys
-  are checked, against :data:`GATE_NAMES`.
+  vocabulary or emptiness check is applied to it; only a ``workflow`` step's ``gates``
+  **keys and values** are checked, against :data:`GATE_NAMES` and :data:`GATE_POLICIES`.
+  An ``approve`` on one of the three protected gates is then refused **here, at load**
+  (§7.3, design §17 Z34/Z48) unless the config declares the repo-wide
+  ``allow_unattended_gates: true`` lever: the engine receives an already-validated
+  definition, so an engine-side check would run after the chain record existed.
 * **Token *shape* is a load-time rule** (§5.2, Z40): a malformed token, a token embedded in
   a larger literal, an undeclared ``$input``, a forward/self step reference and a
   ``workflow`` step's output key are all refused here, before a chain record or a worktree
@@ -75,8 +80,10 @@ Three rules worth stating because a lenient validator is the tempting mistake:
 Boundaries deliberately left to later tasks: C3.2 validates ``args:`` **keys** only (never
 resolves their values — exit 4 is the engine's, C4.2/C4.3); C3.3 owns the ``--set`` string
 only, never its ``path`` resolution; C5.2 owns a ``script`` step's ``artifacts:`` map, whose
-shape is accepted verbatim here; C5.3 owns ``gates`` **values** and the protected-gate
-rule's enforcement, whose predicate 07-C3.4 already provides here.
+shape is accepted verbatim here. 07-C5.3 is no longer a boundary: this module validates
+``gates`` **values** and enforces the protected-gate rule, through the one predicate
+07-C3.4 provided here (:func:`approved_protected_gates`), so the loader's refusal and
+``aidw doctor``'s WARN cannot drift.
 The error hierarchy is mirrored from ``stage_registry``'s: every *config* violation is a
 returned ``Issue``, and the raise sites are :func:`_workflow_run`'s missing-mapping entry —
 a caller contract violation, not config a repo could fix — and :func:`coerce_input`'s
@@ -166,9 +173,10 @@ BOOL_INPUT_VALUES: Mapping[str, bool] = MappingProxyType(
 
 #: The four workflow gates a ``workflow`` step's ``gates`` policy may name (§7.2). The
 #: deliberate second copy of the workflows' ``GATE``/``GATE_FIX_PR`` constants (they are
-#: pinned against those constants in the module's tests); C5.3 owns the values and the
-#: protected-gate rule's enforcement (:data:`PROTECTED_GATE_NAMES` and
-#: :func:`approved_protected_gates` below are 07-C3.4's shared predicate).
+#: pinned against those constants in the module's tests); 07-C5.3 checks the values
+#: (:data:`GATE_POLICIES`) and enforces the protected-gate rule here, while
+#: :data:`PROTECTED_GATE_NAMES` and :func:`approved_protected_gates` below stay 07-C3.4's
+#: one shared predicate.
 GATE_NAMES: tuple[str, ...] = (
     "approve-task-prompt",
     "approve-implementation-pr",
@@ -184,6 +192,13 @@ GATE_NAMES: tuple[str, ...] = (
 PROTECTED_GATE_NAMES: tuple[str, ...] = tuple(
     name for name in GATE_NAMES if name != "approve-followups"
 )
+
+#: The three values a ``gates:`` entry may carry (``docs/chain-contract.md`` §7.2, 07-C5.3):
+#: ``approve`` compiles into the workflow's ``skip_gates``, ``deny`` into ``deny_gates`` and
+#: ``ask`` into neither (the workflow keeps its own `--yes`/interactive semantics). The match
+#: is the **literal string**, never case-folded and never coerced, so ``true``, ``Approve``
+#: or a nested mapping is one exit-2 issue rather than a policy.
+GATE_POLICIES: tuple[str, ...] = ("approve", "deny", "ask")
 
 #: The nine ``run()`` keyword parameters the **engine** assigns, never config (§4.2, Z42):
 #: the three roots (resolved by the engine, and no §5.1 token form can produce a
@@ -330,14 +345,18 @@ class ChainDefinition:
 
 
 class _HasChains(Protocol):
-    """The one attribute :func:`load_chains` reads from the target config.
+    """What :func:`load_chains` reads from the target config: the block and the lever.
 
     A structural protocol rather than ``aidw.target_config.TargetConfig`` so this module
     imports no target-config module (the direction ``target_config``'s own docstring
-    fixes) and so a code-built stand-in is accepted.
+    fixes) and so a code-built stand-in is accepted. ``allow_unattended_gates`` is the
+    repo-wide protected-gate lever (07-C3.4/07-C5.3, contract §7.3) and is read with
+    :func:`getattr`, so a stand-in that carries no such attribute at all means *unset* —
+    refuse — rather than raising ``AttributeError``.
     """
 
     chains: Any
+    allow_unattended_gates: bool | None
 
 
 # --------------------------------------------------------------------------- #
@@ -465,17 +484,18 @@ def approved_protected_gates(gates: Mapping[str, Any]) -> tuple[str, ...]:
     is approvable by config unconditionally (decision I1), while the other three are
     refused at load unless the repo sets ``allow_unattended_gates: true`` — and then draw
     one ``aidw doctor`` WARN each. This is the **one shared predicate** Z34/Z47 require: the
-    doctor's warning and C5.3's load-time refusal both call it, so they cannot drift.
+    doctor's warning and :func:`_parse_gates`' load-time refusal both call it, so they
+    cannot drift.
 
     ``gates`` is a loaded :attr:`StepDefinition.gates` (or the declared mapping the loader
-    will store there); only the literal string ``"approve"`` counts, because ``gates:``
-    *values* are C5.3's to validate and ``ask``/``deny``/anything else never widens the
+    will store there); only the literal string ``"approve"`` counts, so ``ask``/``deny`` —
+    and any other value :func:`_parse_gates` refuses as a policy — never widens the
     boundary. The result is gate-level, not a boolean, so a WARN or a refusal can name the
     gate; it is in :data:`GATE_NAMES` order (``PROTECTED_GATE_NAMES``' order) and empty
     when the step approves none — a step approving two protected gates yields both.
 
-    Pure: reads ``gates`` only, with no config/flag access (the flag's value is C5.3's
-    question, never this predicate's), no I/O, no new import.
+    Pure: reads ``gates`` only, with no config/flag access (the lever's value is the
+    caller's question, never this predicate's), no I/O, no new import.
     """
     return tuple(
         name
@@ -558,10 +578,23 @@ def load_chains(
     :func:`aidw.target_config.load_and_resolve`'s ``(None, issues)`` fail-closed pair. One
     violation is one issue, and a chain with an issue is never returned shortened.
 
+    ``config.allow_unattended_gates`` is the repo-wide lever ``docs/chain-contract.md``
+    §7.3 makes the **only** thing that licenses ``approve`` on the three protected gates
+    (07-C5.3, design §17 Z34/Z48). It is read tolerantly — ``getattr`` with a ``None``
+    default — because a stand-in config may simply not carry the attribute, and absent must
+    mean *unset* (refuse), never ``AttributeError``. Only the literal ``True`` licenses:
+    ``False``, ``None`` and a wrong-typed value all refuse, which is what "declared-only"
+    means for this key.
+
     Pure: the declared mapping is only read (never mutated), nothing is imported from a
     workflow or target-config module, and no filesystem or process is touched.
     """
     declared = config.chains
+    # The one licence read in the module (contract §7.3, Z48): the literal `True` and
+    # nothing else. `getattr` is deliberate — `tests/test_chain_script_step.py` hands this
+    # loader `SimpleNamespace(chains=…)` stubs, and a bare attribute read would turn that
+    # whole green suite into `AttributeError`.
+    licensed = getattr(config, "allow_unattended_gates", None) is True
     issues: list[Issue] = []
     if declared is None:
         # Absent or bare `chains:`: a normal "no chains declared" state, not a warning
@@ -591,7 +624,7 @@ def load_chains(
                 )
             )
             continue
-        chain, chain_issues = _parse_chain(key, raw_chain, workflows)
+        chain, chain_issues = _parse_chain(key, raw_chain, workflows, licensed)
         issues.extend(chain_issues)
         if chain is not None:
             chains[key] = chain
@@ -602,9 +635,14 @@ def load_chains(
 
 
 def _parse_chain(
-    name: str, raw: Any, workflows: Mapping[str, Any]
+    name: str, raw: Any, workflows: Mapping[str, Any], licensed: bool
 ) -> tuple[ChainDefinition | None, list[Issue]]:
-    """One chain: its key set, its inputs and its steps (§3, §4.1, §4.2)."""
+    """One chain: its key set, its inputs and its steps (§3, §4.1, §4.2).
+
+    ``licensed`` is ``load_chains``' read of the repo-wide ``allow_unattended_gates`` lever
+    and is passed through untouched: whether a protected-gate ``approve`` is allowed is
+    :func:`_parse_gates`' decision (§7.3), never this level's.
+    """
     source = f"chains.{name}"
     issues: list[Issue] = []
     if not isinstance(raw, Mapping):
@@ -622,7 +660,7 @@ def _parse_chain(
             issues.append(Issue(ERROR, source, f"unknown key `{source}.{key}`"))
 
     inputs = _parse_inputs(name, raw.get("inputs"), issues)
-    steps = _parse_steps(name, raw.get("steps"), inputs, workflows, issues)
+    steps = _parse_steps(name, raw.get("steps"), inputs, workflows, licensed, issues)
     if issues:
         return None, issues
     return ChainDefinition(name=name, inputs=inputs, steps=steps), issues
@@ -701,6 +739,7 @@ def _parse_steps(
     raw: Any,
     inputs: Mapping[str, ChainInput],
     workflows: Mapping[str, Any],
+    licensed: bool,
     issues: list[Issue],
 ) -> tuple[StepDefinition, ...]:
     """``steps:`` — an ordered list of exactly-one-type steps, then their tokens (§3, §5)."""
@@ -720,7 +759,7 @@ def _parse_steps(
     records: list[StepDefinition | None] = []
     first_seen: dict[str, int] = {}
     for index, entry in enumerate(raw):
-        step = _parse_step(chain, index, entry, first_seen, workflows, issues)
+        step = _parse_step(chain, index, entry, first_seen, workflows, licensed, issues)
         records.append(step)
 
     _check_step_tokens(chain, records, inputs, issues)
@@ -733,6 +772,7 @@ def _parse_step(
     entry: Any,
     first_seen: dict[str, int],
     workflows: Mapping[str, Any],
+    licensed: bool,
     issues: list[Issue],
 ) -> StepDefinition | None:
     """One step's type, id, per-type key set and per-type values (§§3.1–3.3, §4.2, §6)."""
@@ -785,15 +825,18 @@ def _parse_step(
     gates: Mapping[str, Any] = MappingProxyType({})
     script: Mapping[str, Any] | None = None
     if step_type == "workflow":
+        # The step's name for a message: an invalid `id` is its own issue, and the gate/args
+        # refusals still have to name *something* identifiable on a broken step.
+        label = step_id if isinstance(step_id, str) else repr(step_id)
         workflow = _parse_workflow(entry, source, issues)
         args = _parse_args(entry, source, issues)
-        gates = _parse_gates(entry, source, issues)
+        gates = _parse_gates(entry, source, label, licensed, issues)
         if workflow is not None:
             # Only a name that passed the `DEFAULTS` check reaches the mapping lookup, so a
             # renamed workflow is still an `Issue` (exit 2) and never this raise.
             _check_args_keys(
                 workflow,
-                step_id if isinstance(step_id, str) else repr(step_id),
+                label,
                 args,
                 source,
                 workflows,
@@ -979,32 +1022,77 @@ def _check_args_keys(
 
 
 def _parse_gates(
-    entry: Mapping[Any, Any], source: str, issues: list[Issue]
+    entry: Mapping[Any, Any],
+    source: str,
+    step_id: str,
+    licensed: bool,
+    issues: list[Issue],
 ) -> Mapping[str, Any]:
-    """``gates:`` names only the four workflow gates (§7.2); values are C5.3's."""
+    """``gates:`` — the four gates, three policies, and the protected-gate rule (§7.2/§7.3).
+
+    Three checks, one row each in ``docs/chain-contract.md`` §3.1's table and one issue per
+    offending gate on the **bare** ``chains.<chain>.steps[i].gates`` seat: an unknown gate
+    name (§7.2), a value outside :data:`GATE_POLICIES` (§7.2, 07-C5.3 requirement 1) and an
+    ``approve`` on one of the three protected gates without the repo-wide
+    ``allow_unattended_gates: true`` lever (§7.3, requirements 2/3).
+
+    The protected-gate half is the reason this check is **here and not in the engine**: the
+    loader is the one pre-engine validation point, so a refused chain never reaches
+    :func:`aidw.workflows.chain.run_chain` and never writes a chain record (§10). The
+    predicate is 07-C3.4's :func:`approved_protected_gates` — the same function ``aidw
+    doctor`` warns with — never a second spelling of "which gates are protected".
+
+    ``licensed`` is the caller's read of the lever; ``True`` licenses the three protected
+    gates and nothing else (``approve-followups`` never needs it), and ``deny``/``ask`` are
+    accepted for all four with or without it.
+    """
     if "gates" not in entry:
         return MappingProxyType({})
     raw = entry.get("gates")
+    seat = f"{source}.gates"
     if not isinstance(raw, Mapping):
         issues.append(
             Issue(
                 ERROR,
-                f"{source}.gates",
-                f"`{source}.gates` must be a mapping of gate name to policy, "
+                seat,
+                f"`{seat}` must be a mapping of gate name to policy, "
                 f"got {_kind(raw)}",
             )
         )
         return MappingProxyType({})
-    for key in raw:
-        if str(key) not in GATE_NAMES:
+    for key, value in raw.items():
+        name = str(key)
+        if name not in GATE_NAMES:
             issues.append(
                 Issue(
                     ERROR,
-                    f"{source}.gates",
-                    f"unknown gate `{key}` in `{source}.gates`; the four workflow "
+                    seat,
+                    f"unknown gate `{key}` in `{seat}`; the four workflow "
                     f"gates are {_format(GATE_NAMES)}",
                 )
             )
+            continue
+        if value not in GATE_POLICIES:
+            issues.append(
+                Issue(
+                    ERROR,
+                    seat,
+                    f"step `{step_id}`: `{seat}` value for gate `{name}` must be one of "
+                    f"{_format(GATE_POLICIES)}, got {value!r}",
+                )
+            )
+    for gate in approved_protected_gates(raw):
+        if licensed:
+            continue
+        issues.append(
+            Issue(
+                ERROR,
+                seat,
+                f"step `{step_id}`: gate `{gate}` in `{seat}` is a protected gate — "
+                f"`approve` needs the repo-wide `allow_unattended_gates: true` lever "
+                f"(docs/chain-contract.md §7.3; design §17 Z34/Z48)",
+            )
+        )
     return _view(raw)
 
 

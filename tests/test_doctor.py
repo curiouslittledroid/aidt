@@ -1317,6 +1317,10 @@ def test_c22_v3_fails_compat_status_while_target_config_stays_ok(
 # declared block through `load_chains` (FAIL, each issue's dotted path rendered by
 # `format_issues`) and warns once per approving (chain, protected gate). The WARN keeps
 # `run_doctor` at exit 0 and a shape refusal keeps it non-zero.
+#
+# 07-C5.3 makes the loader refuse an unlicensed protected-gate `approve` (§7.3), so the WARN
+# cases re-baseline onto a config that **declares the lever** — the licensed approval is the
+# only one that reaches the WARN — and the unlicensed file is the new FAIL case below.
 
 #: A v2 chain whose single step approves one protected gate, plus the lever's name.
 CHAINS_PROTECTED_CONFIG = (
@@ -1330,6 +1334,10 @@ CHAINS_PROTECTED_CONFIG = (
 )
 
 CHAINS_LEVER = "allow_unattended_gates: true"
+
+#: The same file with the repo-wide lever declared: the approval now **loads**, so C3.4's
+#: WARN (the accepted cost of widening the boundary) is what the `chains` line reports.
+CHAINS_LICENSED_CONFIG = CHAINS_PROTECTED_CONFIG + CHAINS_LEVER + "\n"
 
 
 @pytest.mark.parametrize(
@@ -1428,9 +1436,14 @@ def test_c34_a_bad_pointer_fails_the_chains_line_with_the_discovery_refusal(
 def test_c34_a_protected_gate_approval_warns_naming_chain_gate_and_lever(
     tmp_path: Path, fake_external_clis: None  # noqa: ARG001
 ) -> None:
-    """One WARN naming the chain, the gate and the repo-wide lever; exit stays 0."""
+    """One WARN naming the chain, the gate and the repo-wide lever; exit stays 0.
+
+    Re-baselined by 07-C5.3: the approval only **loads** because the file declares the
+    lever, so the WARN is the operator-facing cost of that line — the loader's refusal is
+    the unlicensed case below, and the two never report the same file.
+    """
     _bare, control = _make_supported(tmp_path)
-    _write_target_config(control, CHAINS_PROTECTED_CONFIG)
+    _write_target_config(control, CHAINS_LICENSED_CONFIG)
 
     checks = collect_checks(explicit=control)
     chains = _named(checks, "chains")
@@ -1444,6 +1457,31 @@ def test_c34_a_protected_gate_approval_warns_naming_chain_gate_and_lever(
     assert _named(checks, "target config").status == OK
     assert _named(checks, "compat status").status == OK
     assert run_doctor(explicit=control) == 0
+
+
+def test_c53_an_unlicensed_protected_gate_approval_fails_the_chains_line(
+    tmp_path: Path, fake_external_clis: None  # noqa: ARG001
+) -> None:
+    """C5.3/§7.3: without the lever the loader refuses, so the line is a **FAIL**, not a WARN.
+
+    Gate impact (`docs/chain-contract.md` §7.3, design §17 Z34/Z48): the `chains` line
+    consumes `load_chains`, so after C5.3 an unlicensed protected-gate `approve` is a
+    refusal naming the dotted seat, the gate and the lever, and `run_doctor` exits non-zero.
+    """
+    _bare, control = _make_supported(tmp_path)
+    _write_target_config(control, CHAINS_PROTECTED_CONFIG)
+
+    checks = collect_checks(explicit=control)
+    chains = _named(checks, "chains")
+
+    assert chains.status == FAIL, chains.detail
+    assert "error: chains.release.steps[0].gates" in chains.detail
+    assert "`approve-implementation-pr`" in chains.detail
+    assert CHAINS_LEVER in chains.detail
+    # The block's shape is the loader's verdict alone: `target config` carries no verdict on
+    # it (Z38 keeps the block verbatim), so the refusal is not double-reported.
+    assert _named(checks, "target config").status == OK
+    assert run_doctor(explicit=control) == 1
 
 
 def test_c34_approve_followups_alone_never_warns(
@@ -1485,7 +1523,8 @@ def test_c34_two_steps_approving_the_same_gate_warn_once(
         "        gates: {approve-implementation-pr: approve}\n"
         "      - id: second\n"
         "        workflow: fix\n"
-        "        gates: {approve-implementation-pr: approve}\n",
+        "        gates: {approve-implementation-pr: approve}\n"
+        f"{CHAINS_LEVER}\n",
     )
 
     chains = _named(collect_checks(explicit=control), "chains")
@@ -1509,7 +1548,8 @@ def test_c34_one_step_approving_two_gates_warns_once_per_gate(
         "    steps:\n"
         "      - id: implement\n"
         "        workflow: implement\n"
-        "        gates: {approve-fix-pr: approve, approve-implementation-pr: approve}\n",
+        "        gates: {approve-fix-pr: approve, approve-implementation-pr: approve}\n"
+        f"{CHAINS_LEVER}\n",
     )
 
     chains = _named(collect_checks(explicit=control), "chains")
@@ -1529,12 +1569,14 @@ def test_c34_the_chains_line_does_not_re_check_the_loader_version_gate(
     """Z47/req 7: the loader's v1 refusal stays on `target config`, never here.
 
     A v1 file's block is still carried and still shaped correctly, so this line validates
-    it and reports OK; re-reporting the version gate would double the loader's one refusal.
+    it and reports the licensed WARN; re-reporting the version gate would double the
+    loader's refusals. The lever's *value* is carried even under a refusing version
+    (declared-only, Z48), which is why the approval is licensed here.
     """
     _bare, control = _make_supported(tmp_path)
     _write_target_config(
         control,
-        CHAINS_PROTECTED_CONFIG.replace("schema_version: 2", "schema_version: 1"),
+        CHAINS_LICENSED_CONFIG.replace("schema_version: 2", "schema_version: 1"),
     )
 
     checks = collect_checks(explicit=control)
@@ -1542,8 +1584,9 @@ def test_c34_the_chains_line_does_not_re_check_the_loader_version_gate(
     chains = _named(checks, "chains")
 
     assert target.status == FAIL
-    assert "`allow_unattended_gates` requires" not in target.detail
+    # Two version refusals, one per declared v2-only key, both on `target config`.
     assert "`chains` requires" in target.detail
+    assert "`allow_unattended_gates` requires" in target.detail
     # The shape is valid and the WARN still fires: the version gate is not re-checked and
     # the flag's value never suppresses the predicate.
     assert chains.status == WARN, chains.detail

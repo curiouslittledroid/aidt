@@ -546,10 +546,13 @@ def _check_chains(root: Path) -> Check:
       approves one of the three **protected** gates draws one WARN per (chain, gate),
       naming the chain, the gate and the repo-wide ``allow_unattended_gates: true`` lever
       that accepts it. The predicate is
-      :func:`aidw.chain_registry.approved_protected_gates`, the same function C5.3's
-      load-time refusal will call, so the warning and the refusal cannot drift. The union
-      across a chain's steps is taken first, so two steps approving the same gate yield
-      **one** warning while one step approving two gates yields **two**.
+      :func:`aidw.chain_registry.approved_protected_gates`, the same function the loader's
+      refusal in :func:`aidw.chain_registry.load_chains` calls, so the warning and the
+      refusal cannot drift. The union across a chain's steps is taken first, so two steps
+      approving the same gate yield **one** warning while one step approving two gates
+      yields **two**. Since 07-C5.3 this WARN is reachable **only** for a licensed approval
+      (the lever declared): an unlicensed one is the loader's FAIL above, so a file never
+      draws both verdicts.
 
     Fail-closed in the two ways that matter: a **discovery refusal** (a bad
     ``aidw.config.yaml`` pointer) is a FAIL carrying that same refusal rather than an OK
@@ -562,8 +565,11 @@ def _check_chains(root: Path) -> Check:
     state, rendered OK and never WARN (C3.1's contract).
 
     Not repeated here: the ``chains:``-requires-``schema_version: 2`` gate (the loader's,
-    on ``target config``) and ``gates:`` *values* (C5.3's — the WARN fires on the literal
-    ``approve``, never on the flag's value). Read-only: one pointer read, one config read
+    on ``target config``). The ``gates:`` *values* and the protected-gate rule are
+    :mod:`aidw.chain_registry`'s (07-C5.3), so an unlicensed ``approve`` on a protected
+    gate — and any value outside ``approve``/``deny``/``ask`` — arrives here as one of those
+    ``Issue`` objects, and this line's own WARN fires on the predicate for a **licensed**
+    approval, never on the lever's value. Read-only: one pointer read, one config read
     (§3.1).
     """
     config_path = resolve_config_path(root)

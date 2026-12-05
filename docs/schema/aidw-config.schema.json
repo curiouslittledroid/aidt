@@ -172,7 +172,7 @@
         },
         "gates": {
           "type": "object",
-          "description": "The per-step gate policy (contract §7.2): only the four workflow gates are addressable here. C3.1 checks the names; the values and the protected-gate rule are C5.3's.",
+          "description": "The per-step gate policy (contract §7.2): only the four workflow gates are addressable here. C3.1 checks the names; 07-C5.3 checks the values and enforces contract §7.3's protected-gate rule at load — `approve` on one of the three protected gates is refused unless the top-level `allow_unattended_gates` is `true`.",
           "propertyNames": {
             "enum": [
               "approve-task-prompt",
