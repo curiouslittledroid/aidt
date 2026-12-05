@@ -11,7 +11,7 @@ and writes the chain record C4.1 landed in :mod:`aidw.state`. The execution cont
 ``script`` step), §5.2 (token resolution), §8 (the record) and §10 (exit codes); this module
 owns the choices the contract leaves to it, recorded in design §17.
 
-Five boundaries are deliberate, each bought by an earlier task's decision:
+Six boundaries are deliberate, each bought by an earlier task's decision:
 
 * **The five workflows are called, never changed.** ``run()`` keeps its signature, its
   preflight, its gates, its run state, its ``--resume`` and its **own** worktree lock
@@ -19,10 +19,20 @@ Five boundaries are deliberate, each bought by an earlier task's decision:
   itself and two steps are never locked at once.
 * **The engine supplies exactly nine keywords, intersected with each ``run()``.** Contract
   §4.2's caller-supplied set (:data:`aidw.chain_registry.ENGINE_SUPPLIED`): the three roots,
-  the four gate parameters (at their workflow defaults until C5.3 compiles a step's ``gates:``
-  policy) and the two mode/display flags. ``review.run()`` has no ``skip_gates``/
-  ``deny_gates``/``gate_default``, so the intersection is derived from the signature rather
-  than assumed — passing them would raise ``TypeError`` mid-chain.
+  the four gate parameters and the two mode/display flags. ``review.run()`` has no
+  ``skip_gates``/``deny_gates``/``gate_default``, so the intersection is derived from the
+  signature rather than assumed — passing them would raise ``TypeError`` mid-chain.
+* **A step's gate authority is compiled, never reimplemented** (§7.2/§7.3, 07-C5.3).
+  :func:`compile_gate_policy` turns one step's already-validated ``StepDefinition.gates``
+  into that dispatch's ``skip_gates``/``deny_gates``: ``approve`` → ``skip_gates``,
+  ``deny`` → ``deny_gates``, ``ask`` → neither, and ``approve_all`` is **never** set from a
+  policy (it would approve gates the step did not name — the I1 widening §8.6 forbids). The
+  loaded definition is read, never mutated, and each call returns fresh collections, so one
+  step's policy cannot widen another's. ``gates.decide``'s ``deny`` > ``approve_all`` >
+  ``skip`` order is still its own: this module hands the sets over and decides nothing.
+  ``approve-followups`` is the one approval announced on the chain layer, through
+  :data:`MESSAGES`' ``auto_approving`` row (decision I1's observable line, §7.3); a licensed
+  protected-gate approval is deliberately silent here — its signal is ``aidw doctor``'s WARN.
 * **One resolver registration point.** ``chain_registry`` gains no resolver (Z51 (b): its
   purity and its pinned AST import set stay exactly as they are); C4.3 registers the
   ``builtin`` family and C5.2 registers the ``step`` family by adding one entry to
@@ -64,6 +74,7 @@ from typing import Any
 
 from aidw import discovery, gates, state
 from aidw.chain_registry import (
+    GATE_NAMES,
     ChainDefinition,
     ChainError,
     ChainFieldError,
@@ -123,6 +134,14 @@ SCRIPT_STDERR_SUFFIX = ".stderr.txt"
 ON_UNMET_FAIL = "fail"
 ON_UNMET_END = "end"
 
+#: The policy approvals the chain layer **announces** (§7.3, decision I1): exactly
+#: ``approve-followups``, the one gate a chain may auto-approve by config, whose
+#: ``chain:  auto-approving …`` line is I1's observable behaviour. A licensed protected-gate
+#: ``approve`` (``allow_unattended_gates: true``) is **not** announced here — its signal is
+#: ``aidw doctor``'s WARN and the workflow's own gate record (``--skip-gates <gate>``), so a
+#: second chain-layer line per protected gate would be a format C6.2 has to pin for no gain.
+ANNOUNCED_AUTO_APPROVALS: tuple[str, ...] = ("approve-followups",)
+
 #: The reason recorded for a ``bool`` token that resolved to ``false`` — §6's one place a
 #: token's *value* (not its absence) makes a precondition unmet. A reason, not a line: it
 #: fills the ``unmet``/``unmet_end`` messages, so the formats stay in :data:`MESSAGES`.
@@ -151,6 +170,10 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
             "no later step was run"
         ),
         "gate": "gate:   {gate} [{mechanism}]",
+        "auto_approving": (
+            "chain:  auto-approving `{gate}` for step `{step}` (recorded as "
+            "`--skip-gates {gate}`)"
+        ),
         "gate_denied": (
             "chain `{chain}` step `{step}`: gate `{gate}` was denied ({mechanism}) — the "
             "chain is blocked and needs a human (exit 3); no later step was run"
@@ -555,11 +578,15 @@ def engine_supplied(
     * the three roots, resolved once by ``aidw.cli._roots`` and passed as the same typed
       objects the CLI's own workflow calls pass;
     * the four gate parameters at their **workflow defaults** — ``approve_all=False``,
-      ``skip_gates=None``, ``deny_gates=None``, ``gate_default=None``. C5.3 is the task that
-      compiles a step's ``gates:`` policy into them (§7.2), so until then a configured chain
-      approves nothing, and the CLI's legacy ``--yes``/``--skip-gates``/… are refused rather
-      than threaded in (Req 3): an operator believing a gate was approved when it was not is
-      exactly the failure §7.3's authority rule exists to prevent;
+      ``skip_gates=None``, ``deny_gates=None``, ``gate_default=None``. This function keeps
+      them at those defaults; the one channel that widens them is a step's declared
+      ``gates:`` policy, compiled by :func:`compile_gate_policy` at the dispatch call site
+      and **only** into ``skip_gates``/``deny_gates`` (§7.2, 07-C5.3). ``approve_all`` is
+      never set from a policy — it would approve gates the step did not name — and
+      ``gate_default`` stays ``None``. The CLI's legacy ``--yes``/``--skip-gates``/… are
+      refused on a configured chain rather than threaded in (Req 3): an operator believing
+      a gate was approved when it was not is exactly the failure §7.3's authority rule
+      exists to prevent;
     * ``dry_run`` and ``stream``, from the invocation. A dispatch only ever happens on a real
       run (§11 returns after printing the plan), so ``dry_run`` is ``False`` here; it is
       still supplied because §4.2 makes the pair the caller's, never config's.
@@ -575,6 +602,41 @@ def engine_supplied(
         "dry_run": dry_run,
         "stream": stream,
     }
+
+
+def compile_gate_policy(
+    gates: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """One step's ``gates:`` policy as ``(skip_gates, deny_gates)`` (§7.2, 07-C5.3 Req 4).
+
+    The policy is a pure function of **one** step's already-validated
+    :attr:`~aidw.chain_registry.StepDefinition.gates` mapping: ``approve`` appends the gate
+    to ``skip_gates``, ``deny`` appends it to ``deny_gates`` and ``ask`` adds it to neither
+    (the workflow keeps its own ``--yes``/``--gate-default``/interactive semantics).
+
+    Two rules this function exists to keep:
+
+    * **``approve_all`` is never produced.** ``approve_all`` approves every gate the
+      workflow owns, so a step that named only ``approve-followups`` would also approve
+      ``approve-implementation-pr``/``approve-fix-pr`` — exactly the decision-I1 widening
+      design §8.6 forbids. ``approve`` is ``skip_gates``, uniformly, for all four gates.
+    * **Nothing accumulates.** Each call returns **fresh** lists built from that one
+      mapping in :data:`~aidw.chain_registry.GATE_NAMES` order (deterministic, independent
+      of the declaration's key order), and the loaded mapping is read, never mutated — so a
+      step's policy can never widen what another step may approve (§7.2).
+
+    ``gates.decide``'s ``deny`` > ``approve_all`` > ``skip`` order is **not** reimplemented
+    here: this only hands the two sets through the existing ``dispatch_keywords`` path.
+    """
+    skip: list[str] = []
+    deny: list[str] = []
+    for name in GATE_NAMES:
+        policy = gates.get(name)
+        if policy == "approve":
+            skip.append(name)
+        elif policy == "deny":
+            deny.append(name)
+    return skip, deny
 
 
 def dispatch_keywords(
@@ -1124,6 +1186,13 @@ def run_chain(
     context, so a later step's ``<step>.output.<name>`` reads **the recorded path** rather than
     re-deriving a worktree. It is never memoized (§12) and never consulted for verification.
 
+    A ``workflow`` step's declared ``gates:`` policy (07-C5.3) is compiled **per dispatch**
+    by :func:`compile_gate_policy` into ``skip_gates``/``deny_gates`` — never
+    ``approve_all`` — and an ``approve: approve-followups`` step prints decision I1's
+    ``chain:  auto-approving …`` line through :func:`_say`. The authority check itself is
+    the loader's (§7.3): an unlicensed protected-gate ``approve`` is exit 2 before this
+    function is reached, so no chain record exists for it.
+
     ``workflows`` is the injected seam (defaults to :data:`aidw.chain_wiring.WORKFLOWS`, the
     one five-module mapping), ``decide`` is the ``gate`` step's (defaults to
     :func:`aidw.gates.decide`, so a test can capture the exact authority arguments and the
@@ -1273,17 +1342,27 @@ def run_chain(
             continue
 
         run = modules[step.workflow].run
-        keywords = dispatch_keywords(
-            run,
-            engine_supplied(
-                repo=repo,
-                aidt=aidt,
-                workspace=workspace,
-                dry_run=context.dry_run,
-                stream=stream,
-            ),
-            resolved,
+        # §7.2 (07-C5.3): the step's declared policy is the **only** channel that widens
+        # what this dispatch approves — compiled here, at the call site, into the two sets
+        # the workflow already accepts. `None` (not `[]`) keeps the workflow's own defaults
+        # when the step declares no policy for a gate, and `approve_all` stays `False`.
+        skip_gates, deny_gates = compile_gate_policy(step.gates)
+        for gate in ANNOUNCED_AUTO_APPROVALS:
+            if gate in skip_gates:
+                # Decision I1's observable line (§7.3), through the one `MESSAGES` table.
+                # Announced only for a step that actually runs: an `on_unmet: end` step
+                # returns above, so an approval that is never applied is never announced.
+                _say("auto_approving", gate=gate, step=step.id)
+        supplied = engine_supplied(
+            repo=repo,
+            aidt=aidt,
+            workspace=workspace,
+            dry_run=context.dry_run,
+            stream=stream,
         )
+        supplied["skip_gates"] = skip_gates or None
+        supplied["deny_gates"] = deny_gates or None
+        keywords = dispatch_keywords(run, supplied, resolved)
         row = _row(record, step.id)
 
         # §8: the row goes `running` before the dispatch, so a killed process leaves an

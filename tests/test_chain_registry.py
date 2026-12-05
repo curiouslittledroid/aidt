@@ -15,8 +15,10 @@ rule the task prompt's requirements 2–9 state, against ``docs/chain-contract.m
 - ``requires`` entries are ``{token, on_unmet}`` mappings with a closed outcome set;
 - a ``script`` step's ``cwd``/``run``/``env`` are checked and its ``artifacts`` are
   carried verbatim (C5.2's shape);
-- ``gates`` names only the four workflow gates, while a ``gate`` **step**'s name is the
-  chain's own free-form checkpoint;
+- ``gates`` names only the four workflow gates and values them with the three policies,
+  with an ``approve`` on a protected gate refused unless the repo-wide
+  ``allow_unattended_gates: true`` lever licenses it (§7.3, 07-C5.3), while a ``gate``
+  **step**'s name is the chain's own free-form checkpoint;
 - every token is one whole §5.1 form, atomic, earlier-steps-only, never an expression,
   ``$input``-declaring, and never a ``workflow`` step's undefined output key;
 - every violation is **one** ``Issue(ERROR, …)`` on the value's dotted path, the chain
@@ -54,6 +56,7 @@ from aidw.chain_registry import (
     ENGINE_SUPPLIED,
     GATE_NAMES,
     GATE_PARAMETERS,
+    GATE_POLICIES,
     PROTECTED_GATE_NAMES,
     INPUT_TYPES,
     ON_UNMET,
@@ -70,6 +73,7 @@ from aidw.chain_registry import (
     StepDefinition,
     UnknownChainError,
     approved_protected_gates,
+    _HasChains,
     _accepted_args,
     coerce_input,
     load_chains,
@@ -215,12 +219,36 @@ def _declared() -> dict[str, Any]:
     return copy.deepcopy(VALID_CHAINS)
 
 
+#: The config the shared fixture is loaded with. ``VALID_CHAINS``' first step approves
+#: ``approve-implementation-pr`` — one of the three **protected** gates — so 07-C5.3's
+#: load-time rule (§7.3) refuses that block unless the repo-wide lever is declared. The
+#: fixture is re-baselined here rather than narrowed: a decorated example that a real config
+#: can only load with the lever is exactly what this suite should keep exercising, and the
+#: unlicensed refusal has its own hand-calculated cases below (:func:`_unlicensed`).
+VALID_SCHEMA_VERSION = 2
+VALID_LICENSED = True
+
+
 def _load(
     chains: Any, workflows: Mapping[str, Any] | None = None
 ) -> tuple[dict[str, ChainDefinition] | None, list[Issue]]:
-    """Load with the real five-module mapping (C3.2: the seam is now consumed)."""
+    """Load with the real five-module mapping and the lever declared (C3.2, C5.3)."""
     return load_chains(
-        TargetConfig(schema_version=2, chains=chains),
+        TargetConfig(
+            schema_version=VALID_SCHEMA_VERSION,
+            chains=chains,
+            allow_unattended_gates=VALID_LICENSED,
+        ),
+        workflows=WORKFLOWS if workflows is None else workflows,
+    )
+
+
+def _unlicensed(
+    chains: Any, workflows: Mapping[str, Any] | None = None
+) -> tuple[dict[str, ChainDefinition] | None, list[Issue]]:
+    """The same load with **no** ``allow_unattended_gates`` at all (declared-only, Z48)."""
+    return load_chains(
+        TargetConfig(schema_version=VALID_SCHEMA_VERSION, chains=chains),
         workflows=WORKFLOWS if workflows is None else workflows,
     )
 
@@ -472,7 +500,8 @@ def test_load_chains_does_not_re_check_the_schema_version_gate() -> None:
     """
     declared = _declared()
     chains, issues = load_chains(
-        TargetConfig(schema_version=1, chains=declared), workflows=WORKFLOWS
+        TargetConfig(schema_version=1, chains=declared, allow_unattended_gates=True),
+        workflows=WORKFLOWS,
     )
     assert issues == []
     assert chains is not None and list(chains) == [CHAIN]
@@ -499,7 +528,12 @@ def test_the_workflows_seam_is_keyword_only_required_and_consumed() -> None:
     }
     with pytest.raises(ChainFieldError):
         load_chains(
-            TargetConfig(schema_version=2, chains=_declared()), workflows=missing
+            TargetConfig(
+                schema_version=2,
+                chains=_declared(),
+                allow_unattended_gates=True,
+            ),
+            workflows=missing,
         )
 
 
@@ -1028,7 +1062,7 @@ def test_the_documented_merge_readiness_example_loads() -> None:
 
 
 def test_gates_names_only_the_four_workflow_gates() -> None:
-    """§7.2: any other name is refused; the values and the protected gate are C5.3's."""
+    """§7.2: any other name is refused (07-C5.3 owns the values and the protected gate)."""
     assert list(GATE_NAMES) == [
         "approve-task-prompt",
         "approve-implementation-pr",
@@ -1049,6 +1083,182 @@ def test_gates_names_only_the_four_workflow_gates() -> None:
     _set(_step_path(0, "gates"), ["approve-followups"])(not_a_mapping)
     issue = _assert_one(not_a_mapping, f"chains.{CHAIN}.steps[0].gates")
     assert "must be a mapping" in issue.message
+
+
+# --------------------------------------------------------------------------- #
+# 07-C5.3 — the `gates:` values and the protected-gate rule at load
+# (contract §7.2 per-step policy, §7.3 the protected-gate rule; design §17 Z34/Z48)
+# --------------------------------------------------------------------------- #
+#
+# Two new refusal kinds, both one `Issue(ERROR, …)` per offending gate on the **bare**
+# `chains.<chain>.steps[i].gates` seat — the seat `_parse_gates` already issues its name
+# refusals on — with messages told apart by a fragment `docs/chain-contract.md` §3.1's rows
+# quote. `load_chains` is the one pre-engine validation point, so a refused chain never
+# reaches `run_chain` and never writes a chain record (contract §10).
+
+#: The three protected gates, hand-calculated (never derived in the test) so a change to
+#: `PROTECTED_GATE_NAMES` has to be an explicit edit here too. Defined here because both the
+#: C5.3 refusal cases below and the C3.4 predicate section at the end of this module use it.
+PROTECTED = (
+    "approve-task-prompt",
+    "approve-implementation-pr",
+    "approve-fix-pr",
+)
+
+
+@pytest.mark.parametrize("gate", GATE_NAMES)
+def test_a_gates_value_outside_the_three_policies_is_refused(gate: str) -> None:
+    """Req 1/§7.2: a value that is not exactly `approve`/`deny`/`ask` is one exit-2 issue.
+
+    Every value in :data:`GATE_POLICIES` loads clean for every gate (`approve` is checked),
+    and each rejected shape names the **step** and the **value** on the bare seat. The match
+    is literal: `Approve` is not `approve` and a YAML `true` is not a policy.
+    """
+    assert list(GATE_POLICIES) == ["approve", "deny", "ask"]
+
+    for value in ("Approve", "skip", "", True, False, None, 1, ["approve"], {}):
+        chains = _declared()
+        _set(_step_path(0, "gates"), {gate: value})(chains)
+        issue = _assert_one(chains, f"chains.{CHAIN}.steps[0].gates")
+        # The step and the value are both named, so an operator can find the declaration.
+        assert "`implement`" in issue.message, (value, issue.message)
+        assert repr(value) in issue.message, (value, issue.message)
+        assert f"`{gate}`" in issue.message, (value, issue.message)
+        assert "must be one of" in issue.message, issue.message
+
+    for value in GATE_POLICIES:
+        chains = _declared()
+        _set(_step_path(0, "gates"), {gate: value})(chains)
+        loaded, issues = _load(chains)
+        assert issues == [], (value, [str(item) for item in issues])
+        assert loaded is not None
+        assert loaded[CHAIN].steps[0].gates == {gate: value}
+
+
+def test_the_two_gates_refusal_kinds_share_the_seat_but_never_the_message() -> None:
+    """Req 1/2: both new rows sit on the `gates` seat, so their fragments must differ.
+
+    ``docs/chain-contract.md`` §3.1 keys a row by seat **plus** a verbatim fragment, so two
+    refusals on one seat with one message would be indistinguishable. This pins the two
+    fragments the table quotes and proves a config that trips both yields two issues, one
+    per offending gate, never one message naming two.
+    """
+    both = _declared()
+    _set(
+        _step_path(0, "gates"),
+        {"approve-fix-pr": "later", "approve-implementation-pr": "approve"},
+    )(both)
+
+    loaded, issues = _unlicensed(both)
+
+    assert loaded is None
+    assert len(issues) == 2, [str(issue) for issue in issues]
+    assert {issue.source for issue in issues} == {f"chains.{CHAIN}.steps[0].gates"}
+    invalid_value, protected = issues
+    assert "must be one of" in invalid_value.message
+    assert "is a protected gate" in protected.message
+    # Distinct fragments, so the contract's two rows can tell them apart.
+    assert "is a protected gate" not in invalid_value.message
+    assert "must be one of" not in protected.message
+
+
+@pytest.mark.parametrize("gate", PROTECTED)
+def test_approving_each_protected_gate_without_the_lever_is_refused(gate: str) -> None:
+    """Req 2/§7.3: `approve` on a protected gate needs `allow_unattended_gates: true`.
+
+    One issue per offending gate naming the gate, the step and the lever; the same block
+    loads with no issues once the lever is declared, which is what makes the lever the
+    licence rather than a decoration.
+    """
+    chains = _declared()
+    _set(_step_path(0, "gates"), {gate: "approve"})(chains)
+
+    loaded, issues = _unlicensed(chains)
+    issue = _only(issues)
+
+    assert loaded is None
+    assert issue.level == ERROR
+    assert issue.source == f"chains.{CHAIN}.steps[0].gates"
+    for fragment in (f"`{gate}`", "`implement`", "protected gate", "`allow_unattended_gates: true`"):
+        assert fragment in issue.message, (fragment, issue.message)
+
+    licensed, licensed_issues = _load(copy.deepcopy(chains))
+    assert licensed_issues == []
+    assert licensed is not None
+    assert licensed[CHAIN].steps[0].gates == {gate: "approve"}
+
+
+def test_approve_followups_is_never_refused_by_the_protected_gate_rule() -> None:
+    """§7.3/decision I1: `approve-followups` is approvable by config unconditionally."""
+    chains = _declared()
+    _set(_step_path(0, "gates"), {"approve-followups": "approve"})(chains)
+
+    loaded, issues = _unlicensed(chains)
+
+    assert issues == [], [str(issue) for issue in issues]
+    assert loaded is not None
+    assert approved_protected_gates(loaded[CHAIN].steps[0].gates) == ()
+
+
+def test_deny_and_ask_are_accepted_on_every_gate_including_the_protected_three() -> None:
+    """§7.2: only `approve` is protected; `deny`/`ask` are legal on all four gates."""
+    for value in ("deny", "ask"):
+        chains = _declared()
+        _set(_step_path(0, "gates"), {name: value for name in GATE_NAMES})(chains)
+
+        loaded, issues = _unlicensed(chains)
+
+        assert issues == [], (value, [str(issue) for issue in issues])
+        assert loaded is not None
+        assert dict(loaded[CHAIN].steps[0].gates) == {
+            name: value for name in GATE_NAMES
+        }
+
+
+@pytest.mark.parametrize(
+    ("declared", "licensed"),
+    [
+        pytest.param(True, True, id="true-licenses"),
+        pytest.param(False, False, id="false-refuses"),
+        pytest.param(None, False, id="null-refuses"),
+    ],
+)
+def test_only_the_literal_true_licenses_a_protected_approval(
+    declared: bool | None, licensed: bool
+) -> None:
+    """Req 3/Z48: declared-only — `False`, `None` and absent all refuse; only `True` licenses."""
+    chains = _declared()
+    _set(_step_path(0, "gates"), {"approve-task-prompt": "approve"})(chains)
+
+    loaded, issues = load_chains(
+        TargetConfig(
+            schema_version=2, chains=chains, allow_unattended_gates=declared
+        ),
+        workflows=WORKFLOWS,
+    )
+
+    assert (issues == []) is licensed
+    assert (loaded is not None) is licensed
+
+
+def test_a_config_without_the_lever_attribute_is_unset_not_an_attribute_error() -> None:
+    """Req 3: the lever is read with `getattr`, so a stand-in config counts as unset.
+
+    `tests/test_chain_script_step.py` hands `load_chains` `SimpleNamespace(chains=…)` stubs
+    at ~10 sites; a bare `config.allow_unattended_gates` would turn that green suite into
+    `AttributeError`, and a stub must refuse (declared-only), never license by accident.
+    """
+    chains = _declared()
+    _set(_step_path(0, "gates"), {"approve-fix-pr": "approve"})(chains)
+    stub = SimpleNamespace(chains=chains)
+    assert not hasattr(stub, "allow_unattended_gates")
+
+    loaded, issues = load_chains(stub, workflows=WORKFLOWS)
+
+    assert loaded is None
+    assert [issue.source for issue in issues] == [f"chains.{CHAIN}.steps[0].gates"]
+    # The protocol exposes the lever the loader reads (C5.3 requirement 3).
+    assert "allow_unattended_gates" in _HasChains.__annotations__
 
 
 def test_the_four_gate_names_are_pinned_against_the_workflows_own_constants() -> None:
@@ -1335,7 +1545,12 @@ def test_a_declared_workflow_absent_from_the_injected_mapping_raises() -> None:
     }
 
     with pytest.raises(ChainFieldError) as raised:
-        load_chains(TargetConfig(schema_version=2, chains=chains), workflows=missing)
+        load_chains(
+            TargetConfig(
+                schema_version=2, chains=chains, allow_unattended_gates=True
+            ),
+            workflows=missing,
+        )
     message = str(raised.value)
     assert "review" in message
     assert "does not provide" in message
@@ -1353,7 +1568,8 @@ def test_the_missing_mapping_raise_is_eager_but_a_renamed_workflow_is_an_issue()
     _set(_step_path(0, "workflow"), "assess")(renamed)
     _update(_step_path(2, "script"), shell=True)(renamed)
     loaded, issues = load_chains(
-        TargetConfig(schema_version=2, chains=renamed), workflows={}
+        TargetConfig(schema_version=2, chains=renamed, allow_unattended_gates=True),
+        workflows={},
     )
     assert loaded is None
     assert [issue.source for issue in issues] == [
@@ -1364,7 +1580,10 @@ def test_the_missing_mapping_raise_is_eager_but_a_renamed_workflow_is_an_issue()
     eager = _declared()
     _update(_step_path(2, "script"), shell=True)(eager)
     with pytest.raises(ChainFieldError):
-        load_chains(TargetConfig(schema_version=2, chains=eager), workflows={})
+        load_chains(
+            TargetConfig(schema_version=2, chains=eager, allow_unattended_gates=True),
+            workflows={},
+        )
 
 
 def test_an_args_key_issue_is_one_per_key_never_aggregated() -> None:
@@ -2170,20 +2389,12 @@ def test_int_coercion_is_metamorphic_under_int_spelling_changes() -> None:
 # --------------------------------------------------------------------------- #
 #
 # One function, two consumers: `aidw doctor` warns with it and C5.3's load-time refusal
-# will call it, so the warning and the refusal cannot drift. The hand-calculated vectors
-# pin *which* gates are protected (GATE_NAMES minus `approve-followups`, in GATE_NAMES
-# order), that only the literal `approve` counts (`deny`/`ask`/a bogus value never widen
-# the boundary — `gates:` values are still C5.3's to validate), and that the result is
-# gate-level so a WARN or a refusal can name the gate. The seeded sweep after them pins
-# the same rule over generated policies.
-
-#: The three protected gates, hand-calculated (never derived in the test) so a change to
-#: `PROTECTED_GATE_NAMES` has to be an explicit edit here too.
-PROTECTED = (
-    "approve-task-prompt",
-    "approve-implementation-pr",
-    "approve-fix-pr",
-)
+# calls it (`_parse_gates`), so the warning and the refusal cannot drift. The hand-calculated
+# vectors pin *which* gates are protected (GATE_NAMES minus `approve-followups`, in
+# GATE_NAMES order), that only the literal `approve` counts (`deny`/`ask`/a bogus value
+# never widen the boundary — the loader refuses the bogus value and an unlicensed protected
+# approval, C5.3's cases above), and that the result is gate-level so a WARN or a refusal
+# can name the gate. The seeded sweep after them pins the same rule over generated policies.
 
 
 def test_the_protected_gate_set_is_the_four_minus_approve_followups() -> None:
@@ -2208,8 +2419,8 @@ def test_each_protected_gate_alone_is_returned(gate: str) -> None:
         pytest.param({"approve-followups": "approve"}, id="approve-followups"),
         pytest.param({"approve-implementation-pr": "deny"}, id="deny"),
         pytest.param({"approve-implementation-pr": "ask"}, id="ask"),
-        # `gates:` *values* are C5.3's until then: a bogus value is not this predicate's
-        # to refuse, and it must not be mistaken for an approval.
+        # A bogus value is not this predicate's to refuse (the loader refuses it, C5.3),
+        # and it must not be mistaken for an approval.
         pytest.param({"approve-implementation-pr": "bogus"}, id="bogus-value"),
         pytest.param({"approve-implementation-pr": True}, id="bool-value"),
         pytest.param({"approve-followups": "approve", "approve-fix-pr": "ask"}, id="mixed"),
@@ -2240,9 +2451,10 @@ def test_all_three_protected_gates_are_returned_together() -> None:
 def test_the_predicate_reads_a_loaded_steps_gates_without_mutation() -> None:
     """Purity: the loaded `StepDefinition.gates` is read, never mutated, and is deterministic.
 
-    `VALID_CHAINS`' first step declares `approve-implementation-pr: approve`, so this runs
-    the predicate on the mapping the real validator carries — the same object C5.3 will
-    hand it at load time.
+    `VALID_CHAINS`' first step declares `approve-implementation-pr: approve` (and the
+    fixture's config declares the lever, so 07-C5.3 loads it), so this runs the predicate
+    on the mapping the real validator carries — the same object the load-time refusal
+    reads.
     """
     chains = _declared()
     loaded, issues = _load(chains)
@@ -2265,8 +2477,9 @@ def test_the_predicate_reads_a_loaded_steps_gates_without_mutation() -> None:
 PROTECTED_PROPERTY_SEED = 3417
 PROTECTED_PROPERTY_RUNS = 64
 
-#: The values a generated policy may carry: the literal `approve`, the two values C5.3
-#: will accept, and one this predicate must not mistake for an approval.
+#: The values a generated policy may carry: the literal `approve`, the two other values
+#: C5.3 accepts, and one the loader refuses and this predicate must not mistake for an
+#: approval.
 _POLICY_VALUES: tuple[Any, ...] = ("approve", "deny", "ask", "bogus")
 
 

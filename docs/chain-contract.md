@@ -122,7 +122,10 @@ site each, reached by all three step types, documented here once — never repea
 §3.3. The `args` rows are §4.2's signature rule and §7.2's gate parameters, whose prose home is
 §4.2/§7.2 but whose refusal site is this step type's. A token *shape* refusal that surfaces on
 a `workflow` step's `args:` seat is owned by kind, never by this seat: its form kinds are §5.2's
-rows and its `<step>.output` membership kinds are §3.3's, each on the same `args` seat.
+rows and its `<step>.output` membership kinds are §3.3's, each on the same `args` seat. The
+four `gates` rows are the same split: §7.2 states the closed gate set and the three policy
+values, §7.3 the protected-gate rule, and this step type's `gates` seat is where each is
+refused (07-C5.3) — one `Issue` per offending gate, never one naming two.
 
 | rule | seat | exit | pinned by |
 |---|---|---|---|
@@ -135,6 +138,8 @@ rows and its `<step>.output` membership kinds are §3.3's, each on the same `arg
 | `args` key `plan` is refused — `prompt.run()` declares no such keyword parameter | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_an_args_key_the_workflow_does_not_accept_is_refused` |
 | must be a mapping of gate name to policy, got | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates`; `test_gates_names_only_the_four_workflow_gates` |
 | the four workflow gates are | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates`; `test_gates_names_only_the_four_workflow_gates` |
+| value for gate | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates` (`GATE_POLICIES`); `test_a_gates_value_outside_the_three_policies_is_refused` |
+| is a protected gate | `chains.<chain>.steps[i].gates` | 2 | `_parse_gates` (`approved_protected_gates`); `test_approving_each_protected_gate_without_the_lever_is_refused` |
 | must be a list of mappings, got | `chains.<chain>.steps[i].requires` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
 | must be a mapping with `token` and an optional `on_unmet`, got | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
 | a precondition entry declares only | `chains.<chain>.steps[i].requires[j]` | 2 | `_parse_requires`; `test_requires_entries_are_token_plus_optional_on_unmet` |
