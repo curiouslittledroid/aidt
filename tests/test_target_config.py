@@ -31,6 +31,12 @@ unsatisfied ``requires_toolkit`` pin), their boundaries (``None`` and older numb
 toolkit version), the loader's ``path.name`` issue-source convention, purity, and a seeded
 property run over both rules together.
 
+07-C7.2 adds the dogfood half: this checkout's own config is loaded through the root
+``aidw.config.yaml`` pointer, so the pointer's provenance, the pointer-default
+``paths.agent_configs_dir`` leaf (``docs/aidw/agent-configs``, ``source: default``), the
+three ``chains:`` the reference config ships, and the absence of a leftover
+``aidw/conventions.md`` decoy are contract evidence rather than a fixture's behaviour.
+
 The *loader* deliberately does not merge defaults (E3.4 seeds the values), validate path
 existence (E3.7), or own the stage-id vocabulary (E4.1/E4.5); no test here asks it to.
 ``aidw config show``'s rendering of these values is ``tests/test_cli.py``'s, and the
@@ -4136,3 +4142,85 @@ def test_config_discovery_property(tmp_path: Path) -> None:
         else:
             assert entry.source is None
             assert resolved.to_dict() == baseline
+
+
+# ---------------------------------------------------------------------------
+# 07-C7.2: this repository's own config, behind the `aidw_dir` pointer
+# (design §§3, 12.1; §17 Z35/Z73)
+# ---------------------------------------------------------------------------
+
+#: The target root this repo's own pointer is read from. The suite runs from the checkout,
+#: so this is also ``toolkit_root()`` — the same pattern ``tests/test_doctor.py`` uses.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+#: The directory the root ``aidw.config.yaml`` pointer names.
+REPO_AIDW_DIR = REPO_ROOT / "docs" / "aidw"
+
+
+def test_this_repos_config_loads_through_the_pointer_with_zero_issues() -> None:
+    """Hand-calculated: `pointer` provenance, the direct location, and the default leaf.
+
+    Dogfooding C2.1: the repo's tracked config is a real target config, not a fixture. It
+    declares no ``paths:`` block, so ``paths.agent_configs_dir`` resolves to the pointer
+    default — a **set** read-path (design §12.1/§17 Z73) the tracked placeholder must
+    satisfy. Loading is pure: neither file is rewritten.
+    """
+    pointer = REPO_ROOT / "aidw.config.yaml"
+    config = REPO_AIDW_DIR / "config.yaml"
+    before = (pointer.read_bytes(), config.read_bytes())
+
+    config_path = resolve_config_path(REPO_ROOT)
+
+    assert config_path.provenance == PROVENANCE_POINTER
+    assert config_path.path == config.resolve()
+    assert config_path.issues == ()
+
+    resolved, issues = load_and_resolve(REPO_ROOT)
+
+    assert issues == []
+    assert resolved is not None
+    assert resolved["schema_version"] == ResolvedValue(2, SOURCE_CONFIG)
+    entry = resolved["paths.agent_configs_dir"]
+    assert entry.value == "docs/aidw/agent-configs"
+    assert entry.source == SOURCE_DEFAULT
+    assert validate_paths(resolved, REPO_ROOT) == []
+    # The tracked placeholder exists because the pointer makes the leaf a set read-path
+    # (Z73): without it this validation — and `aidw doctor` — FAILs.
+    assert (REPO_AIDW_DIR / "agent-configs").is_dir()
+    assert (pointer.read_bytes(), config.read_bytes()) == before
+
+
+def test_this_repos_chains_are_the_example_chains_and_no_other_key() -> None:
+    """The file is exactly ``schema_version: 2`` + the example's ``chains:`` block.
+
+    Prompt-fixed content decision: the repo's config is the three compositions verbatim
+    under the mandatory v2 header — no ``paths:`` override, and none of the example's
+    "copy-paste reference" commentary, which would be false here. Comparing the parsed
+    documents (not the bytes) is the contract: the reference's inline comments are prose,
+    its composition is what both files must agree on.
+    """
+    document = yaml.safe_load(
+        (REPO_AIDW_DIR / "config.yaml").read_text(encoding="utf-8")
+    )
+    example = yaml.safe_load(
+        (REPO_ROOT / "chains.example.yaml").read_text(encoding="utf-8")
+    )
+
+    assert document == {"schema_version": 2, "chains": example["chains"]}
+    # Declaration order is `aidw run --list`'s order (contract §11).
+    assert tuple(document["chains"]) == (
+        "task-to-pr",
+        "review-and-fix",
+        "prompt-to-fix",
+    )
+
+
+def test_this_repos_conventions_file_is_the_relocated_one_with_no_decoy() -> None:
+    """Z73's trap, as a fail-closed check: the D16 second source has exactly one home.
+
+    ``aidw/prompts.py:read_conventions_sources`` resolves it against the pointer, so a
+    file left at the pre-pointer ``aidw/conventions.md`` would be read by nothing and would
+    silently degrade the five-prompt injection to the root ``AGENTS.md`` alone.
+    """
+    assert (REPO_AIDW_DIR / "conventions.md").is_file()
+    assert not (REPO_ROOT / "aidw" / "conventions.md").exists()
