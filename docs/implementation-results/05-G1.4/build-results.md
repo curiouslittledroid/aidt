@@ -3,7 +3,7 @@
 **Branch:** `05-G1.4`
 **Date:** 2026-12-05
 **Spec:** `docs/specs/04-workflows.md` §8.1 (the cited-spec preflight's gap rule); `docs/specs/roadmap-format.md` §8.2 (the `<NAME>.md` doc-ref channel); `docs/specs/06-configuration.md` §14 (exit 3 / the `aidw prompt` CLI surface); `docs/specs/08-decisions.md` §17 (row Z76)
-**Pull request:** [#183](https://github.com/curiouslittledroid/aidt/pull/183)
+**Pull request:** [#250](https://github.com/curiouslittledroid/aidt/pull/250)
 
 ## Summary
 
