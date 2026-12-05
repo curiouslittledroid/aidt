@@ -57,14 +57,14 @@ A chain lives in the target repo's tracked config, never in the toolkit:
 | no pointer, `<target>/aidw/config.yaml` exists | `<target>/aidw/config.yaml` | `<target>/aidw/prompts/`, `<target>/aidw/agent-configs/` |
 | neither | none — pure toolkit defaults | toolkit `prompts/`, toolkit `agent-configs/` |
 
-The pointer is the **whole convention**, not just the config file: config, prompt overrides
-and the agent-config override directory move together, because a half-relocated convention
-reintroduces the "shadow prompts inside the package" problem the pointer exists to avoid. A
-pointer naming a directory or a config file that does not exist is an error naming both the
-pointer file and the missing path — never a fallback to the default location. `--repo`,
-`$AIDW_REPO` and the cwd walk-up are unchanged. `aidw doctor` prints the resolved config path
-and its provenance (`pointer`, `default` or `absent`), which is what makes a surprising
-resolution debuggable. The key's type, default and refusal messages belong to
+The pointer is the **whole convention**, not just the config file: config, `conventions.md`,
+prompt overrides and the agent-config override directory move together, because a
+half-relocated convention reintroduces the "shadow prompts inside the package" problem the
+pointer exists to avoid. A pointer naming a directory or a config file that does not exist is
+an error naming both the pointer file and the missing path — never a fallback to the default
+location. `--repo`, `$AIDW_REPO` and the cwd walk-up are unchanged. `aidw doctor` prints the
+resolved config path and its provenance (`pointer`, `default` or `absent`), which is what makes
+a surprising resolution debuggable. The key's type, default and refusal messages belong to
 `docs/target-repo-config.md`; the relocation is task C2.1.
 
 ### 2.2 Schema version and the `chains:` gate
