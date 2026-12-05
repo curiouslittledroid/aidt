@@ -461,9 +461,27 @@ cp chains.example.yaml /path/to/target-repo/aidw/config.yaml   # or merge its ch
 ```
 
 Nothing in `aidw/` reads the example; the copy is what makes the chains exist. This repository
-has no `aidw/config.yaml` of its own until C7.2, so `aidw run --list` here prints
-`no chains configured` — that is the empty state, not an error. The vocabulary a chain is
-written in is the contract's, not this guide's: [`docs/chain-contract.md`](./docs/chain-contract.md)
+is its own first target, so it already has the copy: `aidw/` here is the Python package, and the
+root `aidw.config.yaml` pointer (`aidw_dir: docs/aidw`) puts the config at
+[`docs/aidw/config.yaml`](./docs/aidw/config.yaml) so it cannot ship in the wheel. `aidw run
+--list` in this checkout therefore prints the three chains the reference carries:
+
+```text
+task-to-pr
+  phase  string  required
+  epic  string  required
+  task  string  required
+review-and-fix
+  phase  string  required
+  task  string  required
+prompt-to-fix
+  phase  string  required
+  epic  string  required
+  task  string  required
+```
+
+The vocabulary a chain is written in is the contract's, not this guide's:
+[`docs/chain-contract.md`](./docs/chain-contract.md)
 §3 for the three step types and §5 for the tokens, and
 [`docs/workflow-stages.md`](./docs/workflow-stages.md#chains-aidw-run) for the reference tables.
 

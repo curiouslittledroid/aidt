@@ -1,9 +1,12 @@
 # aidt — repository conventions
 
-AIDT reads this file from the **target repo root** (after `AGENTS.md`, per D16) and injects it
-into the stage prompts that ask a model to work on this repository. It carries only what
-`AGENTS.md` does not already say, and it is not a place for gate commands or stack rules that
-belong there.
+AIDT reads this file at `docs/aidw/conventions.md` — the directory the root `aidw.config.yaml`
+pointer names with `aidw_dir: docs/aidw` — **after** the root `AGENTS.md` (per D16), and injects
+it into the stage prompts that ask a model to work on this repository. That second source is
+resolved against the pointer at read time by `aidw/prompts.py:read_conventions_sources`, so a
+copy left at `aidw/conventions.md` would be read by nothing (design §17 Z73). It carries only
+what `AGENTS.md` does not already say, and it is not a place for gate commands or stack rules
+that belong there.
 
 ## Traceability artefacts (`update-traceability`, `I3`)
 

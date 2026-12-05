@@ -422,6 +422,29 @@ def test_wheel_carries_no_dev_time_payload(
     assert leaked == []
 
 
+def test_the_repo_config_and_its_pointer_are_dev_time_payload(
+    distribution: Distribution,
+) -> None:
+    """07-C7.2: this repo's own config must not ship, which is why the pointer exists.
+
+    `aidw.config.yaml` is a repo-root file outside `force-include`, and `docs/` is a
+    dev-time prefix, so `packages = ["aidw"]` excludes both — but the negative is the
+    point (design §3.2/§12.1), so it is asserted rather than assumed. The files are
+    tracked, so the sdist carries them (the build reads the tracked tree); the wheel,
+    assembled from that sdist, must not. The `FORCE_INCLUDED` equality pin is unchanged.
+    """
+    tracked = (
+        "aidw.config.yaml",
+        "docs/aidw/config.yaml",
+        "docs/aidw/conventions.md",
+        "docs/aidw/agent-configs/.gitkeep",
+    )
+
+    for entry in tracked:
+        assert entry in distribution.sdist_entries, entry
+        assert entry not in distribution.wheel_entries, entry
+
+
 def test_readme_is_wheel_metadata_not_payload(distribution: Distribution) -> None:
     assert "README.md" not in distribution.wheel_entries
     # ... but its content is the long description, so it does reach the wheel.

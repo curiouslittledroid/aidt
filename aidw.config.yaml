@@ -1,0 +1,10 @@
+# This repository's own `aidw_dir` pointer (07-C7.2; design §§3.2, 12.1, §17 Z35/Z73).
+#
+# Inside a target repo `aidw/` is configuration, but in *this* repo `aidw/` is the Python
+# package, so a config at `aidw/config.yaml` would ship in the wheel (design §3.2). The
+# pointer relocates the whole convention to `docs/aidw/`: the target config, the
+# conventions file and the `agent-configs/` default for `paths.agent_configs_dir`.
+#
+# One key only, no fallback: the pointer may never grow into a second config
+# (docs/target-repo-config.md, "The `aidw.config.yaml` pointer").
+aidw_dir: docs/aidw

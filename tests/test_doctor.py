@@ -2424,3 +2424,30 @@ def test_c21_a_missing_pointer_default_agent_configs_dir_fails_the_read_path_che
     assert str(missing) in check.detail
     assert "source: default" in check.detail
     assert run_doctor(explicit=control) == 1
+
+
+# ---------------------------------------------------------------------------
+# 07-C7.2: the checkout's own config is a healthy `pointer` config (dogfood)
+# ---------------------------------------------------------------------------
+
+
+def test_c72_this_repos_target_config_is_the_relocated_pointer_config() -> None:
+    """The repo's own `target config` line is OK, naming `docs/aidw/config.yaml (pointer)`.
+
+    Two things only the checkout can prove: the tracked `docs/aidw/config.yaml` is the file
+    both target-side lines read (the root `aidw.config.yaml` pointer, design §12.1/§17
+    Z73), and the tracked `docs/aidw/agent-configs/` placeholder satisfies the
+    pointer-default **set** read-path — without it this check is an ordinary read-path
+    FAIL, which would redden CI's `aidw doctor` gate.
+    """
+    repo_root = Path(__file__).resolve().parents[1]
+
+    check = _check_target_config(repo_root)
+
+    assert check.status == OK, check.detail
+    assert str((repo_root / "docs" / "aidw" / "config.yaml").resolve()) in check.detail
+    assert "docs/aidw/config.yaml (pointer)" in check.detail
+    assert "schema version 2 (config)" in check.detail
+    # No read-path failure: the placeholder is present, so the field is never named.
+    assert "`paths.agent_configs_dir`" not in check.detail
+    assert str(repo_root / "aidw" / "config.yaml") not in check.detail
