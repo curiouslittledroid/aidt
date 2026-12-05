@@ -44,8 +44,8 @@ Dependency direction (EXTRACTION.md §3.5, task E4.1's trap list):
   config.
 
 Stage-id vocabulary (R6 — ids are *retained*, never renamed to the semantic
-``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P1``,
-``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). Two different fields are
+``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P0``,
+``P1``, ``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). Two different fields are
 kept apart on purpose — ``id`` is the retained key (``"I1"``) and ``name`` is the runtime
 stage name (``"impliment-task"``), which is what ``state.json`` and the run artifacts key
 on. §3.4's ``author``/``review``/... ids illustrate the *schema shape* only.
@@ -149,6 +149,7 @@ STAGE_IDS = frozenset(
         "I7",
         "I8",
         "I9",
+        "P0",
         "P1",
         "P2",
         "R1",
@@ -745,6 +746,24 @@ _IMPLEMENT = WorkflowDefinition(
 _PROMPT = WorkflowDefinition(
     name="prompt",
     stages=(
+        # 07-C8.2 (design §8.1, §17 Z61): the **preflight** stage is the planning side's
+        # half of Z59's "an unanswered owner decision is a blocked task". It runs as a
+        # core stage before the author, in the **control** worktree (the workflow invokes
+        # it before branch setup, so no run record exists — see
+        # ``aidw.workflows.prompt._phase_preflight_stage``), reads the roadmap entry plus
+        # every spec section it cites, and writes
+        # ``<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md``. Its
+        # id is ``P0`` (prompt-fixed: the entry left it open) and its runtime name and
+        # agent are both ``preflight`` — deliberately distinct from
+        # ``aidw.workflows.preflight`` (Z23(b)'s shared config ladder), which is Python,
+        # not a stage.
+        StageDefinition(
+            "P0",
+            "preflight",
+            "preflight",
+            "preflight.md",
+            ("{phase}", "{epic}", "{task}"),
+        ),
         StageDefinition(
             "P1",
             "task-prompt",

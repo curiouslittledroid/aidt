@@ -1327,13 +1327,16 @@ def test_a_disabled_core_stage_is_refused_before_any_side_effect(
 #: The declared `prompt:` of a repo-added prompt stage, relative to the target root.
 REPO_ADDED_PROMPT = "aidw/prompts/repo-added.md"
 
-#: P1 (the only static stage) plus a repo-added one, which `prompt`'s name-keyed consumer
-#: never runs: E4.5b's non-goal, warned about rather than silently dropped.
+#: P0 and P1 (the two static stages, in registry order) plus a repo-added one, which
+#: `prompt`'s name-keyed consumer never runs: E4.5b's non-goal, warned about rather than
+#: silently dropped. Since 07-C8.2 a prompt-stage declaration must name the core `P0`
+#: preflight too, exactly as it names `P1`.
 _CONFIG_WITH_REPO_ADDED = (
     "schema_version: 1\n"
     "workflows:\n"
     "  prompt:\n"
     "    stages:\n"
+    "      - id: P0\n"
     "      - id: P1\n"
     "      - id: repo-added-review\n"
     "        agent: task-reviewer\n"

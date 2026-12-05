@@ -28,7 +28,7 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   it cites, and check whether what the task depends on exists. When authoring cannot proceed,
   output `blocked: <reason>` as the first line of your final message and change nothing — no
   prompt file, no other edits.
-- Report `blocked: <reason>` for any of these reasons: a cited spec section is missing or contradicts the roadmap entry; a prerequisite the entry depends on cannot be found (not merged and no branch carrying it); an acceptance condition cannot be made executable without inventing a contract the cited sources do not fix. A `blocked:` line with an empty reason is still a blocked report.
+- Report `blocked: <reason>` for any of these reasons: a cited spec section is missing or contradicts the roadmap entry; a prerequisite the entry depends on cannot be found (not merged and no branch carrying it); an acceptance condition cannot be made executable without inventing a contract the cited sources do not fix; the planning preflight's report leaves a seam it does not settle; the entry bundles more than one deliverable class (see the sizing rule below). A `blocked:` line with an empty reason is still a blocked report.
 - Read the roadmap document that holds the entry: the file in `paths.roadmap_dir` whose name
   matches `paths.roadmap_glob` and whose title matches the task's phase.
 - Expand Phase {phase} Epic {epic} Task {task} into a full prompt using the `Prompt Format`. Store
@@ -43,11 +43,21 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   it as a spec gap and update the spec first. A prompt-fixed decision is only acceptable when it is
   explicitly labelled as such, with its rationale, and the ambiguity is named in the
   ask-if-ambiguous clause.
-- A decision you may not take yourself — the cited sources leave it open and choosing it would
-  change the config surface, an exit code, a schema shape or the content of a recorded artefact —
-  goes in the prompt's `Open decisions (blocking)` section, never in the ask-if-ambiguous clause.
-  An implement run is unattended: a prompt that still asks is refused at preflight (exit 2), so the
-  owner answers before the task starts instead of the implementer stopping mid-run (design §17 Z59).
+- Read the planning preflight's report first: `preflight-report.md`, in the `<phase>-<task>`
+  directory under `paths.implementation_results_dir`. It has already settled every seam this entry
+  leaves open — each as a numbered decision with its options, default, pin and costs — and cite
+  each settled decision into `Requirements` as the decision it is, with its rationale. The prompt
+  must carry **no** `Open decisions (blocking)` entry: `aidw implement` refuses a prompt that still
+  carries one (exit 2, design §17 Z59). An **owner** seam the report does not settle — a config
+  surface, an exit code, a schema shape or the content of a recorded artefact — is not yours to
+  invent either: report `blocked: <reason>` naming it, so the owner answers before a prompt
+  exists. A smaller decision the spec leaves to the implementer keeps the `prompt-fixed` label
+  the bullet above defines.
+- The sizing rule is part of feasibility, not style: an entry that bundles a temporary-surface
+  retirement, **or** more than two doc/schema/test re-baselines beside its behaviour change, is
+  never authored as one prompt and never rides a `READY` preflight note. Report `blocked: <reason>`
+  naming the split it needs — one entry per deliverable class — because the split is a roadmap
+  edit outside this workflow (design §17 Z13) and only a re-authored entry unblocks a re-run.
 - IMPORTANT: when you finish writing the task prompt, return exclusively the path to the prompt
   file created — or, when blocked, `blocked: <reason>` — and nothing else.
 
@@ -125,11 +135,11 @@ Done when:
   one allowed exception is a single build or lint line proving new dependency or
   build-path wiring when this task introduces one.>
 
-If anything in the cited spec section is ambiguous or underspecified for
-this task, stop and ask rather than guessing — especially <2–4 task-specific
-risks named here>. Always include the generic guard: security-sensitive,
-cost-committing, or hard-to-reverse changes (trust boundaries, schema
-changes, billing logic, data deletion).
+If anything in the cited spec section is still ambiguous or underspecified
+for this task, report it rather than guessing — especially <2–4
+task-specific risks named here>. Always include the generic guard:
+security-sensitive, cost-committing, or hard-to-reverse changes (trust
+boundaries, schema changes, billing logic, data deletion).
 ```
 
 ## Section-by-Section Guidance
@@ -212,6 +222,12 @@ Always include it, but scope it: 2–4 task-specific risks named inline plus the
 (security-sensitive, cost-committing, hard-to-reverse). A bare verbatim clause with no
 task-specific risks is a sign the prompt author didn't read the spec. Before returning the prompt, run the pre-submit self-check below; it is where the `prompt-fixed` label defined here is applied.
 
+**An ambiguity you can foresee at authoring time is never delegated to this clause.** The planning
+preflight either settled it — cite that decision into `Requirements` — or it is a `blocked:`
+report naming the seam. The clause is the implementer's net for what reading the prompt uncovers,
+never the author's route for an open owner decision: an unattended chain cannot answer it, and a
+prompt that asks produces nothing (design §8.1, §17 Z59/Z61).
+
 ## Pre-submit self-check
 
 Before you return the prompt, walk the same ground as the reviewer's `## Review order` in
@@ -228,5 +244,5 @@ context and keep traps (Conciseness budget).
 5. **Check internal consistency** — the complete label/key vocabulary, why the enumerated set is complete, and exact comparison semantics are all decided; requirements, non-goals, deliverables and Done-when do not contradict, and no Done-when or Tests item requires a document a later stage writes.
 6. **Check task boundaries and dependencies** — one coherent task, adjacent work named as a non-goal, no missing prerequisite.
 7. **Check the proof** — one proof per requirement: every numbered requirement maps to at least one Tests or Done-when assertion that would fail under a broken implementation.
-8. **Check ambiguity severity** — every material ambiguity the spec leaves open is visibly labelled `prompt-fixed` with its rationale and named in the ask-if-ambiguous clause, not left implicit; a decision the owner must take is listed in `Open decisions (blocking)` with its options, never in the ask-if-ambiguous clause (an unattended run cannot ask).
+8. **Check ambiguity severity** — every material ambiguity the preflight's report settles is cited into `Requirements` with the decision it takes; anything it does not settle is a `blocked:` report, never an `Open decisions (blocking)` entry and never the ask-if-ambiguous clause (an unattended run cannot ask).
 9. **Report findings** — the ask-if-ambiguous clause names its task-specific risks and the generic guard.

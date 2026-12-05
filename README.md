@@ -260,11 +260,26 @@ branch without those preconditions.
 The generated prompt lands in the target repo's task-prompts directory,
 `docs/task-prompts/<phase>-<task>-prompt.md` by default (`paths.task_prompts_dir`).
 
+Before anything is authored, the `P0 preflight` stage reads the roadmap entry plus every spec
+section it cites and writes `<implementation_results_dir>/<phase>-<task>/preflight-report.md`: a
+`Verdict:` (`READY` / `NEEDS A DECISION FIRST` / `BLOCKED`), one numbered decision per seam the
+entry leaves open — its options, a recommended default, the `path:Symbol` it changes and each
+option's cost — and a coverage section that reproduces the entry's `Done when` block, fragment by
+fragment, behind those decisions. A `NEEDS A DECISION FIRST` verdict refuses to author (exit 2,
+naming the report), `BLOCKED` refuses exit 3, and a report AIDT cannot read mechanically refuses
+exit 3 with every defect listed; on `READY` the report moves into the task worktree and is
+committed with the reviewed prompt, and a move that cannot happen blocks the run at exit 3
+rather than commit a prompt without it (design §8.1, §17 Z61). The report stays uncommitted in
+the control worktree on every refusal — it is regenerable, so remove a stale one before
+re-running.
+
 A prompt whose cited sources leave an owner decision open carries a named
 **`Open decisions (blocking)`** section instead of a guess — the decision, its options and a
 recommended default. That section is a contract with `implement`, which refuses to start while
 it is present (exit 2): an unattended run cannot stop and ask, so the answer belongs in
-`Requirements` and the section is then deleted (design §17 Z59).
+`Requirements` and the section is then deleted (design §17 Z59). The planning side now settles
+those decisions first: the author cites the preflight report's settled decisions into
+`Requirements`, so a prompt that still carries the section is a mistake, not the normal path.
 
 ### `aidw implement` — implement a task prompt and open the PR
 

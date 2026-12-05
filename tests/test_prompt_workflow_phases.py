@@ -66,6 +66,9 @@ DRIVER_PHASES = (
     "_phase_continuation",
     "_phase_base",
     "_phase_confirm",
+    # 07-C8.2: the P0 preflight, the ladder's last rung — after the free checks and the
+    # fetch, before branch setup.
+    "_phase_preflight_stage",
     "_phase_worktree",
     "_phase_lock",
     "_phase_open",
