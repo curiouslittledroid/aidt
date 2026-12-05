@@ -64,6 +64,8 @@ from aidw.state import (
     chain_lock_path,
     chain_path,
     create_chain_run,
+    latest_chain_for_branch,
+    list_chains,
     load_chain,
     merge_chain_attempts,
     merge_chain_steps,
@@ -72,8 +74,10 @@ from aidw.state import (
 )
 
 #: The five keys the contract's record carries at the top level (§8: the schema version, the
-#: chain name, the chain run id, the resolved inputs, one row per step) — no more, no fewer.
-TOP_LEVEL_KEYS = {"schema_version", "chain", "chain_run_id", "inputs", "steps"}
+#: chain name, the chain run id, the resolved inputs, one row per step), plus C6.1's additive
+#: ``branch`` — the run branch ``--resume`` selects on, a key §8 does not name, added at the
+#: same ``schema_version`` (contract §9, design §17 Z63 (a)).
+TOP_LEVEL_KEYS = {"schema_version", "chain", "chain_run_id", "branch", "inputs", "steps"}
 
 #: §8's ten row fields, plus §3.1's declared workflow name and the additive attempt history.
 ROW_KEYS = {
@@ -129,6 +133,7 @@ def _create(
     inputs: dict[str, Any] | None = None,
     steps: tuple[ChainStepPlan, ...] = TASK_TO_PR_STEPS,
     root: Path | None = None,
+    branch: str | None = None,
 ) -> tuple[Path, ChainRecord]:
     chains_root = _chains_root(tmp_path) if root is None else root
     record = create_chain_run(
@@ -136,8 +141,26 @@ def _create(
         chain,
         TASK_TO_PR_INPUTS if inputs is None else inputs,
         steps,
+        branch=branch,
     )
     return chains_root, record
+
+
+def _publish(
+    chains_root: Path,
+    chain_run_id: str,
+    *,
+    chain: str = "task-to-pr",
+    branch: str | None = None,
+) -> ChainRecord:
+    """Publish one record under a chosen id, so the lookup's sort order is deterministic.
+
+    ``create_chain_run`` mints ``<utc-stamp>-<chain>-chain`` (Z49 (b)), so two records created
+    in the same second would share a directory; a selection test needs ids that differ.
+    """
+    record = ChainRecord(chain=chain, chain_run_id=chain_run_id, branch=branch)
+    save_chain(chain_dir(chains_root, chain_run_id), record)
+    return record
 
 
 def _payload(directory: Path) -> dict[str, Any]:
@@ -170,6 +193,9 @@ def test_create_chain_run_writes_the_record_before_the_first_step(tmp_path: Path
     assert payload["chain"] == "task-to-pr"
     assert payload["chain_run_id"] == record.chain_run_id == directory.name
     assert payload["inputs"] == TASK_TO_PR_INPUTS
+    # C6.1's additive key: a caller that names no branch records the fail-closed `null`
+    # (contract §9 — a record with no branch never adopts).
+    assert payload["branch"] is None and record.branch is None
 
     # One planned row per step, in declared order.
     assert [row["id"] for row in payload["steps"]] == ["implement", "merge-check"]
@@ -245,6 +271,34 @@ def test_the_chain_run_id_keeps_the_utc_stamp_first_and_is_the_directory_name(
     )
 
 
+def test_a_second_chain_run_in_the_same_second_gets_its_own_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design §17 Z65: a same-second collision suffixes the id instead of sharing a record.
+
+    The id's leading ``<utc-stamp>`` is second-resolution (Z49 (b)), and a shared directory is
+    not a harmless merge: ``save_chain`` accepts a record whose ``chain_run_id`` matches the
+    one on disk, so the second ``--from`` run would publish over the first, breaking contract
+    §9's "the previous record stays on disk, uncontinued". The suffix is zero-padded because
+    the newest-record selection reads the last directory in sort order.
+    """
+    monkeypatch.setattr(state, "_stamp", lambda: "20260101T000000Z")
+    chains_root, first = _create(tmp_path, branch="07-C6.1")
+    _, second = _create(tmp_path, root=chains_root, branch="07-C6.1")
+
+    assert first.chain_run_id == "20260101T000000Z-task-to-pr-chain"
+    assert second.chain_run_id == "20260101T000000Z-task-to-pr-chain-002"
+    # Both records survive, and lexical order stays chronological within the one second, so
+    # the newest-record selection picks the run that was actually started last.
+    assert [record.chain_run_id for record in list_chains(chains_root)] == [
+        first.chain_run_id,
+        second.chain_run_id,
+    ]
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "07-C6.1") == second
+    for record in (first, second):
+        assert load_chain(chain_dir(chains_root, record.chain_run_id)) == record
+
+
 def test_a_path_input_is_recorded_as_the_string_it_named(tmp_path: Path) -> None:
     """A ``path`` chain input resolves to a ``Path`` (Z46 (a)) and the record stores its string.
 
@@ -263,6 +317,103 @@ def test_a_path_input_is_recorded_as_the_string_it_named(tmp_path: Path) -> None
     # Not aliased: mutating the caller's mapping after the fact cannot change the record.
     supplied["pr"] = 7
     assert record.inputs["pr"] == 42
+
+
+# --------------------------------------------------------------------------- #
+# The run branch and the newest-record lookup (contract §9, design §17 Z63 (a))
+# --------------------------------------------------------------------------- #
+
+
+def test_the_branch_key_is_additive_and_survives_with_steps(tmp_path: Path) -> None:
+    """§9/Z63 (a): ``branch`` is recorded once, round-trips, and ``with_steps`` keeps it.
+
+    ``with_steps`` rebuilds the record **field by field**, and ``save_chain`` publishes its
+    result — so a rebuild that forgot ``branch`` would drop the key on the very next save and
+    quietly make the record unresumable (``null`` never adopts). Hand-checked: the key is
+    the sixth top-level key at the record's existing ``schema_version``, so no version bump.
+    """
+    chains_root, record = _create(tmp_path, branch="07-C6.1")
+    directory = chain_dir(chains_root, record.chain_run_id)
+
+    assert record.branch == "07-C6.1"
+    assert _payload(directory)["branch"] == "07-C6.1"
+    assert _payload(directory)["schema_version"] == CHAIN_SCHEMA_VERSION
+    assert load_chain(directory).branch == "07-C6.1"
+
+    rebuilt = record.with_steps(record.steps)
+    assert rebuilt.branch == "07-C6.1"
+    assert rebuilt.to_dict() == record.to_dict()
+    save_chain(directory, rebuilt)
+    assert _payload(directory)["branch"] == "07-C6.1"
+
+    # A record written before the key existed loads with the fail-closed `null`, and a
+    # hand-edited non-string is refused rather than half-read.
+    legacy = _chains_root(tmp_path) / "20260101T000000Z-legacy-chain"
+    legacy.mkdir(parents=True)
+    payload = {
+        "schema_version": CHAIN_SCHEMA_VERSION,
+        "chain": "legacy",
+        "chain_run_id": legacy.name,
+        "steps": [],
+    }
+    chain_path(legacy).write_text(json.dumps(payload), encoding="utf-8")
+    assert load_chain(legacy).branch is None
+
+    payload["branch"] = 7
+    chain_path(legacy).write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="'branch' must be a string or null"):
+        load_chain(legacy)
+
+
+def test_the_newest_record_lookup_is_branch_scoped_and_null_never_matches(
+    tmp_path: Path,
+) -> None:
+    """§9/Z63 (a): last match in directory order, on chain **and** branch; ``null`` never.
+
+    Every worktree of a repository shares one chains root, so a chain-only match could adopt
+    a sibling worktree's run. The hand-calculated sample has two ``B`` records (the later wins),
+    one ``A``, one ``null``-branch record that sorts **last** and must still never be adopted,
+    and one ``B`` record of another chain.
+    """
+    chains_root = _chains_root(tmp_path)
+    older_a = _publish(chains_root, "20260101T000000Z-task-to-pr-chain", branch="A")
+    older_b = _publish(chains_root, "20260102T000000Z-task-to-pr-chain", branch="B")
+    newest_b = _publish(chains_root, "20260103T000000Z-task-to-pr-chain", branch="B")
+    other_chain = _publish(
+        chains_root, "20260104T000000Z-other-chain", chain="other", branch="B"
+    )
+    detached = _publish(chains_root, "20260105T000000Z-task-to-pr-chain")
+
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "B") == newest_b
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "A") == older_a
+    assert latest_chain_for_branch(chains_root, "other", "B") == other_chain
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "C") is None
+    # `null` never adopts — including for a `null`-branch invocation (§9's fail-closed
+    # clause; plain `==` would let `None == None` adopt the detached sibling's run).
+    assert detached.branch is None
+    assert latest_chain_for_branch(chains_root, "task-to-pr", None) is None
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "A") == older_a
+
+
+def test_the_lookup_skips_unreadable_records_and_an_absent_root(tmp_path: Path) -> None:
+    """One torn record must not make every other run unresumable, and no tree is no match.
+
+    ``list_runs``' rule, and never a raise: the caller's fail-closed answer is "no record",
+    which is a clean exit 2 rather than a traceback outside §10's closed set.
+    """
+    chains_root = _chains_root(tmp_path)
+
+    assert list_chains(chains_root) == []
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "A") is None
+
+    good = _publish(chains_root, "20260101T000000Z-task-to-pr-chain", branch="A")
+    torn = chains_root / "20260102T000000Z-task-to-pr-chain"
+    torn.mkdir()
+    chain_path(torn).write_text("{not json", encoding="utf-8")
+
+    assert good in list_chains(chains_root)
+    assert len(list_chains(chains_root)) == 1
+    assert latest_chain_for_branch(chains_root, "task-to-pr", "A") == good
 
 
 # --------------------------------------------------------------------------- #
@@ -637,6 +788,8 @@ def test_a_partial_record_loads_with_none_defaults(tmp_path: Path) -> None:
 
     loaded = load_chain(directory)
     assert loaded.inputs == {}
+    # A record written before the additive key existed carries the fail-closed `null`.
+    assert loaded.branch is None
     row = loaded.step("implement")
     assert row is not None
     assert row.status == PLANNED
@@ -812,21 +965,28 @@ def test_planned_chain_run_mints_no_id_and_writes_nothing(tmp_path: Path) -> Non
     """
     chains_root = _chains_root(tmp_path)
 
-    planned = planned_chain_run(chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS)
+    planned = planned_chain_run(
+        chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS, branch="07-C4.1"
+    )
 
     assert planned.chain_run_id == PLANNED_CHAIN_RUN_ID == "<planned>"
     assert planned.chain == "task-to-pr"
+    assert planned.branch == "07-C4.1"
     assert planned.inputs == TASK_TO_PR_INPUTS
     assert [row.status for row in planned.steps] == [PLANNED, PLANNED]
     assert not chains_root.exists()  # no chains tree, no directory, no chain.json
 
     # Byte-identical twice, and still nothing written.
-    again = planned_chain_run(chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS)
+    again = planned_chain_run(
+        chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS, branch="07-C4.1"
+    )
     assert again.to_dict() == planned.to_dict()
     assert not chains_root.exists()
 
     # The recorded shape is the real record's, argument for argument — only the id differs.
-    real = create_chain_run(chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS)
+    real = create_chain_run(
+        chains_root, "task-to-pr", TASK_TO_PR_INPUTS, TASK_TO_PR_STEPS, branch="07-C4.1"
+    )
     assert planned.to_dict() | {"chain_run_id": real.chain_run_id} == real.to_dict()
     assert not (chains_root / PLANNED_CHAIN_RUN_ID).exists()
 
@@ -890,12 +1050,16 @@ def test_chain_record_property(tmp_path: Path) -> None:
             for plan in steps
         ]
 
-        record = create_chain_run(chains_root, "task-to-pr", inputs, steps)
+        branch = rng.choice((None, "07-C6.1", "03-E4.1"))
+        record = create_chain_run(chains_root, "task-to-pr", inputs, steps, branch=branch)
         directory = chain_dir(chains_root, record.chain_run_id)
         payload = _payload(directory)
 
         assert set(payload) == TOP_LEVEL_KEYS, case
         assert payload["chain_run_id"] == directory.name, case
+        # The run branch round-trips and a rebuild keeps it (Z63 (a)'s half-idiom).
+        assert payload["branch"] == branch, case
+        assert record.with_steps(record.steps).branch == branch, case
         assert [row["id"] for row in payload["steps"]] == [plan.id for plan in steps], case
         for row in payload["steps"]:
             assert set(row) == ROW_KEYS, case
@@ -971,10 +1135,10 @@ def test_the_section_17_row_records_the_chain_record_choices() -> None:
     assert len(rows) == 1, f"expected exactly one 07-C4.1 record row, found {len(rows)}"
     row = rows[0]
 
-    # Z50 predates C5.2's additive seat; its row spellings remain pinned here. The `artifacts`
-    # spelling is Z58's, and the traceability stage owns that row (this suite must stay green
-    # without depending on an artefact another stage writes).
-    for key in sorted((TOP_LEVEL_KEYS | ROW_KEYS | ATTEMPT_KEYS) - {"artifacts"}):
+    # Z50 predates C5.2's and C6.1's additive seats; its row spellings remain pinned here.
+    # The `artifacts` spelling is Z58's and `branch` is Z63/Z64's, recorded in their own §17
+    # rows (this suite must stay green without depending on an artefact another stage writes).
+    for key in sorted((TOP_LEVEL_KEYS | ROW_KEYS | ATTEMPT_KEYS) - {"artifacts", "branch"}):
         assert f"`{key}`" in row, key
     for phrase in (
         "CHAIN_SCHEMA_VERSION",
