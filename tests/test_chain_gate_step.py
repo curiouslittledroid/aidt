@@ -1,4 +1,4 @@
-"""Contract tests for the chain engine's ``gate`` step (07-C5.1; design §6, §17 Z55).
+"""Contract tests for the chain engine's ``gate`` step (07-C5.1; docs/specs/03-gates-and-prompts.md §6, docs/specs/08-decisions.md §17 Z55).
 
 These tests are the executable specification of the ``gate`` branch of
 :mod:`aidw.workflows.chain` (:func:`~aidw.workflows.chain._run_gate_step`), one section per
@@ -12,10 +12,10 @@ requirement the task states:
   line on stderr and no later step dispatched. No sixth status: denial is
   :data:`aidw.state.FAILED` (Req 5, §10);
 - **non-interactive** — a session with no TTY fails closed **inside** :func:`aidw.gates.decide`
-  and reaches the same exit-3 path (design §6, Z55 (a));
+  and reaches the same exit-3 path (docs/specs/03-gates-and-prompts.md §6, Z55 (a));
 - **interactive** — a real prompt whose Enter accepts the approve default records
   ``human-default``; interactivity is arranged explicitly, because a bare ``StringIO`` stdin
-  is a non-TTY and takes the fail-closed path (Req (d), design §6);
+  is a non-TTY and takes the fail-closed path (Req (d), docs/specs/03-gates-and-prompts.md §6);
 - **mechanism** — every mechanism value ``decide`` returns lands in ``row.gate["mechanism"]``;
 - **--dry-run** — the plan prints the checkpoint **with its gate name**, prompts nothing
   (``decide`` is never called) and writes nothing (§3.2, §11);
@@ -24,7 +24,7 @@ requirement the task states:
 Every real-run case asserts the four authority arguments are exactly ``False``/``None``/
 ``None``/``None``, that the ``gate_name`` positional is the step's ``gate:`` value and that the
 ``summary`` positional is the derived ``chain <chain> step <id> — checkpoint <gate>`` string
-(design §17 Z55 (a)/(b)). That is why the engine takes a ``decide`` seam: the "authority is the
+(docs/specs/08-decisions.md §17 Z55 (a)/(b)). That is why the engine takes a ``decide`` seam: the "authority is the
 workflow defaults" claim is otherwise unprovable.
 """
 

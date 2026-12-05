@@ -7,7 +7,7 @@ the prompt is rendered and sent to the agent.
 Positional variables are ``$1``..``$n``. Only ``$`` followed by digits is substituted,
 so shell references inside prompts (``$runner``, ``$pr``) are preserved verbatim.
 This is why AIDW renders prompts in Python rather than relying on Pi's ``/`` prompt
-template expansion, which does not run for CLI invocations (design §7.3).
+template expansion, which does not run for CLI invocations (docs/specs/03-gates-and-prompts.md §7.3).
 
 The module also owns the **repo-conventions channel** (EXTRACTION.md §3.8, D16; task
 E7.3): :func:`read_conventions_sources` reads the *target* repo's root ``AGENTS.md`` and
@@ -19,7 +19,7 @@ two. Since C1.3 the gate-block *resolution* lives here too (:func:`resolved_gate
 :func:`gates_section`) and is injected by :func:`inject_gate_block`, so the bundle and the
 stage prompts cannot resolve two different gate lists.
 
-**The injection appends only ``aidw/conventions.md`` by default** (task C1.1, design §7.3
+**The injection appends only ``aidw/conventions.md`` by default** (task C1.1, docs/specs/03-gates-and-prompts.md §7.3
 step 4 / §17): Pi already loads the target repo's ``AGENTS.md`` as project context at
 ``cwd`` = target root (§5.5), so appending it again duplicated the same file in every §3.8
 stage. A prompt whose *resolved* file declares the frontmatter marker
@@ -44,7 +44,7 @@ import yaml
 # cycle back into this module.
 from aidw.target_config import load_target_config, resolve_config_path
 
-# 07-C2.1 (design §17 Z35): the conventions channel is the one place that must follow the
+# 07-C2.1 (docs/specs/08-decisions.md §17 Z35): the conventions channel is the one place that must follow the
 # pointer *internally* — its read has no caller-supplied directory, unlike the prompt
 # shadow tree. ``aidw.paths`` imports no ``aidw`` module, so this adds no cycle.
 from aidw.paths import resolve_aidw_dir
@@ -112,7 +112,7 @@ def render_prompt_file(
 # --------------------------------------------------------------------------- #
 
 #: The five prompts that receive the target repo's conventions, keyed by the **resolved
-#: prompt file's basename** (§3.8, D16; ``update-traceability.md`` added by W1.1, design §17
+#: prompt file's basename** (§3.8, D16; ``update-traceability.md`` added by W1.1, docs/specs/08-decisions.md §17
 #: Z13) — never by stage id. ``test.md`` runs under two stage names (``test`` in
 #: ``_IMPLEMENT``, ``iter{iteration}-test`` in ``_FIX``, ``aidw/stage_registry.py``), and a
 #: repo-shadowed prompt (§3.6 precedence 2/3) keeps its basename, so keying on the file is
@@ -154,7 +154,7 @@ GATE_PROMPTS: frozenset[str] = frozenset(
 #: ``AGENTS.md`` first, then the optional ``aidw/conventions.md`` (EXTRACTION.md §3.4/§3.8).
 #: It is a fixed pair of paths, deliberately not a ``paths.*`` config entry (D16); the
 #: second entry's ``aidw/`` prefix is resolved against the **resolved aidw directory** at
-#: read time (07-C2.1, design §17 Z35), so a relocating ``aidw.config.yaml`` pointer moves
+#: read time (07-C2.1, docs/specs/08-decisions.md §17 Z35), so a relocating ``aidw.config.yaml`` pointer moves
 #: the file without changing this literal pair. Both
 #: stay here even though C1.1's default injection only appends the second: the sources list
 #: is the *channel*, and :func:`resolved_gate_block` needs the root ``AGENTS.md``'s
@@ -162,7 +162,7 @@ GATE_PROMPTS: frozenset[str] = frozenset(
 #: injection both read it).
 CONVENTIONS_SOURCES: tuple[str, ...] = (AGENTS_MD_SOURCE, "aidw/conventions.md")
 
-#: The recognised heading set for a gate-commands list (C1.2, design §7.3 step 4): the
+#: The recognised heading set for a gate-commands list (C1.2, docs/specs/03-gates-and-prompts.md §7.3 step 4): the
 #: canonical ``## Gates`` plus its ``## Gate commands`` alias. One tuple, defined here and
 #: consumed by :func:`gates_section` (used by both the resolved gate block and the re-exported
 #: ``aidw/workflows/prompt.py:_gates_section``) and ``aidw/doctor.py``'s ``gates heading``
@@ -171,7 +171,7 @@ CONVENTIONS_SOURCES: tuple[str, ...] = (AGENTS_MD_SOURCE, "aidw/conventions.md")
 #: :func:`is_recognised_gates_heading`, never ``==``: a suffixed canonical heading such as
 #: the toolkit's own ``## Gates — run exactly these, and only these`` stays recognised.
 #: Case is deliberate: ``## Gate Commands`` is not ``## Gate commands`` and is not
-#: recognised (design §7.3/§8.1 fix the two literal strings).
+#: recognised (docs/specs/03-gates-and-prompts.md §7.3, docs/specs/04-workflows.md §8.1 fix the two literal strings).
 GATES_HEADINGS: tuple[str, ...] = ("## Gates", "## Gate commands")
 
 
@@ -208,7 +208,7 @@ def gates_section(text: str, extra_heading: str | None = None) -> str | None:
 
     Recognises either heading in :data:`GATES_HEADINGS` (``## Gates`` or ``## Gate
     commands``) plus ``extra_heading``, the target's configured ``gates_heading`` passed in
-    verbatim as a full ``## ``-prefixed line (design §7.3 step 4). Recognition is
+    verbatim as a full ``## ``-prefixed line (docs/specs/03-gates-and-prompts.md §7.3 step 4). Recognition is
     :func:`is_recognised_gates_heading`'s ``startswith`` rule — the same one ``aidw doctor``
     uses — so a suffixed canonical heading still matches and the heading set has exactly one
     definition. The extra heading is passed in, never loaded here: this function stays pure.
@@ -241,7 +241,7 @@ def gates_section(text: str, extra_heading: str | None = None) -> str | None:
     return "\n".join(block).rstrip()
 
 #: The opt-in frontmatter marker on the **resolved** prompt file that restores the root
-#: ``AGENTS.md`` append (C1.1; design §7.3 step 4). Only the YAML boolean ``True`` counts.
+#: ``AGENTS.md`` append (C1.1; docs/specs/03-gates-and-prompts.md §7.3 step 4). Only the YAML boolean ``True`` counts.
 AGENTS_MD_MARKER = "append_agents_md"
 
 #: One-line header per injected source, naming the file the content came from (§3.8: repo
@@ -272,7 +272,7 @@ def read_conventions_sources(repo_root: Path) -> tuple[tuple[str, str], ...]:
     unreadable or empty file is simply not returned, so "a repo with no conventions yet"
     (§3.4) contributes nothing rather than a placeholder or a raise.
 
-    ``<aidw_dir>`` is 07-C2.1's resolved directory (design §17 Z35): ``aidw/`` with no
+    ``<aidw_dir>`` is 07-C2.1's resolved directory (docs/specs/08-decisions.md §17 Z35): ``aidw/`` with no
     pointer, the pointer's directory with one. ``conventions.md`` follows the pointer
     because it belongs to the same **whole convention** as ``config.yaml`` and
     ``prompts/``, and because it is where a repo's gate commands live (R10/R14) — leaving
@@ -330,7 +330,7 @@ def read_conventions_sources(repo_root: Path) -> tuple[tuple[str, str], ...]:
 def resolved_gate_block(repo_root: Path) -> str | None:
     """The target repo's resolved gate commands, or ``None`` when nothing resolves (C1.3).
 
-    The single resolution path (design §7.3 steps 4–5). Sources are read through
+    The single resolution path (docs/specs/03-gates-and-prompts.md §7.3 steps 4–5). Sources are read through
     :func:`read_conventions_sources` — the one conventions channel — in D16 order (the root
     ``AGENTS.md``, then the optional ``aidw/conventions.md``). Each source contributes the
     section :func:`gates_section` extracts under a heading from :data:`GATES_HEADINGS` or the
@@ -462,7 +462,7 @@ def inject_gate_block(prompt_text: str, prompt: Path, repo_root: Path) -> str:
     Called by :func:`aidw.runner.run_stage` **after** :func:`inject_repo_conventions` and
     ``spec.extra``, so the agent reads prompt body → stage extra → repo conventions → resolved
     gate commands, and both the written ``.rendered.md`` and the stdin payload to Pi carry the
-    same text (C1.3, design §7.3 step 5).
+    same text (C1.3, docs/specs/03-gates-and-prompts.md §7.3 step 5).
 
     For a prompt in :data:`GATE_PROMPTS` whose repo resolves a block, the block is appended
     **verbatim** under :data:`GATE_BLOCK_HEADER`, which names the conventions channel the
@@ -492,7 +492,7 @@ def inject_repo_conventions(prompt_text: str, prompt: Path, repo_root: Path) -> 
 
     The appended block is ``aidw/conventions.md`` only unless the resolved prompt file
     carries the ``append_agents_md: true`` marker (:func:`appends_target_agents_md`; C1.1,
-    design §7.3 step 4): Pi already delivers the root ``AGENTS.md`` (§5.5). A prompt
+    docs/specs/03-gates-and-prompts.md §7.3 step 4): Pi already delivers the root ``AGENTS.md`` (§5.5). A prompt
     outside :data:`CONVENTIONS_PROMPTS`, a repo with no conventions, and an opting-in
     prompt whose repo has no ``AGENTS.md`` all return ``prompt_text`` **byte-identically**
     (task E7.3 requirements 3 and 5). Pure: the prompt files and ``spec.variables`` are

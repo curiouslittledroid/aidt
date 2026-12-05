@@ -1,4 +1,4 @@
-"""Tests for the zero-cost pricing-gap check (design §9.2)."""
+"""Tests for the zero-cost pricing-gap check (docs/specs/05-run-state.md §9.2)."""
 
 from __future__ import annotations
 

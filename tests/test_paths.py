@@ -67,7 +67,7 @@ def test_no_old_helper_names_survive_under_aidw() -> None:
 
 # ---------------------------------------------------------------------------
 # 07-C2.1: the aidw directory through the optional `aidw.config.yaml` pointer
-# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1)
 # ---------------------------------------------------------------------------
 
 #: Pinned seed/numRuns for the seeded property sweep below (pytest only, no hypothesis).
@@ -295,7 +295,7 @@ def test_the_provenance_vocabulary_is_exactly_the_three_tokens() -> None:
     """Requirement 6: `aidw doctor` renders exactly these three tokens, nothing else.
 
     A rename or a fourth label would change the line every pointer diagnosis is read
-    from (design §17 Z35, docs/chain-contract.md §2.1), so it is pinned here — beside the
+    from (docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1), so it is pinned here — beside the
     resolution that produces it — rather than only in doctor's rendering tests.
     """
     assert paths.PROVENANCES == ("pointer", "default", "absent")

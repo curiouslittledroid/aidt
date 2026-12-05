@@ -1,4 +1,4 @@
-"""Tests for stage reporting (design §9, §14)."""
+"""Tests for stage reporting (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14)."""
 
 from __future__ import annotations
 

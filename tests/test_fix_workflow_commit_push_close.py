@@ -3,8 +3,7 @@
 The commit decision's dry/clean/noop cases, the push verification, a failed or
 skipped close, and the close's ordering and messages.
 
-Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""`P0` — the roadmap-entry preflight and its report (07-C8.2, design §8.1, §17 Z61).
+"""`P0` — the roadmap-entry preflight and its report (07-C8.2, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61).
 
 The entry's own acceptance yardstick is the C5.2 preflight that "settled two seams and missed
 two": an owner decision nobody enumerated became a prompt clause an unattended implement run
@@ -142,7 +142,7 @@ def test_every_verdict_value_is_read_and_nothing_else_is() -> None:
 def test_a_verdict_is_a_bare_line_never_a_heading_code_span_or_sentence(
     line: str, reason: str
 ) -> None:
-    """M3's declaration rule (design §18) applied to this vocabulary, per shape.
+    """M3's declaration rule (docs/specs/09-risks-and-acceptance.md §18) applied to this vocabulary, per shape.
 
     A heading and a code span are not declarations at all; a sentence that starts with the
     label is an attempt whose value is prose, so it is reported as a value outside the closed

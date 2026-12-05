@@ -3,7 +3,7 @@
 Two sets are covered: the five bucket (ii) prompts E7.2 neutralised (§4.2), and the three bucket
 (iii) prompts MF.2 **retained and neutralised** — `task-prompt.md`, `update-traceability.md` and
 `update-architecture.md`, the ones the default registry invokes, which had to become product-free
-to keep a target repo with no `aidw/` folder runnable (§8.3; `design.md` §17 M4). The vocabulary is
+to keep a target repo with no `aidw/` folder runnable (§8.3; `docs/specs/08-decisions.md` §17 M4). The vocabulary is
 the same for both: a toolkit default names no package manager, no product path and no product doc.
 
 Original E7.2 framing follows.
@@ -732,7 +732,7 @@ def test_the_preflight_default_is_neutral_and_names_its_results_key() -> None:
     Its one tolerated token is ``report.md``, and only inside the prompt-fixed artifact name
     ``preflight-report.md`` (see :data:`REPORT_ARTIFACT`): the artifact cannot be called
     ``preflight.md``, because a ``<NAME>.md`` token resolves by unique basename and eight
-    ``preflight.md`` reports already exist (roadmap-format.md §8.2, design §17 Z19).
+    ``preflight.md`` reports already exist (roadmap-format.md §8.2, docs/specs/08-decisions.md §17 Z19).
     """
     rendered = render_prompt_file(_path("preflight.md"), PREFLIGHT_DEFAULT)
 

@@ -1,11 +1,11 @@
 """Contract tests for the per-step gate policy and its compilation (07-C5.3).
 
 These tests are the executable specification of a ``workflow`` step's ``gates:`` policy: the
-three values ``docs/chain-contract.md`` §7.2 fixes, and the compilation
+three values ``docs/specs/chain-contract.md`` §7.2 fixes, and the compilation
 :func:`aidw.workflows.chain.compile_gate_policy` performs at the dispatch call site —
 ``approve`` → ``skip_gates``, ``deny`` → ``deny_gates``, ``ask`` → neither, and **never**
 ``approve_all`` (it would approve gates the step did not name: the decision-I1 widening
-design §8.6 forbids). §7.3's protected-gate rule is enforced **at load**
+docs/specs/04-workflows.md §8.6 forbids). §7.3's protected-gate rule is enforced **at load**
 (``aidw/chain_registry.py:_parse_gates``), so its refusals are exit 2 before any chain record
 exists; the engine only compiles an already-validated definition.
 
@@ -142,7 +142,7 @@ def _deciding_fake(
 
     It receives exactly the keywords the engine supplies and passes them through as the
     ``approve_all``/``skip``/``deny``/``gate_default`` authority — what every real workflow
-    does inside its own ``run()``. A denial is exit 3 (a blocked run, design §14), so the
+    does inside its own ``run()``. A denial is exit 3 (a blocked run, docs/specs/06-configuration.md §14), so the
     chain's return value proves the priority order was handed through, not reimplemented.
     ``noninteractive=False`` keeps a hypothetical prompt out of the test: the policy under
     test always short-circuits (``deny`` or ``skip``) before a human would be asked.

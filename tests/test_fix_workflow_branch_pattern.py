@@ -3,8 +3,7 @@
 Enumerating every viable split of a branch name, other literals and field
 orders, the fail-closed cases and the seeded inverse property.
 
-Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 

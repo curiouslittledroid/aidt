@@ -1,6 +1,6 @@
 """Prompt workflow: the G1.1 ``Kind:`` classification and spec-gap stop.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from prompt_workflow_harness import (
 
 
 # --------------------------------------------------------------------------- #
-# G1.1: the prompt review's `Kind:` classification (design §8.1, row Z18)
+# G1.1: the prompt review's `Kind:` classification (docs/specs/04-workflows.md §8.1, row Z18)
 # --------------------------------------------------------------------------- #
 
 #: A prompt-review finding whose defect only the cited spec or roadmap can close (G1.1):

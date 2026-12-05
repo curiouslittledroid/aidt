@@ -3,7 +3,7 @@
 E9.4 rewrites the README from the pre-extraction viewpoint ("the toolkit lives at ``aidt/``
 inside the Mythical Forge repo, run everything from there") to the post-extraction one: an
 installed ``aidw`` driving Pi against a **target repo**, with the toolkit root and the target
-repo root as two independent roots (design.md §1.1, §3.2; EXTRACTION.md §3.12). The roadmap's
+repo root as two independent roots (docs/specs/01-overview.md §§1.1, 3.2; EXTRACTION.md §3.12). The roadmap's
 "Done when" is a human-read criterion — "the §0 audience can operate the toolkit without
 reading ``aidw/``" — so these checks are its executable half (AGENTS.md: pytest is the only
 verification; E9.1/E9.2/E9.3 precedent).
@@ -20,12 +20,12 @@ What is pinned, against the file read from the toolkit root (``aidw.paths.toolki
   ``aidw`` in the command position. The one exception is the payload after
   ``aidw gate run <key> --``, which is the *target repo's* command and keeps its real form;
 - the ``aidw/`` dual-role note survives (inside the toolkit ``aidw/`` is code; inside a target
-  repo it is configuration — design.md §3.2);
+  repo it is configuration — docs/specs/01-overview.md §3.2);
 - the Troubleshooting table carries the stale-``gh`` failure (``subIssues``, ``gh`` ≥ 2.94.0,
   ``which -a gh``) and the three worktree-layout failures, cross-linked to the E8.4
   "Supported and rejected layouts" section in that section's own vocabulary rather than
   duplicated with invented check names;
-- the "Layout" section matches design.md §3's tree and cross-links it, and the three shipped
+- the "Layout" section matches docs/specs/01-overview.md §3's tree and cross-links it, and the three shipped
   contract docs are linked (never re-pasted — a second copy drifts from the files the parser
   and config tests read);
 - the Development section is the one place the checkout forms (``uv sync``, ``uv run aidw``)
@@ -69,7 +69,7 @@ _LEGITIMATE_AIDT_REFERENCES = (
     "git+https://github.com/curiouslittledroid/aidt@v0.1.0",
 )
 
-# The ``aidw/`` dual-role note (design.md §3.2, D7) — the naming contract a README rewrite is
+# The ``aidw/`` dual-role note (docs/specs/01-overview.md §3.2, D7) — the naming contract a README rewrite is
 # most likely to flatten into one role.
 _DUAL_ROLE_PHRASES = (
     "`aidw/` means two different things",
@@ -83,12 +83,12 @@ _DUAL_ROLE_PHRASES = (
 # The three shipped contract docs (Req 6). Present *by link* and on disk; their field tables and
 # worked examples are the docs' to own (E9.1/E9.2 trap: a second copy drifts).
 _CONTRACT_DOCS = (
-    "docs/target-repo-config.md",
-    "docs/roadmap-format.md",
+    "docs/specs/target-repo-config.md",
+    "docs/specs/roadmap-format.md",
     "docs/releasing.md",
 )
 
-# design.md §3 / EXTRACTION.md §3.12 top-level tree (Req 4). ``fixtures/target-repo/`` is not
+# docs/specs/01-overview.md §3 / EXTRACTION.md §3.12 top-level tree (Req 4). ``fixtures/target-repo/`` is not
 # optional there: the override mechanism, the stage model and the roadmap format are only
 # proven by running the real workflows against a fixture repo.
 _LAYOUT_ENTRIES = (
@@ -191,7 +191,7 @@ def _intro_violations(doc: str) -> list[str]:
 
 
 def _dual_role_violations(doc: str) -> list[str]:
-    """The ``aidw/`` dual-role note survives (design.md §3.2)."""
+    """The ``aidw/`` dual-role note survives (docs/specs/01-overview.md §3.2)."""
     flat = _normalise(doc)
     return [phrase for phrase in _DUAL_ROLE_PHRASES if phrase not in flat]
 
@@ -290,13 +290,13 @@ def _worktree_layout_violations(doc: str) -> list[str]:
 
 
 def _layout_violations(doc: str) -> list[str]:
-    """The Layout section is design.md §3's tree, cross-linked rather than re-owned."""
+    """The Layout section is docs/specs/01-overview.md §3's tree, cross-linked rather than re-owned."""
     section = _normalise(_section(doc, "## Layout", _DEVELOPMENT_HEADING))
     violations = [
         f"Layout is missing {entry!r}" for entry in _LAYOUT_ENTRIES if entry not in section
     ]
-    if "design.md` §3" not in section:
-        violations.append("Layout does not defer to design.md §3 for the tree")
+    if "docs/specs/01-overview.md` §3" not in section:
+        violations.append("Layout does not defer to docs/specs/01-overview.md §3 for the tree")
     return violations
 
 
@@ -364,7 +364,7 @@ def test_purpose_frames_a_target_repo_and_the_two_roots() -> None:
 
 
 def test_the_dual_role_note_survives() -> None:
-    """Req 2 / design.md §3.2: ``aidw/`` is code here and configuration in a target repo."""
+    """Req 2 / design §3.2: ``aidw/`` is code here and configuration in a target repo."""
     violations = _dual_role_violations(_readme())
     assert not violations, f"the `aidw/` dual-role note lost {violations}"
 
@@ -394,7 +394,7 @@ def test_troubleshooting_carries_the_worktree_layout_failures() -> None:
 
 
 def test_layout_matches_the_extraction_tree() -> None:
-    """Req 4: the stale ``aidt/`` tree is replaced by design.md §3's, cross-linked."""
+    """Req 4: the stale ``aidt/`` tree is replaced by docs/specs/01-overview.md §3's, cross-linked."""
     violations = _layout_violations(_readme())
     assert not violations, "\n".join(violations)
 

@@ -9,7 +9,7 @@ precedence 2), and **3 stayed here as neutral defaults**, because they are wired
 default workflow chains and a target repo with no `aidw/` folder must still run (§8.3 acceptance).
 
 That deviation from MF.2's literal "none remains in the toolkit" is deliberate and recorded in
-`design.md` §17 (M4). The 3 kept files were rewritten to be product-free at cutover; the product
+`docs/specs/08-decisions.md` §17 (M4). The 3 kept files were rewritten to be product-free at cutover; the product
 text lives on in Mythical Forge's own copies, which is where it is maintained now.
 
 Membership stays **spec-fixed**, never re-derived by grepping for product tokens: §4.2 deliberately
@@ -19,11 +19,10 @@ strings, and `task-prompt.md` in bucket (iii) even though it named the toolkit's
 Class `(v)` is the post-cutover **re-classification**: a file §4.2 placed in bucket (i)
 "generic, ship as-is" that a later task had to edit, so it can no longer honestly be called
 byte-frozen. Two files carry it. `code-review.md` left the freeze in C1.3, which inlines the
-repo's resolved gate commands into the five prompts that record gate outcomes (design §7.3
+repo's resolved gate commands into the five prompts that record gate outcomes (docs/specs/03-gates-and-prompts.md §7.3
 step 5): its review-order step 6 now names the injected `## Resolved gate commands` block,
 `aidw gate run`, and both conventions sources. `task-review.md` left it in G1.1, which adds the
-required `Kind:` classification line and the full-re-read rule to the task-prompt review (design
-§8.1, §17 Z18). A freeze is a contract about a file nobody edits; leaving a file edited while
+required `Kind:` classification line and the full-re-read rule to the task-prompt review (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). A freeze is a contract about a file nobody edits; leaving a file edited while
 still calling it byte-frozen would make the guard disagree with the tree. Neither is folded
 into bucket (ii) — §4.2 fixes that bucket's five product-neutralised files, and these
 edits are neither path nor tooling-name neutralisations — and neither is bucket (iv), which
@@ -36,14 +35,14 @@ the roadmap tick has an owner independent of the repo-optional traceability stag
 distilled into a human-readable summary; `write-integration-test-guide.md`, the core `I9`
 stage X1.2 added so a human has a hand-run procedure for the change; `fix-commit.md`, the
 core `F5 commit-and-push` stage 05-P1.1 added so a converged `fix` run publishes its own work
-(design §17 Z9); and `preflight.md`, the core `P0` planning stage 07-C8.2 added so an
+(docs/specs/08-decisions.md §17 Z9); and `preflight.md`, the core `P0` planning stage 07-C8.2 added so an
 unanswered owner decision becomes a blocked task instead of an implementer that stops to ask
-(design §8.1, §17 Z61). None was part of §4.2's
+(docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61). None was part of §4.2's
 31-file inventory, so they carry their own class rather than being back-dated into one of the
 three buckets. `preflight.md` deliberately does **not** take the name of the artifact it
 writes (`preflight-report.md`): an entry's `<NAME>.md` token resolves by unique basename, and
 `preflight.md` already names eight reports under `docs/implementation-results/`, so the stage's
-own artifact would be an ambiguous citation for itself (roadmap-format.md §8.2, design §17
+own artifact would be an ambiguous citation for itself (roadmap-format.md §8.2, docs/specs/08-decisions.md §17
 Z19). The last name is deliberately **not** `integration-tests.md`: that is a product
 prompt MF owns (listed under the moved files below), and a target repo's same-named file would
 shadow this stage's prompt by filename (D14).

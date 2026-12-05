@@ -1,4 +1,4 @@
-"""Structural contract for the 06-M1.8 phase decomposition of ``fix`` (design §17 Z23(a)).
+"""Structural contract for the 06-M1.8 phase decomposition of ``fix`` (docs/specs/08-decisions.md §17 Z23(a)).
 
 ``aidw/workflows/fix.py:run`` is a short driver that sequences named module-level phases,
 each carrying its own docstring and a line budget, and the ``while True`` revision loop's
@@ -48,7 +48,7 @@ from aidw.verdict import APPROVE
 from aidw.workflows import fix as fix_workflow
 
 # --------------------------------------------------------------------------- #
-# The pinned phase pipeline (design §17 Z23(a); prompt-fixed names)
+# The pinned phase pipeline (docs/specs/08-decisions.md §17 Z23(a); prompt-fixed names)
 # --------------------------------------------------------------------------- #
 
 #: The phases ``run`` itself sequences, in order. Guard (b) of the task prompt fixes the
@@ -460,7 +460,7 @@ def test_revise_once_translates_round_outcomes_to_the_loop_protocol(monkeypatch)
     assert "_phase_round_publish" not in calls
 
 
-#: Pinned property-sweep parameters (``hypothesis`` is not a dependency — design §15,
+#: Pinned property-sweep parameters (``hypothesis`` is not a dependency — docs/specs/07-quality.md §15,
 #: AGENTS.md — so the sweep is a fixed seed and an explicit run count).
 REVISE_PROPERTY_SEED = 60_818
 REVISE_PROPERTY_NUM_RUNS = 80

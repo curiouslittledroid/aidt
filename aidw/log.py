@@ -1,4 +1,4 @@
-"""Run logging for AIDW (design §9.1).
+"""Run logging for AIDW (docs/specs/05-run-state.md §9.1).
 
 Each run writes a single human-readable ``run.log`` under its run directory. Stage
 JSONL transcripts and metadata are written by :mod:`aidw.pi`.
@@ -19,7 +19,7 @@ def utcnow_iso() -> str:
 class RunLogger:
     """Append-only logger for one run, optionally echoing to the terminal."""
 
-    #: Concurrent stages (design §8 ``--parallel``) append to one log file.
+    #: Concurrent stages (docs/specs/04-workflows.md §8 ``--parallel``) append to one log file.
     _lock = threading.Lock()
 
     def __init__(self, run_dir: Path, *, stream: bool = False) -> None:
@@ -50,7 +50,7 @@ class RunLogger:
 
 
 class NullLogger:
-    """``RunLogger``'s interface with **no** run directory and no file (W1.2, design §9.4).
+    """``RunLogger``'s interface with **no** run directory and no file (W1.2, docs/specs/05-run-state.md §9.4).
 
     A ``--dry-run`` creates no run, so it cannot construct a :class:`RunLogger`: that
     constructor mkdirs the run directory, which would resurrect the very phantom run the

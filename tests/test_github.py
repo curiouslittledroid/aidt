@@ -1,4 +1,4 @@
-"""Tests for the GitHub helper layer (design §13, Phase 5)."""
+"""Tests for the GitHub helper layer (docs/specs/06-configuration.md §13, Phase 5)."""
 
 from __future__ import annotations
 

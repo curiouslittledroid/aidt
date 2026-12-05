@@ -1,4 +1,4 @@
-"""Contract tests for ``docs/roadmap-format.md`` (E5.1, EXTRACTION.md §3.7, D6/D15).
+"""Contract tests for ``docs/specs/roadmap-format.md`` (E5.1, EXTRACTION.md §3.7, D6/D15).
 
 The document is the format contract and the fenced worked example in it is the executable
 half of that contract — and, since E5.4, the **only** copy of it (``tests/test_roadmap.py"

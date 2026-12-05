@@ -3,7 +3,7 @@
 ``§3.2`` specifies *one run per worktree*, and ``§3.10`` places the locks in the per-repo
 **state root** (``<state root>/locks``) — never in a target repo or a worktree, so
 ``git worktree remove`` can never delete one mid-run and nothing generated is ever written
-into a target repo (``§3.1``, design §13).
+into a target repo (``§3.1``, docs/specs/06-configuration.md §13).
 
 The key is the **resolved worktree path**, not a branch name. ``§3.10``'s
 ``<branch>.lock`` is shorthand that is only valid under the one-branch-one-worktree fact
@@ -61,7 +61,7 @@ class LockHeldError(RuntimeError):
 
     Carries both the worktree path and the lock file so the refusal names what the operator
     needs to act on; ``run()`` prints the message and returns exit 4 (a preflight/safety
-    refusal, design §14) *before* ``create_run``, so a refusal leaves no run state behind.
+    refusal, docs/specs/06-configuration.md §14) *before* ``create_run``, so a refusal leaves no run state behind.
     """
 
     def __init__(self, worktree: Path, path: Path) -> None:

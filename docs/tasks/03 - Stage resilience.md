@@ -53,8 +53,7 @@ text**, so `_read_out()` returned `""` and the workflow failed the run:
 ```
 
 `aidw/pi.py` retries once (`max_attempts = 2 if retry_transient else 1`) but only for a non-zero
-exit or an in-stream provider error, so a clean-exit truncation is not retried at all, and design
-§10's own row for this case is "stage `failed`; the workflow stops". That row predates being able
+exit or an in-stream provider error, so a clean-exit truncation is not retried at all, and docs/specs/05-run-state.md §10's own row for this case is "stage `failed`; the workflow stops". That row predates being able
 to tell a truncation apart from an agent that simply declined to answer.
 
 ### The context that caused it
@@ -135,13 +134,13 @@ first and to a prompt run's `--resume` fix cycle, which re-parses the same revie
 
 | Prerequisite | Why it constrains phase 03 |
 |---|---|
-| `E2.4`/`E2.5` (AIDT owns branch creation; `aidw prompt` runs in the control worktree) | H1.2 reuses the existing task worktree instead of creating one, so it edits the same branch-setup code and must preserve the one-run-per-worktree lock (design §3.2). |
+| `E2.4`/`E2.5` (AIDT owns branch creation; `aidw prompt` runs in the control worktree) | H1.2 reuses the existing task worktree instead of creating one, so it edits the same branch-setup code and must preserve the one-run-per-worktree lock (docs/specs/01-overview.md §3.2). |
 | `E4.3` (config-driven plans) | H2.1 edits `stage_registry.render_delta_brief`, which E4.3 moved out of `prompt.py`, and must keep `--dry-run` for `prompt` byte-identical (E4.3's Done when). |
 | Phase 02 `L2.3` (delta brief) and `L3.4` (reconcile) | H2.1 changes what a later round is told. L2.3's purpose — a per-finding `resolved`/`not resolved`/`newly contradicted` verdict before any new finding — must survive the substitution. |
-| `E4.8` (whole-repo gates, recorded once and cited) | H3.2's condition is a read of the outcomes `aidw gate run` recorded (design §14); it cannot cite evidence the run does not keep. H0.1 is that half of E4.8 — the outcomes are recorded today but do not survive a stage boundary — and is a prerequisite for H3.2. |
+| `E4.8` (whole-repo gates, recorded once and cited) | H3.2's condition is a read of the outcomes `aidw gate run` recorded (docs/specs/06-configuration.md §14); it cannot cite evidence the run does not keep. H0.1 is that half of E4.8 — the outcomes are recorded today but do not survive a stage boundary — and is a prerequisite for H3.2. |
 | `E5.1`/`E5.2` (`aidw.roadmap` and the configured `paths.roadmap_dir`) | H3.1 resolves the tick's entry through `find_task` against the resolved config, so the stage names no `docs/tasks` literal (D15/D17's two readers). |
 | `E6.1` (the incident this epic exists for) | `20261105T030527Z-00-E6.1-implement` is H3.2's acceptance replay: the stage flipped E6.1's box and reverted it against a red `suite`. |
-| `E9.1` (rewrite `design.md`) | H1.1, H1.2 and H3.1 amend design §9.3, §10 and §8.2 and record the decisions in §17; E9.1 carries them forward. |
+| `E9.1` (rewrite `docs/specs/`) | H1.1, H1.2 and H3.1 amend docs/specs/05-run-state.md §§9.3, 10, docs/specs/04-workflows.md §8.2 and record the decisions in §17; E9.1 carries them forward. |
 
 ## How this phase is driven
 
@@ -159,8 +158,7 @@ collapses every id and breaks `aidw prompt`):
 uv run python -c 'import pathlib; from aidw.roadmap import load_tasks; t=load_tasks(pathlib.Path("docs/tasks"), "[0-9]* - *.md"); assert t, "no tasks parsed"; bad=[x.task for x in t if "." not in x.task]; assert not bad, f"MISPARSE: {bad}"; print(f"{len(t)} tasks, none collapsed")'
 ```
 
-Every behaviour change here is proven by a fake Pi argv or a fake stage (AGENTS.md §Tests, design
-§15) — no task in this phase may invoke a real model, and each must be observable from
+Every behaviour change here is proven by a fake Pi argv or a fake stage (AGENTS.md §Tests, docs/specs/07-quality.md §15) — no task in this phase may invoke a real model, and each must be observable from
 `state.json`/`run.log` without reading a transcript.
 
 ## Epic H0: Keep the gate evidence
@@ -170,7 +168,7 @@ same loss is what makes `pr` (I6) re-buy the gate suite `record` (I5) already pa
 lands first because it is the cheaper half of the phase and everything else that reads gate
 evidence depends on it.
 
-- [x] **H0.1. Keep gate outcomes across stage boundaries** (Design 9, Design 14)
+- [x] **H0.1. Keep gate outcomes across stage boundaries** (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14)
   E4.8 records every `aidw gate run <key> -- <command>` outcome in run state and lets a later
   stage cite it instead of paying for it again. Nothing survives. Every `state.json` in the state
   root shows `gate_outcomes: []` (94 of 94, E6.1's red `suite` among them) because a workflow's
@@ -191,8 +189,7 @@ evidence depends on it.
     `aidw gate run` appends to and every citation reads, or a merge-on-write of `gate_outcomes`
     performed under a cross-process file lock and published with `os.replace`, so no reader ever
     sees a half-written `state.json` and neither writer can drop the other's rows — the loss is
-    symmetric: a stage record the workflow wrote must survive a later CLI write too. Amend design
-    §9.2's `gate_outcomes` paragraph and §14 to state who writes the file under which lock, and
+    symmetric: a stage record the workflow wrote must survive a later CLI write too. Amend docs/specs/05-run-state.md §9.2's `gate_outcomes` paragraph and §14 to state who writes the file under which lock, and
     record the decision in §17.
   - Done when: an outcome `aidw gate run` recorded is still present and unchanged after the
     workflow's next `save()` — the round trip, not the write; a gate `test` passed for tree `T` is
@@ -218,7 +215,7 @@ evidence depends on it.
 
 ## Epic H1: A stage that returns nothing
 
-- [x] **H1.1. Retry a stage whose final message never arrived** (Design 10, Design 14)
+- [x] **H1.1. Retry a stage whose final message never arrived** (docs/specs/05-run-state.md §10, docs/specs/06-configuration.md §14)
   A truncation is distinguishable from a refusal: the invocation exits 0, the transcript's last
   message is a `thinking` block with no text, and `stop_reason` says `length`. Today all three
   collapse into "produced no final message" and the run dies, even though the stage had already
@@ -228,7 +225,7 @@ evidence depends on it.
     stage produced no final text; a retry starts a **fresh session** (resuming a truncated context
     truncates again); both attempts are recorded in the stage meta and `run.log` with the retry's
     own cost; `--no-retry-transient` suppresses it exactly as it suppresses the provider-error
-    retry. Amend design §10's "returns no final message" row and record the decision in §17.
+    retry. Amend docs/specs/05-run-state.md §10's "returns no final message" row and record the decision in §17.
   - Done when: a stage whose first attempt ends `stop_reason: length` (or with empty final text)
     is retried once with a distinct session id, and a second attempt that answers continues the run
     with both attempts visible in the stage meta and both costs in the run total; two truncated
@@ -241,10 +238,10 @@ evidence depends on it.
   - Notes: a fixer that truncated may have partially edited the prompt, and a truncated stage is
     not distinguishable from a silent one — the retry re-applies the same instruction to the same
     tree and the round's reconcile stage still follows. That is accepted, not solved. Rejected
-    alternative: treat a truncated review as `ambiguous` and continue; design §10 forbids running
+    alternative: treat a truncated review as `ambiguous` and continue; docs/specs/05-run-state.md §10 forbids running
     rework on empty findings.
 
-- [x] **H1.2. `aidw prompt` resumes instead of re-authoring** (Design 9.3, Design 14)
+- [x] **H1.2. `aidw prompt` resumes instead of re-authoring** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
   Design §9.3 gives resumability to `implement` alone; `aidw prompt` writes no `state.resume` and
   has no flag, so a blocked review (exit 3), a provider 402, or a truncated stage throws away every
   completed stage — $3.63 across the two runs in the table above, for no result.
@@ -264,11 +261,11 @@ evidence depends on it.
     of an author stage, the single run id, and the refusal message and its commands.
   - Notes: the preflights that produced the run are not repeated on resume (the base-branch fetch
     check L1.1 and the predecessor check L1.2 belong to the run being resumed); the lock and the
-    worktree identity are. Gates already recorded are not re-asked (design §9.3).
+    worktree identity are. Gates already recorded are not re-asked (docs/specs/05-run-state.md §9.3).
 
-- [x] **H1.3. Give a blocked run a forward path** (Design 8.1, Design 9.2, Design 9.3)
+- [x] **H1.3. Give a blocked run a forward path** (docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §9.2, docs/specs/05-run-state.md §9.3)
   H1.2 recovers a *failed* run at the stage that failed. A *blocked* run is not a failure and has
-  no such stage: design §9.2 sets `resume.next_stage` only when a stage fails, so a block records
+  no such stage: docs/specs/05-run-state.md §9.2 sets `resume.next_stage` only when a stage fails, so a block records
   nothing to resume from. E4.3 stopped one round short with findings 5 → 4 → 2, and the reviewed
   prompt — plus any operator correction to it — is discarded by the next author stage.
   - Deliverable: a continuation path on the blocked run's own state — `aidw prompt --resume` on a
@@ -295,7 +292,7 @@ evidence depends on it.
 
 ## Epic H2: Bound the review context
 
-- [x] **H2.1. Give the delta brief a size budget** (Design 8.1, Design 15)
+- [x] **H2.1. Give the delta brief a size budget** (docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15)
   L2.3's delta brief passes the previous review verbatim and the prompt diff after it, with no
   bound on either half; a six-finding round inflated the next review from 12,317 to
   55,636 chars and the stage then ended with `stop_reason: length`.
@@ -323,7 +320,7 @@ evidence depends on it.
 
 ## Epic H3: One roadmap tick, one owner
 
-- [x] **H3.1. Give the roadmap tick its own stage** (Design 8.2, EXTRACTION.md §3.5)
+- [x] **H3.1. Give the roadmap tick its own stage** (docs/specs/04-workflows.md §8.2, EXTRACTION.md §3.5)
   I3 carries two jobs with different owners. Four of its owned artifacts —
   `docs/rules-coverage/catalog.json`, the generated `report.md`,
   `tests/integration/src/vector-matrix/vectors.ts` and `tests/integration/src/02.5-B/**` — exist
@@ -340,7 +337,7 @@ evidence depends on it.
     `thinking: low`, the same cheap/mechanical shape as I5 — with a second section added to
     `agents/recorder/AGENTS.md` rather than a new agent id, and `inventory.REQUIRED_PROMPTS`
     gaining the prompt. Its id joins `STAGE_IDS` (`REPO_OPTIONAL_IDS` unchanged) and the
-    vocabulary decision is recorded in EXTRACTION.md §3.5 and design §17. It is placed after I5
+    vocabulary decision is recorded in EXTRACTION.md §3.5 and docs/specs/08-decisions.md §17. It is placed after I5
     `record-implementation-results` — where the gates have been recorded — and before the
     `approve-implementation-pr` gate and I6 `pr`, because I6 is the single owner of the commit
     (§8.2), so the tick lands in the task's own PR. `implement.py` resolves the entry itself
@@ -359,18 +356,18 @@ evidence depends on it.
   - Tests: `tests/test_implement_workflow.py`'s `DEFAULT_ORDER`/stage-list pins plus
     `tests/test_plan_stages.py` and `tests/test_stage_registry.py` re-baselined for the seventh
     stage, `tests/test_override_integration.py`'s I3 prompt-override case re-pointed, and a new
-    `tests/test_roadmap_tick.py` driving the one-line verification with a fake stage (design §15:
+    `tests/test_roadmap_tick.py` driving the one-line verification with a fake stage (docs/specs/07-quality.md §15:
     no task invokes a real model).
   - Notes: rejected — keep the tick in I3 and document "don't disable I3 if you want your roadmap
     ticked"; that turns one config switch into a trap and keeps a repo-independent edit hostage to
     artifacts the repo may not have. Rejected — a new agent id for a two-line mechanical edit. The
     split does not by itself make the tick honest; that is H3.2.
 
-- [x] **H3.2. Tick only behind evidence, never against a red gate** (Design 8.2, Design 10, Design 14)
+- [x] **H3.2. Tick only behind evidence, never against a red gate** (docs/specs/04-workflows.md §8.2, docs/specs/05-run-state.md §10, docs/specs/06-configuration.md §14)
   The run this epic exists for: `20261105T030527Z-00-E6.1-implement`. Its traceability stage
   flipped E6.1's box, then reverted it —
   > I flipped the E6.1 checkbox as instructed, then reverted it when the gate run came back red:
-  > `docs/roadmap-format.md` defines `[x]` = "done" and `aidw prompt --next` takes "the first
+  > `docs/specs/roadmap-format.md` defines `[x]` = "done" and `aidw prompt --next` takes "the first
   > unchecked entry in file order", so a checked E6.1 would advance the roadmap to E6.2 while
   > E6.1's own change set fails `uv run --frozen pytest`.
   Both halves of that decision were the agent's, and both were made early: `[x]` is a completion
@@ -404,7 +401,7 @@ evidence depends on it.
     own documents, and E4.8's gate scope belongs to I5. Depends on H0.1 (the evidence) and H3.1
     (the stage it gates).
 
-- [x] **H3.3. Give `fix` the same tick, once its loop converges** (Design 8.4, Design 8.6, H3.1)
+- [x] **H3.3. Give `fix` the same tick, once its loop converges** (docs/specs/04-workflows.md §8.4, docs/specs/04-workflows.md §8.6, H3.1)
   `fix` is where a task the review found wanting actually finishes — every `prompt-to-fix` chain
   ends in it — and no stage of it has ever touched the roadmap. A `fix` run that closes a task's
   last approved follow-up leaves that task's box unticked, so `aidw tasks --next` keeps offering
@@ -457,7 +454,7 @@ owns no convergence change: M2 still stops a genuine `Approve` that reports a `m
 `should-fix` finding, L2.3's per-finding resolution requirement is preserved, and `review`/`fix` keep
 failing closed on `problems` before they publish anything.
 
-- [ ] **H4.1. A delta brief must never read back as findings** (Design 8.1, Design 15, Design 17)
+- [ ] **H4.1. A delta brief must never read back as findings** (docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15, docs/specs/08-decisions.md §17)
   `render_previous_review` (`stage_registry.py:454`) re-emits each prior finding through
   `findings._finding_text_block` — the **reviewer's** block dialect, `Priority:` first — while
   `DELTA_BRIEF_INSTRUCTION` asks for a per-finding verdict *on those blocks*. A reviewer that answers
@@ -473,7 +470,7 @@ failing closed on `problems` before they publish anything.
     resolved | newly contradicted`), so the three L2.3 verdict words and "before any new finding"
     survive verbatim; X1's size contract is unchanged — structured still wins only when strictly
     smaller — and round 1 stays unprimed. The parser and the approve path are **not** touched here.
-    Amend design §8.1's delta-brief paragraph to state which dialect each half uses, and record the
+    Amend docs/specs/04-workflows.md §8.1's delta-brief paragraph to state which dialect each half uses, and record the
     decision as **AA1** in §17.
   - Done when: the structural invariant holds as a round trip — `parse_review_findings` over
     `render_delta_brief`'s own previous-review half returns **no** findings and **no** problems, for
@@ -505,7 +502,7 @@ failing closed on `problems` before they publish anything.
     `Priority:` line again and re-inflates the brief X1 shrank. Not a defect: the reviewer's report
     and its verdict were both correct.
 
-- [ ] **H4.2. An incomplete finding block is a problem, not a finding** (Design 8.1, Design 8.3, Design 10, Design 15, Design 17)
+- [ ] **H4.2. An incomplete finding block is a problem, not a finding** (docs/specs/04-workflows.md §8.1, docs/specs/04-workflows.md §8.3, docs/specs/05-run-state.md §10, docs/specs/07-quality.md §15, docs/specs/08-decisions.md §17)
   Two independent gates let an unparseable block reach the loop as evidence. `parse_review_findings`
   appends every block it collected to `findings` while separately listing that block's missing
   fields as `problems`, so `partition_findings` counts a block whose body never parsed but whose
@@ -533,7 +530,7 @@ failing closed on `problems` before they publish anything.
     publishing (`review.py:488`, `fix.py:1237`), and completeness only narrows what a manifest can
     contain. One interaction to state rather than discover: `render_previous_review`'s "parses
     cleanly (no problems)" rule now falls back to prose for a review with one incomplete block,
-    which widens X1's safe fallback and narrows nothing. Amend design §8.1's M2 paragraph and §10's
+    which widens X1's safe fallback and narrows nothing. Amend docs/specs/04-workflows.md §8.1's M2 paragraph and §10's
     findings-parsing row, and record the decision as **AB1** in §17.
   - Done when: the `03.1-B8` echo shape (four `Priority:`/`Confidence:`/`What I found (previous)`
     blocks) parses to `findings=0, problems=20`, exits 3, and its message names the unparseable
@@ -577,11 +574,11 @@ failing closed on `problems` before they publish anything.
   than buying a bigger context window.
 - Deciding that a task is too large to author in one prompt is an authoring concern (L5.1 and the
   E4.5 split); this phase makes a failure survivable, it does not prevent one.
-- Gate failures are never retried automatically (design §10) — a `Request changes`, a `Blocked`
+- Gate failures are never retried automatically (docs/specs/05-run-state.md §10) — a `Request changes`, a `Blocked`
   verdict and the revision budget's terminal review all keep failing closed. H1.3's continuation
   is an explicit operator action on one recorded run, not a retry.
-- Moving the tick to the merge. AIDT still never merges (design §13), so H3 makes the tick
+- Moving the tick to the merge. AIDT still never merges (docs/specs/06-configuration.md §13), so H3 makes the tick
   evidence-based inside the run that produced the evidence; it does not make a merge the proof.
 - A findings-section heuristic that parses the reviewer's prose for a boundary. H4.1 makes the
   dialect AIDW emits unambiguous; teaching the parser to guess where a model's findings end is a
-  second dialect, which `docs/roadmap-format.md` §1 rejects for the roadmap for the same reason.
+  second dialect, which `docs/specs/roadmap-format.md` §1 rejects for the roadmap for the same reason.

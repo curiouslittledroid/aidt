@@ -2,10 +2,10 @@
 
 > **Written:** 2026-11-28 · **Code as of commit:** `f0acfcf` (`main`) · **Pi version measured:**
 > 1.5.2
-> **Basis:** `aidw/agents.py`, `aidw/config.py`, `design.md` §§5.1, 5.2, 17 (row `Z24`), 18; Pi's
+> **Basis:** `aidw/agents.py`, `aidw/config.py`, `docs/specs/02-architecture.md` §§5.1, 5.2, `docs/specs/08-decisions.md` §17 (row `Z24`), 18; Pi's
 > own `docs/cli.md`, `docs/mcp.md`, `docs/security.md`, `CHANGELOG.md` (1.0.4) and its core
-> allowlist predicate. Human-only explainer — where this file and `design.md` disagree,
-> **design.md wins**, then fix this file.
+> allowlist predicate. Human-only explainer — where this file and `docs/specs/` disagree,
+> **docs/specs/ wins**, then fix this file.
 
 ## Short answer
 
@@ -89,7 +89,7 @@ Pi's `CHANGELOG.md` under **1.0.4** (2026-10-05):
 > `--tools` now keeps MCP tools unless an entry starts with `mcp__`."
 
 Before that, `--tools` *was* a strict allowlist over MCP tools — which is exactly what
-`design.md` §5.2 and §18 recorded in Phase 1, when AIDW's argv was verified against Pi 0.85.x (a
+`docs/specs/02-architecture.md` §5.2, `docs/specs/09-risks-and-acceptance.md` §18 recorded in Phase 1, when AIDW's argv was verified against Pi 0.85.x (a
 release that predates MCP support entirely). That statement is now superseded by §17 `Z24`; §18's
 row says so and points here.
 
@@ -230,7 +230,7 @@ Two servers configured at default exposure make that argv a stage that *can* cal
 
 ## See also
 
-- [`design.md`](../../design.md) §5.1 (`mcp_config` comment), §5.2 (allowlist semantics), §17
+- [`docs/specs/`](../../docs/specs/) §5.1 (`mcp_config` comment), §5.2 (allowlist semantics), §17
   `Z24` (this contract, with what was measured vs read), §18 (the superseded Phase-1 row).
 - [`agents-md-context-injection.md`](agents-md-context-injection.md) — the sibling question about
   what else arrives in a stage's context and where it comes from.

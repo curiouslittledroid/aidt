@@ -1,7 +1,7 @@
 """Prompt workflow: prompt and agent-context rendering, the gate block, and
 ``aidw/conventions.md`` injection.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations

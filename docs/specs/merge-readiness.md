@@ -3,7 +3,7 @@
 **Status.** **Planned. Nothing in this document is implemented.** It is the design of record
 for the merge-readiness assessment (`aidw assess`), written before the code so the vocabulary,
 the decision rule and the authority rules are settled once rather than negotiated per task.
-Implementation is Phase 08, tracked in `docs/tasks/`. `design.md` §8.7 is the normative
+Implementation is Phase 08, tracked in `docs/tasks/`. `docs/specs/04-workflows.md` §8.7 is the normative
 summary and §17 **Z39** is the decision row that records this document; where this document
 and `design.md` disagree, `design.md` wins and this document is the bug.
 
@@ -13,7 +13,7 @@ fail direction (§3), the measured/judged split (§4, §5), the digest budget an
 (§5.3), the `min`-based confidence and its conflict factor (§6.3), the tree-identity citation
 rule (§7), the standalone workflow and its single stage (§8), the corpus and the advisory-first
 rollout (§11). A task that needs one changed amends this document in the same PR and records
-the new decision in `design.md` §17 — it does not re-decide it locally, because every one of
+the new decision in `docs/specs/08-decisions.md` §17 — it does not re-decide it locally, because every one of
 them is load-bearing for another.
 
 **What it is not.** Not a review. `aidw review` (§8.3) answers *is this change correct?* and
@@ -27,7 +27,7 @@ it?* and produces a decision record. Review findings are one of its inputs.
 | In scope | Out of scope |
 |---|---|
 | One PR authored by an AIDT run, assessed after `review` has run | Human-authored PRs (their evidence inputs do not exist — decision A1) |
-| A deterministic digest, measured signals, typed judgements, one aggregated outcome | A merge. AIDT never merges (`design.md` §1.2); a repo-owned `script` step does |
+| A deterministic digest, measured signals, typed judgements, one aggregated outcome | A merge. AIDT never merges (`docs/specs/01-overview.md` §1.2); a repo-owned `script` step does |
 | A record that a delivery pipeline or a chain reaches **before** it merges | Judging code quality, re-litigating review, or repairing findings |
 | Calibration machinery (a recorded corpus and a documented re-tune) | Self-tuning thresholds at run time (decision A7) |
 
@@ -61,7 +61,7 @@ same PR rather than inventing a synonym.
 Note on naming: the numbers above (`V1`, `V2`) are the *stage ids and Python-phase names of
 the future `assess` workflow*; they are not stage ids of any registered workflow today. The
 `explain` phase is the only Pi-invoked stage, so the planned stage inventory has exactly one
-row (`docs/workflow-stages.md` §"Planned workflows").
+row (`docs/specs/workflow-stages.md` §"Planned workflows").
 
 ---
 
@@ -483,7 +483,7 @@ chains:
 Three consequences, each fixed here:
 
 - **`assess` declares four output keys**: `merge_ready` (bool — `outcome == "ready"`),
-  `confidence` (float), `risk_tier` (int), `change_class` (string). `docs/chain-contract.md`
+  `confidence` (float), `risk_tier` (int), `change_class` (string). `docs/specs/chain-contract.md`
   §5.3 leaves `workflow` step output keys explicitly open until the engine defines them; this
   section defines the first four and §5.3 is amended when MR6.1 lands.
 - **What the contract does not yet fix, and this example therefore avoids.** Two gaps are real
@@ -569,7 +569,7 @@ Rules:
 - `assess.classes` may **add** prefixes to a class and may not remove a default, rename a
   class, or introduce a class (decision A4).
 - `api_key_env` names an environment variable; the key itself is never read from config
-  (`design.md` §12.4). No key present is `judge_unavailable`, not a refusal — a repo may run
+  (`docs/specs/06-configuration.md` §12.4). No key present is `judge_unavailable`, not a refusal — a repo may run
   measurably-only.
 - A `model` the Decisions endpoint rejects is a config `ERROR` surfaced by the preflight, not a
   mid-run surprise; `aidw doctor` reports the resolved judge model, the byte budget and whether
@@ -594,7 +594,7 @@ Rules:
 
 ## 14. Testing strategy
 
-The house rule from `design.md` §15 applies unchanged: **no test invokes a real model.**
+The house rule from `docs/specs/07-quality.md` §15 applies unchanged: **no test invokes a real model.**
 
 | Area | How it is proven |
 |---|---|
@@ -604,7 +604,7 @@ The house rule from `design.md` §15 applies unchanged: **no test invokes a real
 | Judge | A `Transport` protocol faked per test: success, 402, 429, timeout, malformed answer, `refusal` answer. The real client is exercised only by an explicitly-marked, skipped-by-default live test |
 | Decision | Pure property tests: totality, determinism, monotonicity of vetoes, `confidence ∈ [0,1]`, and the four conflict-factor cells each lowering confidence |
 | Workflow | `--dry-run` plan byte-for-byte; exit codes 0/1/2; the preflight refusals; the ordering invariant (a hostile explanation cannot change the outcome) |
-| Docs | `docs/workflow-stages.md`'s planned table and this document's headings, pinned by the doc-drift tests once MR4.2 registers the workflow |
+| Docs | `docs/specs/workflow-stages.md`'s planned table and this document's headings, pinned by the doc-drift tests once MR4.2 registers the workflow |
 
 ---
 

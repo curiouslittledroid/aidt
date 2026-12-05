@@ -3,9 +3,9 @@
 > **Written:** 2026-12-03 · **Code as of commit:** `9c7c50a` (`main`)
 > **Basis:** `prompts/test.md`, `prompts/impliment-task.md`, `agents/tester/AGENTS.md`,
 > `agent-configs/{implementer,tester}.yaml`, `aidw/stage_registry.py`, `aidw/workflows/implement.py`
-> — checked against `design.md` §§5.4, 8.2, 8.6, 12.1, 17 (`D12`/`D13`, `Q1.1`/`Z10`, `Z28`) and
-> `docs/chain-contract.md` §3, §5, §12, plus `docs/tasks/07 - Configurable chains.md`.
-> Human-only explainer: where this file and `design.md` disagree, **design.md wins** — then
+> — checked against `docs/specs/02-architecture.md` §5.4, `docs/specs/04-workflows.md` §§8.2, 8.6, `docs/specs/06-configuration.md` §12.1, `docs/specs/08-decisions.md` §17 (`D12`/`D13`, `Q1.1`/`Z10`, `Z28`) and
+> `docs/specs/chain-contract.md` §3, §5, §12, plus `docs/tasks/07 - Configurable chains.md`.
+> Human-only explainer: where this file and `docs/specs/` disagree, **docs/specs/ wins** — then
 > fix this file.
 
 ## Short answer
@@ -22,7 +22,7 @@ step type; it makes the whole TDD-shaped workflow a composable, resumable unit.
 
 ## 1. What `/test` is for, and why it is not "make it pass"
 
-`/test` (`I2` in `aidw implement`, `design.md` §8.2) is the *independent proof* stage: it runs
+`/test` (`I2` in `aidw implement`, `docs/specs/04-workflows.md` §8.2) is the *independent proof* stage: it runs
 after `/impliment-task` and before `/update-traceability`. Its independence is structural, not
 an instruction it could choose to ignore:
 
@@ -33,7 +33,7 @@ an instruction it could choose to ignore:
 | **Assertions must fail when behaviour breaks** | `prompts/test.md` Boundaries | "Do not weaken assertions to make a change pass"; never weaken/skip/delete an existing assertion. |
 | **Criteria are anchored, not rewritten** | `prompts/test.md` Process step 1 | Criteria come from the task prompt's `Done when`/`Tests`/`AC-n`/`INV-n` IDs, wording preserved — never rewritten to match the code. |
 | **Honest verdict accounting** | `prompts/test.md` Return | `Unverified`, `out-of-scope` and `pre-existing` sit in a separate `Scope:` line and can never be laundered into a `Pass`. |
-| **The verdict is mechanically enforced** | `design.md` §8.2, decision `Q1.1`/`Z10` | The workflow parses the bare `Test verdict: Pass/Fail` line; `Fail` on any in-scope criterion sets `BLOCKED`, exit 3, and `I6 pr` never runs. |
+| **The verdict is mechanically enforced** | `docs/specs/04-workflows.md` §8.2, decision `Q1.1`/`Z10` | The workflow parses the bare `Test verdict: Pass/Fail` line; `Fail` on any in-scope criterion sets `BLOCKED`, exit 3, and `I6 pr` never runs. |
 
 So the failure mode the design worries about — a test-writer that rubber-stamps its own
 implementation — is addressed at the agent level, the prompt level, and the workflow level.
@@ -64,12 +64,12 @@ than *before*.
 ## 4. Can a target repo set up TDD? Yes — a repo-added stage, not a chain step
 
 The lever is `workflows.<name>.stages` in the target repo's config
-(`docs/target-repo-config.md` "`workflows:`"), which already ships. A declared list **replaces**
+(`docs/specs/target-repo-config.md` "`workflows:`"), which already ships. A declared list **replaces**
 the toolkit's list wholesale, and a stage whose `id` is neither core nor repo-optional is a
 **repo-added stage**, accepted in any position (`aidw/stage_registry.py:1162`).
 
 The one constraint that matters: **core stages cannot be reordered, removed, or disabled**
-(`design.md` `D12`/`D13`; `stage_registry.py`). The core subsequence must stay in registry order
+(`docs/specs/` `D12`/`D13`; `stage_registry.py`). The core subsequence must stay in registry order
 — for `implement`, `impliment-task` → `test` → `record-implementation-results` →
 `summarize-implementation-results` → `write-integration-test-guide` → `update-roadmap` → `pr`
 (`I3 update-traceability` and `I4 update-architecture` are the only repo-optional ids). But a
@@ -95,7 +95,7 @@ workflows:
 ```
 
 The `tdd-author-failing-tests` stage is backed by two files the repo ships in its relocated aidw
-directory (config discovery: `docs/chain-contract.md` §2.1):
+directory (config discovery: `docs/specs/chain-contract.md` §2.1):
 
 - `prompts/tdd-author-failing-tests.md` — "write the acceptance tests from the task prompt's
   `Done when`/`Tests`/`AC-n`/`INV-n` IDs, run the narrowest test command, and report them
@@ -112,7 +112,7 @@ dict, and the per-stage `model:` override is an explicit operator choice.
 
 ## 5. What phase 07 (configurable chains) changes — and doesn't
 
-`docs/chain-contract.md` gives a repo exactly three step types (§3):
+`docs/specs/chain-contract.md` gives a repo exactly three step types (§3):
 
 - a **`workflow` step** runs one of the five fixed workflows *in its entirety* — there is no
   "run one stage" or "run an arbitrary prompt" step;

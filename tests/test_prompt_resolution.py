@@ -4,7 +4,7 @@ EXTRACTION.md §3.4 fixes the four-level precedence (explicit ``prompt:`` path �
 ``aidw/prompts/`` shadow → toolkit default → failure) and D14 adds filename shadowing.
 §3.6 adds the second mechanism this task has to keep in agreement with it: Pi's
 ``--prompt-template`` roots, which are a separate ``/``-command expansion from AIDW's own
-rendering (design §7.3).
+rendering (docs/specs/03-gates-and-prompts.md §7.3).
 
 The template-root order asserted here is the *recorded empirical finding*, not a snapshot
 of the helper's output: Pi 1.2.0's probe (comment next to ``prompt_template_dirs`` in
@@ -374,7 +374,7 @@ def test_fixture_override_end_to_end_renders_the_override(
     )
 
     assert FIXTURE_MARKER in rendered
-    # Exactly the override's rendered body — not the toolkit default's (design §7.3
+    # Exactly the override's rendered body — not the toolkit default's (docs/specs/03-gates-and-prompts.md §7.3
     # strips the frontmatter before rendering).
     assert rendered == render_prompt_file(FIXTURE_OVERRIDE)
     assert rendered != render_prompt_file(TOOLKIT_DEFAULT)
@@ -389,7 +389,7 @@ def test_fixture_override_end_to_end_renders_the_override(
 
 # ---------------------------------------------------------------------------
 # 07-C2.1: the prompt-shadow directory follows the `aidw_dir` pointer
-# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1)
 # ---------------------------------------------------------------------------
 
 

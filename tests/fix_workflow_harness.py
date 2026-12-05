@@ -1,6 +1,6 @@
 """Shared helpers and constants for the split fix-workflow test modules.
 
-06-M1.3 (design §15, Z23(c)) relocated these out of the monolithic
+06-M1.3 (docs/specs/07-quality.md §15, Z23(c)) relocated these out of the monolithic
 ``tests/test_fix_workflow.py`` once instead of copying them per area: they are plain
 functions and classes imported by name — not pytest fixtures (this file defines none),
 because they take per-test runtime arguments (``tmp_path``, ``monkeypatch``) and
@@ -151,7 +151,7 @@ def _select_none() -> github.ScriptResult:
 def _shape_selection(
     result: github.ScriptResult, limit: int | None
 ) -> github.ScriptResult:
-    """Model ``select``'s **flag-keyed** shape (05-B1.1, design §8.4).
+    """Model ``select``'s **flag-keyed** shape (05-B1.1, docs/specs/04-workflows.md §8.4).
 
     ``--limit`` passed → ``selected`` is an array of up to ``limit`` children, exit 0 (3 when
     empty); absent → today's single object and the fixture's own exit code. Every ``fix``
@@ -564,7 +564,7 @@ def _write_stages_config(control: Path, text: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The post-loop roadmap tick (H3.3, design §8.4)
+# The post-loop roadmap tick (H3.3, docs/specs/04-workflows.md §8.4)
 # --------------------------------------------------------------------------- #
 
 #: The roadmap file the default config's ``paths.roadmap_dir``/``paths.roadmap_glob`` read
@@ -573,7 +573,7 @@ ROADMAP_REL = "docs/tasks/03 - Stage resilience.md"
 
 
 def _roadmap_text(*, task: str = "H3.3", phase: str = "03", done: bool = False) -> str:
-    """One phase file holding a single roadmap entry (H3.1's format, design §11)."""
+    """One phase file holding a single roadmap entry (H3.1's format, docs/specs/05-run-state.md §11)."""
     box = "x" if done else " "
     return (
         f"# Phase {phase}: Stage resilience\n\n"
@@ -610,7 +610,7 @@ def _converging_select():
 
 
 # --------------------------------------------------------------------------- #
-# The post-loop commit-and-push stage (05-P1.1, design §8.4/§13/§17 Z9)
+# The post-loop commit-and-push stage (05-P1.1, docs/specs/04-workflows.md §8.4, docs/specs/06-configuration.md §13, docs/specs/08-decisions.md §17 Z9)
 # --------------------------------------------------------------------------- #
 
 #: ``state.pr`` key the skip writes (decision D7).
@@ -634,7 +634,7 @@ def _committed_paths(worktree: Path) -> set[str]:
 
 
 # --------------------------------------------------------------------------- #
-# The deferred close (05-P1.2, design §8.4/§17 Z9's close-after-push half)
+# The deferred close (05-P1.2, docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9's close-after-push half)
 # --------------------------------------------------------------------------- #
 
 #: Pinned seed and run count for the property run below (AGENTS.md "Tests": pytest only, no
@@ -695,7 +695,7 @@ REVERSAL_TASKS = ("H3.3", "E4.1", "H3-3", "X", "H3.3.1")
 
 
 # --------------------------------------------------------------------------- #
-# The bounded batch (05-B1.1, design §8.4)
+# The bounded batch (05-B1.1, docs/specs/04-workflows.md §8.4)
 # --------------------------------------------------------------------------- #
 
 #: Pinned seed and run count for the batch property run below (AGENTS.md "Tests": pytest

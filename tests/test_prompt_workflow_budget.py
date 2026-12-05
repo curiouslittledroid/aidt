@@ -1,7 +1,7 @@
 """Prompt workflow: the L4.3 revision budget and the L5.1–L5.3 author-prompt
 rubric, gate reconciliation and conciseness checks.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from prompt_workflow_harness import (
 
 
 # ---------------------------------------------------------------------------
-# L4.3 — configurable revision budget (design §8.1, §12)
+# L4.3 — configurable revision budget (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12)
 # ---------------------------------------------------------------------------
 
 
@@ -85,7 +85,7 @@ def test_l43_budget_two_ends_at_review_two(
 def test_l43_config_max_revisions_beats_the_default(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """A target config declaring `max_revisions: 2` is the effective budget (design §12).
+    """A target config declaring `max_revisions: 2` is the effective budget (docs/specs/06-configuration.md §12).
 
     The config is the *target repo's* file at `<target>/aidw/config.yaml` (§3.4), read
     through the loader and merged by `resolve_config` — not the toolkit's.
@@ -481,7 +481,7 @@ def test_l43_nonpositive_budget_is_a_usage_error_before_any_run(
 
 
 # ---------------------------------------------------------------------------
-# L5.1 — give the author the reviewer's rubric before it submits (design §8.1)
+# L5.1 — give the author the reviewer's rubric before it submits (docs/specs/04-workflows.md §8.1)
 # ---------------------------------------------------------------------------
 
 #: The seven decisions L5.1 requires the author to settle before submitting, each
@@ -725,7 +725,7 @@ def test_l52_rendered_author_prompt_reconciles_gates_against_the_repo() -> None:
 
 
 # ---------------------------------------------------------------------------
-# L5.3 — check the conciseness budget in the workflow (design §8.1,
+# L5.3 — check the conciseness budget in the workflow (docs/specs/04-workflows.md §8.1,
 # prompts/task-prompt.md §Conciseness budget)
 # ---------------------------------------------------------------------------
 
@@ -920,7 +920,7 @@ def test_l53_strict_over_budget_refuses_before_review(
     # No review stage ran: the author is the only stage the fake saw.
     assert [name for name, _, _ in seen] == ["task-prompt"]
     # The author output remains in place after refusal; strict mode does not undo its
-    # committed/agent-owned prompt (design §13, L5.3 trap).
+    # committed/agent-owned prompt (docs/specs/06-configuration.md §13, L5.3 trap).
     generated = _task_worktree(tmp_path) / "docs" / "task-prompts" / "03-E4.1-prompt.md"
     assert generated.read_text(encoding="utf-8") == L53_OVER_BYTES_PROMPT
     # A verdict-less exit records no gate and no new gate-decision vocabulary (L4.2).

@@ -7,16 +7,16 @@ the typed ``--set`` coercion at the end of this docstring.
 This module is the *shape* half of the chain layer: it turns the declared ``chains:``
 block of a target config into frozen :class:`ChainDefinition` models, or into the one
 ``Issue`` per violation that makes a caller print :func:`aidw.config.format_issues` and
-stop at exit 2. It implements design §§8.6, 12.1 and §17 Z38/Z40 (the rules Z41 records the
+stop at exit 2. It implements docs/specs/04-workflows.md §8.6, docs/specs/06-configuration.md §12.1 and §17 Z38/Z40 (the rules Z41 records the
 implementation of) against
-``docs/chain-contract.md`` §§3–7.3 — the step types and their per-type key allowlists
+``docs/specs/chain-contract.md`` §§3–7.3 — the step types and their per-type key allowlists
 (§3), typed inputs (§4.1), the three token forms and their shape rules (§5.1–§5.4),
 preconditions (§6), the closed set of four workflow gate names with their three policy
 values (§7.2) and the protected-gate rule enforced at load (§7.3) — and, since 07-C3.2,
 §4.2's rule that every ``args:`` key is validated against the workflow's real ``run()``
-signature (design §17 Z42).
+signature (docs/specs/08-decisions.md §17 Z42).
 
-**The ``args:`` key set is derived, never curated** (§4.2, design §17 Z42): a ``workflow``
+**The ``args:`` key set is derived, never curated** (§4.2, docs/specs/08-decisions.md §17 Z42): a ``workflow``
 step's every ``args:`` key must be a keyword parameter of that workflow's ``run()`` minus
 :data:`ENGINE_SUPPLIED` — the nine names the engine assigns (the three roots, the four gate
 parameters, ``dry_run`` and ``stream``). :func:`_accepted_args` is the one function that
@@ -37,7 +37,7 @@ move) and refuses a file that declares ``chains:`` — or, since 07-C3.4, the v2
 re-raising it would double one refusal, and the block arrives already gated. Only the block
 *shape* is this module's.
 
-Dependency direction (design §17 Z40, EXTRACTION.md §3.5): the non-stdlib imports are
+Dependency direction (docs/specs/08-decisions.md §17 Z40, EXTRACTION.md §3.5): the non-stdlib imports are
 exactly :mod:`aidw.config` (``Issue``/``ERROR``, so a chain refusal renders through the
 same formatter as every other config refusal) and :mod:`aidw.stage_registry` (``DEFAULTS``,
 so ``workflow:`` names a registry key); the only standard-library addition C3.2 makes is
@@ -69,7 +69,7 @@ Three rules worth stating because a lenient validator is the tempting mistake:
   vocabulary or emptiness check is applied to it; only a ``workflow`` step's ``gates``
   **keys and values** are checked, against :data:`GATE_NAMES` and :data:`GATE_POLICIES`.
   An ``approve`` on one of the three protected gates is then refused **here, at load**
-  (§7.3, design §17 Z34/Z48) unless the config declares the repo-wide
+  (§7.3, docs/specs/08-decisions.md §17 Z34/Z48) unless the config declares the repo-wide
   ``allow_unattended_gates: true`` lever: the engine receives an already-validated
   definition, so an engine-side check would run after the chain record existed.
 * **Token *shape* is a load-time rule** (§5.2, Z40): a malformed token, a token embedded in
@@ -103,7 +103,7 @@ from aidw.config import ERROR, Issue
 from aidw.stage_registry import DEFAULTS
 
 # --------------------------------------------------------------------------- #
-# Vocabulary — the closed sets of `docs/chain-contract.md` §§3–7
+# Vocabulary — the closed sets of `docs/specs/chain-contract.md` §§3–7
 # --------------------------------------------------------------------------- #
 
 #: A chain declares inputs and steps; every other key is refused (§3, §4.1).
@@ -124,12 +124,12 @@ STEP_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 
 #: A ``script`` step's inner mapping (§3.3). ``run`` and ``cwd`` are required; ``env`` is an
 #: allowlisted map of literal strings and ``artifacts`` a map of name to a relative path
-#: inside ``cwd`` (07-C5.2, design §17 Z57/Z58).
+#: inside ``cwd`` (07-C5.2, docs/specs/08-decisions.md §17 Z57/Z58).
 SCRIPT_KEYS: tuple[str, ...] = ("run", "cwd", "env", "artifacts")
 
-#: §3.3's artifact **value** rule (design §17 Z57 (b)): a non-empty path that is not absolute
+#: §3.3's artifact **value** rule (docs/specs/08-decisions.md §17 Z57 (b)): a non-empty path that is not absolute
 #: and carries no ``..`` component. This is the exact regex the JSON schema's ``artifacts``
-#: node carries (``docs/schema/aidw-config.schema.json``), and both sides pin it against this
+#: node carries (``docs/specs/aidw-config.schema.json``), and both sides pin it against this
 #: one string so the loader and the machine-readable contract cannot drift. The validator
 #: itself cannot use :mod:`re` — this module's AST import set is pinned by Z51 (b)/Z52 — so
 #: :func:`_is_artifact_path` implements the same predicate structurally; a test proves the two
@@ -185,7 +185,7 @@ GATE_NAMES: tuple[str, ...] = (
 )
 
 #: The gates a chain may **not** auto-approve without the repo-wide
-#: ``allow_unattended_gates: true`` lever (07-C3.4, ``docs/chain-contract.md`` §7.3, design
+#: ``allow_unattended_gates: true`` lever (07-C3.4, ``docs/specs/chain-contract.md`` §7.3, design
 #: §17 Z34/Z47): :data:`GATE_NAMES` minus ``approve-followups``, in the same order. Derived
 #: once, so the predicate below, doctor's warning and C5.3's load-time refusal all agree
 #: about which three gates are protected.
@@ -193,7 +193,7 @@ PROTECTED_GATE_NAMES: tuple[str, ...] = tuple(
     name for name in GATE_NAMES if name != "approve-followups"
 )
 
-#: The three values a ``gates:`` entry may carry (``docs/chain-contract.md`` §7.2, 07-C5.3):
+#: The three values a ``gates:`` entry may carry (``docs/specs/chain-contract.md`` §7.2, 07-C5.3):
 #: ``approve`` compiles into the workflow's ``skip_gates``, ``deny`` into ``deny_gates`` and
 #: ``ask`` into neither (the workflow keeps its own `--yes`/interactive semantics). The match
 #: is the **literal string**, never case-folded and never coerced, so ``true``, ``Approve``
@@ -273,7 +273,7 @@ class UnknownChainError(ChainError):
 
     Z41 reserves the hierarchy and names 07-C3.3 as the first raise site: ``aidw run``
     raises it for a ``<chain>`` that is neither one of the legacy names nor a declared
-    chain, and renders it as the exit-2 usage refusal (``docs/chain-contract.md`` §10).
+    chain, and renders it as the exit-2 usage refusal (``docs/specs/chain-contract.md`` §10).
     """
 
 
@@ -367,7 +367,7 @@ class _HasChains(Protocol):
 def _accepted_args(run: Any) -> frozenset[str]:
     """The ``args:`` keys a workflow accepts: its ``run()`` keywords minus the engine's.
 
-    Implements ``docs/chain-contract.md`` §4.2 and design §17 Z42. The set is **derived, not
+    Implements ``docs/specs/chain-contract.md`` §4.2 and docs/specs/08-decisions.md §17 Z42. The set is **derived, not
     curated**: every keyword the workflow declares is settable by a chain unless the caller
     owns it (:data:`ENGINE_SUPPLIED`), so a signature that grows a caller-supplied parameter
     is caught by the module's hand-calculated pin test rather than silently exposed. This is
@@ -473,14 +473,14 @@ def _view(raw: Mapping[Any, Any]) -> Mapping[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# The protected-gate predicate (07-C3.4, docs/chain-contract.md §7.3)
+# The protected-gate predicate (07-C3.4, docs/specs/chain-contract.md §7.3)
 # --------------------------------------------------------------------------- #
 
 
 def approved_protected_gates(gates: Mapping[str, Any]) -> tuple[str, ...]:
     """Which **protected** gates a step's ``gates:`` policy declares ``approve`` on (07-C3.4).
 
-    ``docs/chain-contract.md`` §7.3 splits the four workflow gates: ``approve-followups``
+    ``docs/specs/chain-contract.md`` §7.3 splits the four workflow gates: ``approve-followups``
     is approvable by config unconditionally (decision I1), while the other three are
     refused at load unless the repo sets ``allow_unattended_gates: true`` — and then draw
     one ``aidw doctor`` WARN each. This is the **one shared predicate** Z34/Z47 require: the
@@ -505,7 +505,7 @@ def approved_protected_gates(gates: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 # --------------------------------------------------------------------------- #
-# `--set` input coercion (07-C3.3, docs/chain-contract.md §4.1)
+# `--set` input coercion (07-C3.3, docs/specs/chain-contract.md §4.1)
 # --------------------------------------------------------------------------- #
 
 
@@ -578,9 +578,9 @@ def load_chains(
     :func:`aidw.target_config.load_and_resolve`'s ``(None, issues)`` fail-closed pair. One
     violation is one issue, and a chain with an issue is never returned shortened.
 
-    ``config.allow_unattended_gates`` is the repo-wide lever ``docs/chain-contract.md``
+    ``config.allow_unattended_gates`` is the repo-wide lever ``docs/specs/chain-contract.md``
     §7.3 makes the **only** thing that licenses ``approve`` on the three protected gates
-    (07-C5.3, design §17 Z34/Z48). It is read tolerantly — ``getattr`` with a ``None``
+    (07-C5.3, docs/specs/08-decisions.md §17 Z34/Z48). It is read tolerantly — ``getattr`` with a ``None``
     default — because a stand-in config may simply not carry the attribute, and absent must
     mean *unset* (refuse), never ``AttributeError``. Only the literal ``True`` licenses:
     ``False``, ``None`` and a wrong-typed value all refuse, which is what "declared-only"
@@ -974,7 +974,7 @@ def _check_args_keys(
     workflows: Mapping[str, Any],
     issues: list[Issue],
 ) -> None:
-    """Every ``args:`` key must be in the workflow's accepted set (§4.2, design §17 Z42).
+    """Every ``args:`` key must be in the workflow's accepted set (§4.2, docs/specs/08-decisions.md §17 Z42).
 
     One issue per offending key — never aggregated and never a shortened chain, the
     ``validate_stage_list`` discipline — on ``chains.<chain>.steps[i].args.<key>``; the
@@ -1001,13 +1001,13 @@ def _check_args_keys(
             reason = (
                 f"the four gate parameters ({_format(sorted(GATE_PARAMETERS))}) are "
                 f"supplied by the engine from the step's `gates:` policy and are never "
-                f"settable from a chain (docs/chain-contract.md §7.2)"
+                f"settable from a chain (docs/specs/chain-contract.md §7.2)"
             )
         elif name in ENGINE_SUPPLIED:
             reason = (
                 f"`{name}` is engine-supplied — `repo`, `aidt` and `workspace` are "
                 f"resolved by the engine and `dry_run`/`stream` belong to the invocation "
-                f"(docs/chain-contract.md §4.2)"
+                f"(docs/specs/chain-contract.md §4.2)"
             )
         else:
             reason = f"`{workflow}.run()` declares no such keyword parameter"
@@ -1030,7 +1030,7 @@ def _parse_gates(
 ) -> Mapping[str, Any]:
     """``gates:`` — the four gates, three policies, and the protected-gate rule (§7.2/§7.3).
 
-    Three checks, one row each in ``docs/chain-contract.md`` §3.1's table and one issue per
+    Three checks, one row each in ``docs/specs/chain-contract.md`` §3.1's table and one issue per
     offending gate on the **bare** ``chains.<chain>.steps[i].gates`` seat: an unknown gate
     name (§7.2), a value outside :data:`GATE_POLICIES` (§7.2, 07-C5.3 requirement 1) and an
     ``approve`` on one of the three protected gates without the repo-wide
@@ -1090,7 +1090,7 @@ def _parse_gates(
                 seat,
                 f"step `{step_id}`: gate `{gate}` in `{seat}` is a protected gate — "
                 f"`approve` needs the repo-wide `allow_unattended_gates: true` lever "
-                f"(docs/chain-contract.md §7.3; design §17 Z34/Z48)",
+                f"(docs/specs/chain-contract.md §7.3; docs/specs/08-decisions.md §17 Z34/Z48)",
             )
         )
     return _view(raw)
@@ -1124,7 +1124,7 @@ def _parse_script(
 ) -> Mapping[str, Any] | None:
     """A ``script`` step's inner mapping: ``run``/``cwd``/``env``/``artifacts`` (§3.3).
 
-    ``run`` and ``cwd`` are **required** (07-C5.2, design §17 Z58: an undeclared ``cwd`` is
+    ``run`` and ``cwd`` are **required** (07-C5.2, docs/specs/08-decisions.md §17 Z58: an undeclared ``cwd`` is
     exit 2 rather than a default, so the artifact base and the recorded provenance are always
     the author's choice). ``env`` is validated as an allowlist and ``artifacts`` as relative
     paths inside ``cwd`` (Z57 (b)). Issue sources keep the ``steps[i].<field>`` shape the
@@ -1175,7 +1175,7 @@ def _parse_script(
                 f"{source}.cwd",
                 f"`{source}.cwd` is required: a `script` step declares one of "
                 f"{_format(SCRIPT_CWDS)}, so its artifacts resolve under a worktree its "
-                f"author chose (docs/chain-contract.md §3.3, design §17 Z58)",
+                f"author chose (docs/specs/chain-contract.md §3.3, docs/specs/08-decisions.md §17 Z58)",
             )
         )
     else:
@@ -1247,7 +1247,7 @@ def _check_script_artifacts(raw: Any, source: str, issues: list[Issue]) -> None:
                     f"{source}.{key}",
                     f"`{source}.{key}` must be name-shaped — the artifact name is the key "
                     f"of a `<step>.output.<name>` token, so a name no token can carry is "
-                    f"refused (docs/chain-contract.md §3.3, §5.2), got {key!r}",
+                    f"refused (docs/specs/chain-contract.md §3.3, §5.2), got {key!r}",
                 )
             )
         if not _is_artifact_path(value):
@@ -1257,7 +1257,7 @@ def _check_script_artifacts(raw: Any, source: str, issues: list[Issue]) -> None:
                     f"{source}.{key}",
                     f"`{source}.{key}` must be a non-empty relative path inside the "
                     f"step's `cwd` — an absolute value or one with a `..` component is "
-                    f"refused (docs/chain-contract.md §3.3, design §17 Z57 (b)), "
+                    f"refused (docs/specs/chain-contract.md §3.3, docs/specs/08-decisions.md §17 Z57 (b)), "
                     f"got {value!r}",
                 )
             )
@@ -1520,7 +1520,7 @@ def _check_token(
                 source,
                 f"{where} (`{value}`) names the output of `workflow` step "
                 f"`{step_id}`; a `workflow` step's output keys are not defined yet "
-                f"(docs/chain-contract.md §5.3)",
+                f"(docs/specs/chain-contract.md §5.3)",
             )
         )
         return
@@ -1531,7 +1531,7 @@ def _check_token(
                 source,
                 f"{where} (`{value}`) names the output of `gate` step `{step_id}`; "
                 f"only a `script` step declares output keys "
-                f"(docs/chain-contract.md §5.3)",
+                f"(docs/specs/chain-contract.md §5.3)",
             )
         )
         return
@@ -1548,6 +1548,6 @@ def _check_token(
                 source,
                 f"{where} (`{value}`) names unknown artifact `{key}` of `script` step "
                 f"`{step_id}`; `<step>.output.<key>` must name one of that step's "
-                f"declared `artifacts:` keys (docs/chain-contract.md §5.3)",
+                f"declared `artifacts:` keys (docs/specs/chain-contract.md §5.3)",
             )
         )

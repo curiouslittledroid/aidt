@@ -61,7 +61,7 @@ any prompt below.
 | `E4.1` (stage registry) / `E4.3` (config-driven plans) | Both pin today's chains: E4.1's deliverable covers `prompt.py`'s chain, and E4.3's `Done when` requires `--dry-run` for *each* workflow to be unchanged against a baseline. L4.1 and L3.4 **change `aidw prompt --dry-run`**. Either this phase lands first and E4.1/E4.3 are re-baselined (L6.2), or they land first and L4.1/L3.4 are expressed as registry defaults. Do not do both silently. |
 | `E7.1`/`E7.2`/`E7.3`/`E7.4` (prompt buckets, conventions injection D16, agent-guidance neutralisation) | `prompts/task-prompt.md` is bucket **(iii)** — wholly Mythical Forge, moving to `<target>/aidw/prompts/` at cutover. Text L5 adds to it must be product-neutral and must survive that split. `agents/task-author/AGENTS.md` is on E7.4's edit list — L1.3 must not re-do E7.4's reword. L2.4's evidence bundle is D16's mechanism: if E7.3 lands first, build on it. |
 | `E3.1` (target-repo config loader) | L4.3's `max_revisions` config key has nowhere to be read from until the `<target>/aidw/config.yaml` loader exists. Until then the CLI flag and the default are the whole surface. |
-| `E9.1` (rewrite `design.md`) | L6.2 amends `design.md` §8.1 provisionally and records the decisions in §17; E9.1 carries them forward. |
+| `E9.1` (rewrite `docs/specs/`) | L6.2 amends `docs/specs/04-workflows.md` §8.1 provisionally and records the decisions in §17; E9.1 carries them forward. |
 
 `prompts/task-review.md` and `prompts/task-review-fixes.md` are bucket **(i) generic — ship
 as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit work.
@@ -80,7 +80,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L1: Scheduling and preflight — stop the bad seed
 
-- [x] **L1.1. Fetch, and require the base branch to be current** (Design 8.1, Design 14)
+- [x] **L1.1. Fetch, and require the base branch to be current** (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §14)
   `aidw prompt`'s preflight checks the branch name and the clean tree and never fetches, so a
   run can start on a stale local base — exactly what E1.6 did. Add a `git fetch` preflight plus
   a comparison of the local base branch against `origin/<base_branch>` (`TargetRepo.base_branch`,
@@ -94,7 +94,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     silently pass as current.
   - Tests: `tests/test_prompt_workflow.py`, building a bare `origin` plus a clone inline.
 
-- [x] **L1.2. Refuse to author a task whose predecessors are incomplete** (Design 11)
+- [x] **L1.2. Refuse to author a task whose predecessors are incomplete** (docs/specs/05-run-state.md §11)
   `aidw prompt` resolves the roadmap entry and then proceeds regardless of ordering. E1.6 was
   authored against E1.4's tree with E1.5 unticked, which is what forced the author to invent a
   prerequisite paragraph. Gate on the roadmap itself: every task **preceding** the target in
@@ -109,7 +109,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     E5.1/E5.2 own, and D15 forbids a second dialect). Phase-scoping means a genuinely
     parallelisable pair needs the flag; that is the accepted trade.
 
-- [x] **L1.3. Give the author a blocked channel** (Design 8.1, EXTRACTION.md §3.8)
+- [x] **L1.3. Give the author a blocked channel** (docs/specs/04-workflows.md §8.1, EXTRACTION.md §3.8)
   `prompts/task-prompt.md` requires the output to be *exclusively* the prompt path and the
   branch to exist before writing, so an author that finds its prerequisite missing has no way
   to report it — it must either stop silently or invent a workaround. Define `blocked: <reason>`
@@ -127,7 +127,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L2: Reviewer authority — stop the wrong prescription
 
-- [x] **L2.1. Reviewer rules for dependencies and unresolved choices** (Design 8.1)
+- [x] **L2.1. Reviewer rules for dependencies and unresolved choices** (docs/specs/04-workflows.md §8.1)
   Review 1's costliest finding was factually wrong because it reasoned from roadmap prose about
   code that existed on an unmerged branch it never read. Extend the authority chain in
   `prompts/task-review.md` (bucket (i): generic, product-neutral):
@@ -143,7 +143,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     conflict as `Blocked` is recorded as a blocked run, not a fix round.
   - Tests: rendered-prompt assertion plus the `tests/test_prompt_workflow.py` verdict path.
 
-- [x] **L2.2. Require the revision a finding was verified against** (Design 8.1)
+- [x] **L2.2. Require the revision a finding was verified against** (docs/specs/04-workflows.md §8.1)
   Round 2 and 3 findings that cite `origin/00-E1.5@<sha>` were decisive; round 1's citation-free
   finding was wrong. Require the reviewer to put its evidence in the `Where:` field — that field
   is already parsed and published, so no manifest change is needed.
@@ -155,7 +155,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     travels inside `where`, never as a new field).
   - Tests: rendered-prompt assertion; the bundled script suite unchanged.
 
-- [x] **L2.3. Rounds after the first get a delta brief** (Design 8.1)
+- [x] **L2.3. Rounds after the first get a delta brief** (docs/specs/04-workflows.md §8.1)
   Rounds 2 and 3 are fresh sessions that re-derive everything and re-sample the whole space, so
   they re-find leftovers and the fixers' collateral but never confirm resolution. Pass them the
   previous review plus the prompt diff since it, and require a per-finding resolution verdict
@@ -171,7 +171,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     unprimed and by L6.1's content assertions; if anchoring shows up in practice, add a second
     independent review at the end rather than reverting this.
 
-- [x] **L2.4. Hand the agents an evidence bundle** (Design 8.1, EXTRACTION.md D16)
+- [x] **L2.4. Hand the agents an evidence bundle** (docs/specs/04-workflows.md §8.1, EXTRACTION.md D16)
   Each review round spends ~150k input tokens and 18–20 tool calls re-deriving conventions,
   spec sections and prerequisite state that the author already gathered. Write
   `stages/<stage>.evidence.md` into the run directory and point the reviewer and fixers at it.
@@ -189,7 +189,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L3: Fixer integrity — stop the churn
 
-- [x] **L3.1. The fixer verifies the finding before applying it** (Design 8.1)
+- [x] **L3.1. The fixer verifies the finding before applying it** (docs/specs/04-workflows.md §8.1)
   `prompts/task-review-fixes.md` opens with *"Fix the issues as you suggest"*, which converted a
   wrong reviewer prescription into a Must-fix regression that cost a full round.
   - Deliverable: rewrite that line in `prompts/task-review-fixes.md` and
@@ -201,7 +201,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     rule is qualified by the consistency sweep in L3.2.
   - Tests: rendered-prompt/agent-context assertion.
 
-- [x] **L3.2. Sweep the document after editing** (Design 8.1)
+- [x] **L3.2. Sweep the document after editing** (docs/specs/04-workflows.md §8.1)
   Three of the five fix-induced findings in the E1.6 run were edits that invalidated a
   neighbouring section. Every fix stage must end by re-reading the whole prompt and repairing
   what the edit made stale, naming the sections that must be checked:
@@ -212,18 +212,18 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     the fixer to state which sections it re-checked and which it changed because of the sweep.
   - Tests: rendered-prompt/agent-context assertion.
 
-- [x] **L3.3. Snapshot the prompt at every fix stage** (Design 9.1)
+- [x] **L3.3. Snapshot the prompt at every fix stage** (docs/specs/05-run-state.md §9.1)
   Only the final state is committed, so fixers cannot tell their own diff from their
   predecessors' — three reported exactly that. Write a copy of the prompt into the run directory
   before each fix stage (`stages/<stage>.prompt.md`) so every stage's input is recoverable and
   `git diff` between snapshots is possible.
   - Deliverable: snapshot writer in `aidw/workflows/prompt.py`; keep the single final commit of
-    the owned prompt path (design §17's resolved decision — do not start committing per stage).
+    the owned prompt path (docs/specs/08-decisions.md §17's resolved decision — do not start committing per stage).
   - Done when: a run with two fix stages leaves two snapshots under its run directory in stage
     order, they are not tracked by git, and the final prompt is still the single commit.
   - Tests: `tests/test_prompt_workflow.py`.
 
-- [x] **L3.4. Reconcile after each fix batch** (Design 8.1)
+- [x] **L3.4. Reconcile after each fix batch** (docs/specs/04-workflows.md §8.1)
   One stage per finding is kept for per-change visibility, but the batch can end internally
   inconsistent. Add one cheap stage after the batch (before the next review) whose instruction
   is to compare the fixed prompt against the full review text and the combined diff, and repair
@@ -239,21 +239,21 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L4: Termination honesty
 
-- [x] **L4.1. Spend the last revision slot on a review, not a fix** (Design 8.1)
+- [x] **L4.1. Spend the last revision slot on a review, not a fix** (docs/specs/04-workflows.md §8.1)
   Today the final round's fixes are applied and *never reviewed*, and the run then records
   `approved` — the E1.6 gate record reads `verdict=Request changes; revisions=3;
   assumed_ok=True`. Reserve the budget so a review is always the last stage for a non-approving
   prompt; a residual `Request changes` marks the run `BLOCKED` (3) and prints the residual
   findings for a human to decide. A `Blocked` verdict keeps failing closed exactly as now.
   - Deliverable: the loop in `aidw/workflows/prompt.py`; `MAX_REVISIONS` semantics documented
-    in `design.md` §8.1 (provisionally — E9.1 owns the rewrite) and §17.
+    in `docs/specs/04-workflows.md` §8.1 (provisionally — E9.1 owns the rewrite) and §17.
   - Done when: `Request changes` × N leaves the run `BLOCKED` with the last review's findings on
     stderr and **no** unreviewed fixes applied; `Approve` on any round still succeeds; a
     `Blocked` final verdict still fails closed.
   - Tests: rewrite `tests/test_prompt_workflow.py::test_three_review_rounds_then_accept_without_another_review`
     (it pins the current behaviour) and keep `::test_a_blocked_final_review_still_fails_closed`.
 
-- [x] **L4.2. Record what was accepted and what it cost** (Design 9.2, Design 9.3)
+- [x] **L4.2. Record what was accepted and what it cost** (docs/specs/05-run-state.md §9.2, docs/specs/05-run-state.md §9.3)
   A run that ends `BLOCKED` must say so in the gate record and the run log, and the run should
   carry the per-round evidence a human needs to judge the loop without reading 21 stage files.
   - Deliverable: `state.json` gate detail and run-log lines for rounds run, findings per round,
@@ -267,7 +267,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     latency acceptance criterion; the operator judges from these numbers. Do not turn it into a
     gate.
 
-- [x] **L4.3. Make the revision budget configurable** (Design 12, Design 8.1)
+- [x] **L4.3. Make the revision budget configurable** (docs/specs/06-configuration.md §12, docs/specs/04-workflows.md §8.1)
   Three is a guess. Expose it as `max_revisions` with precedence CLI flag > target config >
   default 3, and keep the toolkit default at 3.
   - Deliverable: `--max-revisions <n>` on `aidw prompt`; the `max_revisions` key documented in
@@ -282,7 +282,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L5: Author upstream quality — fewer findings to fix
 
-- [x] **L5.1. Give the author the reviewer's rubric before it submits** (Design 8.1)
+- [x] **L5.1. Give the author the reviewer's rubric before it submits** (docs/specs/04-workflows.md §8.1)
   The reviewer has a nine-step review order; the author has a format and a conciseness budget.
   Round 1 therefore always carries material findings — in E1.6, half of them were contract
   decisions the author left open (provenance labels for two of six values, the fourth state
@@ -310,7 +310,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     source; no product command name appears in the file.
   - Tests: rendered-prompt assertion; coordinate with E7.3 (D16), which owns the injection.
 
-- [x] **L5.3. Check the conciseness budget in the workflow** (Design 8.1)
+- [x] **L5.3. Check the conciseness budget in the workflow** (docs/specs/04-workflows.md §8.1)
   The budget is stated (80–120 lines, <15KB; ~150 lines for larger tasks) and unenforced — E1.5
   shipped 17.9KB and E1.6 14.7KB in 57 lines, with single requirements of 120–244 words. Warn
   from the workflow after the author stage; fail under `--strict`.
@@ -323,7 +323,7 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
 
 ## Epic L6: Evidence and close-out
 
-- [x] **L6.1. Pin the new loop contract in tests** (Design 15)
+- [x] **L6.1. Pin the new loop contract in tests** (docs/specs/07-quality.md §15)
   A single test module addition that makes each new guarantee fail loudly if it regresses, and
   that reproduces the E1.6 shape as a deterministic fixture (a roadmap with an unticked
   predecessor, a base branch behind its `origin`) — the model-mediated claims are asserted as
@@ -337,22 +337,22 @@ as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit 
     real model.
   - Tests: `tests/test_prompt_workflow.py`.
 
-- [x] **L6.2. Re-baseline the extraction tasks this phase moves** (Design 8.1)
+- [x] **L6.2. Re-baseline the extraction tasks this phase moves** (docs/specs/04-workflows.md §8.1)
   Record the decisions and hand the baselines over, so E4.1/E4.3 do not fail against a chain
   that changed deliberately.
-  - Deliverable: `design.md` §17 decision log entries (preflight refusals, reviewer authority,
+  - Deliverable: `docs/specs/08-decisions.md` §17 decision log entries (preflight refusals, reviewer authority,
     fixer verify/sweep, reconcile stage, terminal-review/budget semantics, evidence bundle);
     a provisional §8.1 amendment; and the E4.1/E4.3 entries in `docs/tasks/00 - Extraction.md`
     amended to say the `prompt` chain baseline is taken **after** phase 02, with the reconcile
     stage and the terminal review named as registry defaults to reproduce.
-  - Done when: `design.md` §17 carries every decision this phase made, and no extraction task
+  - Done when: `docs/specs/08-decisions.md` §17 carries every decision this phase made, and no extraction task
     still asserts a `prompt` chain or `--dry-run` baseline that phase 02 changed.
   - Tests: none (documentation); `uv run aidw prompts check` and the suite stay green.
 
 ## Explicit non-goals for phase 02
 
 - **Do not change model routing or the independence rule.** `task-reviewer.model !=
-  task-author.model != task-fixer.model` (design §5.4) stays as it is; this phase fixes the
+  task-author.model != task-fixer.model` (docs/specs/02-architecture.md §5.4) stays as it is; this phase fixes the
   instructions those models receive, not which model runs which stage.
 - **Do not restructure the stage registry.** E4.1/E4.3 own turning the hardcoded chains into
   data; phase 02 edits the `prompt` chain in place and hands over the new baseline (L6.2).

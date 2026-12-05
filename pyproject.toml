@@ -31,7 +31,7 @@ packages = ["aidw"]
 # agent context file. Force-included to the wheel root (= site-packages), they land beside
 # `aidw/` exactly as in the checkout, which is what keeps
 # `aidw/paths.py:toolkit_root()` = `Path(__file__).parent.parent` correct in both layouts
-# with no `paths.py` change. `chains.example.yaml` (07-C7.1a, design §3/§8.6) is the one
+# with no `paths.py` change. `chains.example.yaml` (07-C7.1a, docs/specs/01-overview.md §3, docs/specs/04-workflows.md §8.6) is the one
 # shipped repo-root *file*: copy-pasteable reference config for a target repo's `chains:`
 # block, which nothing in `aidw/` reads. So the payload is the runtime assets plus that
 # one reference file, and nothing else: `tests/`, `docs/`, `design.md`, `uv.lock` and

@@ -1,7 +1,8 @@
 # AGENTS.md — developing `aidt` itself
 
 Conventions for changing **the toolkit**, not for using it. `README.md` is the operator
-guide and `design.md` is the authoritative design; read the relevant `design.md` section
+guide and `docs/specs/` is the authoritative design (start at `docs/specs/index.md`); read the
+relevant section
 before changing behaviour it specifies.
 
 ## What this repo is
@@ -46,7 +47,7 @@ stages write), never for source, tests, config or lockfiles.
 ## Tests
 
 - `pytest` is the only verification (no linter, formatter, or type-checker is configured —
-  don't add one inside an unrelated task). See `design.md` §15.
+  don't add one inside an unrelated task). See `docs/specs/07-quality.md` §15.
 - **No test may invoke a real Pi model.** Fake the argv/plan and assert it; `--dry-run` in
   every workflow is the primary integration seam.
 - `addopts = "-q -n auto"` in `pyproject.toml`; `-n0` for a serial run. `testpaths` also
@@ -60,8 +61,8 @@ stages write), never for source, tests, config or lockfiles.
 ## Style
 
 - `from __future__ import annotations` in every module except package `__init__.py`.
-- Module docstrings state the module's job and the `design.md` section it implements.
-- Cite sources in comments and commits: `design.md` §N, decision IDs (`D2`, `F5`), task IDs
+- Module docstrings state the module's job and the design section it implements.
+- Cite sources in comments and commits: `docs/specs/<file>.md` §N, decision IDs (`D2`, `F5`), task IDs
   (`E1.4`), `EXPLICIT-RESOURCES.md`, `docs/migration/EXTRACTION.md`. Comments explaining
   *why* a non-obvious trade-off was taken are expected, not noise.
 
@@ -69,13 +70,14 @@ stages write), never for source, tests, config or lockfiles.
 
 | Document | Role |
 |---|---|
-| `design.md` | Authoritative design. §17 is the resolved-decisions log — **record new decisions there**, not only in code. |
+| `docs/specs/index.md` | Authoritative design, entry point. The design is split by section across `docs/specs/`; `§N` is the stable citation form and the map lives here. |
+| `docs/specs/08-decisions.md` | §17, the resolved-decisions log — **record new decisions there**, not only in code. |
 | `README.md` | Operator guide. Sections still read pre-extraction in places; the naming/two-roots section is current. |
 | `EXPLICIT-RESOURCES.md` | **Planned future state** (not implemented). |
 | `docs/migration/EXTRACTION.md` | Plan of record for the extraction. |
-| `docs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract. Drift-checked against `aidw/target_config.py` by `tests/test_target_repo_config_doc.py`. |
-| `docs/workflow-stages.md` | Every stage of every workflow (agent, prompt, arguments, condition, context), loops, gates. Drift-checked against `aidw/stage_registry.py` by `tests/test_workflow_stages_doc.py` — edit the tables when you change a stage. |
-| `docs/schema/` | Placeholder owned by later tasks. |
+| `docs/specs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract. Drift-checked against `aidw/target_config.py` by `tests/test_target_repo_config_doc.py`. |
+| `docs/specs/aidw-config.schema.json` | The machine-readable schema behind that contract, pinned against `aidw/chain_registry.py`. |
+| `docs/specs/workflow-stages.md` | Every stage of every workflow (agent, prompt, arguments, condition, context), loops, gates. Drift-checked against `aidw/stage_registry.py` by `tests/test_workflow_stages_doc.py` — edit the tables when you change a stage. |
 
 ## Prompts and agent configs are the product contract
 
@@ -89,7 +91,7 @@ stages write), never for source, tests, config or lockfiles.
 
 ## Never
 
-From `design.md` §1.2 and §13:
+From `docs/specs/01-overview.md` §1.2, `docs/specs/06-configuration.md` §13:
 
 - Never merge a PR, force-push, `git reset --hard`, `git clean`, or discard unrelated user
   changes. AIDT never merges — that is the delivery pipeline's job.

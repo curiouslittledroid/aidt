@@ -306,7 +306,7 @@ def test_stage_retry_fields_round_trip_without_a_schema_bump(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------
 #
 # Three additive fields at the existing ``SCHEMA_VERSION`` (the throughput-fields
-# precedent, design §9.2): ``None`` by default so a state.json written before them still
+# precedent, docs/specs/05-run-state.md §9.2): ``None`` by default so a state.json written before them still
 # loads, and the *config* schema version is deliberately not named ``schema_version`` —
 # that key is the state schema, which ``load`` refuses when it differs.
 
@@ -338,7 +338,7 @@ def test_create_run_records_toolkit_version_and_config_identity(tmp_path: Path) 
     assert loaded.toolkit_version == "0.1.0"
     assert loaded.config_schema_version == 1
     assert loaded.config_hash == "sha256:" + "ab" * 32
-    # Additive: the state schema itself did not move (design §9.2's precedent).
+    # Additive: the state schema itself did not move (docs/specs/05-run-state.md §9.2's precedent).
     assert loaded.schema_version == state.SCHEMA_VERSION == 1
 
 

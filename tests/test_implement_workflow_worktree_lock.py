@@ -3,8 +3,7 @@
 Two runs in one worktree, two runs in different worktrees, a held lock, the
 dry-run's lock and the release on every exit path.
 
-Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 

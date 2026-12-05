@@ -6,7 +6,7 @@ D2): every workflow's stage list is ``aidw.stage_registry.expand(...)`` mapped t
 repo's declared ``prompt:`` overlay applied (D14). These tests are that mapping's executable
 specification:
 
-* one hand-calculated vector per workflow (design §8.1–§8.5), pinned literally — names,
+* one hand-calculated vector per workflow (docs/specs/04-workflows.md §8.1–§8.5), pinned literally — names,
   agents, resolved prompt files, variables, ``extra`` and the retained stage ``id`` — so the
   five workflow dry-run baselines stay byte-identical;
 * the D14 overlay: ``explicit_prompt`` set, the declared path resolved, precedence over the
@@ -216,7 +216,7 @@ def _config(workflow: str, entries: list[dict[str, object]]) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# One hand-calculated vector per workflow (design §8.1–§8.5)
+# One hand-calculated vector per workflow (docs/specs/04-workflows.md §8.1–§8.5)
 # --------------------------------------------------------------------------- #
 
 
@@ -447,7 +447,7 @@ def test_fix_plan_is_the_approval_plus_one_iteration(tmp_path: Path) -> None:
     assert tick.variables == [ROADMAP_FILE, CHECKBOX_ID]
     # The shared definition carries the condition; the workflow evaluates it (H3.2/H3.3).
     assert tick.when == stage_registry.WHEN_EVIDENCE_GREEN
-    # 05-P1.1 (design §17 Z9): `F5` follows the tick, is unconditional, and its prompt is a
+    # 05-P1.1 (docs/specs/08-decisions.md §17 Z9): `F5` follows the tick, is unconditional, and its prompt is a
     # required toolkit default (not a repo-shadowed product prompt).
     commit = post[-1]
     assert (commit.id, commit.name) == ("F5", "commit-and-push")

@@ -5,11 +5,11 @@ The channel this module pins is deliberately narrow: **exactly five** prompts
 ``record-implementation-results.md``, ``update-traceability.md``) receive the *target*
 repo's conventions, verbatim, keyed by the **resolved prompt basename** rather than by
 stage id — and everything else is byte-identical. ``update-traceability.md`` is W1.1's
-fifth (design §17 Z13): ``I3`` must never edit ``paths.roadmap_dir``, and a repo can only
+fifth (docs/specs/08-decisions.md §17 Z13): ``I3`` must never edit ``paths.roadmap_dir``, and a repo can only
 declare its traceability artefacts — including "none" — to ``I3`` if the conventions
 channel reaches that prompt.
 
-C1.1 (design §7.3 step 4, §17) narrows **what** is appended: only
+C1.1 (docs/specs/03-gates-and-prompts.md §7.3 step 4, §17) narrows **what** is appended: only
 ``<target>/aidw/conventions.md``, the file Pi does not provide. The root ``AGENTS.md`` is
 dropped from the render because Pi already loads it as project context at ``cwd`` =
 target root (§5.5). A frontmatter marker — ``append_agents_md: true`` on the *resolved*
@@ -1415,7 +1415,7 @@ def test_property_the_gate_block_is_injected_iff_the_prompt_and_repo_resolve(
 
 # ---------------------------------------------------------------------------
 # 07-C2.1: the conventions channel follows the `aidw_dir` pointer
-# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1)
 # ---------------------------------------------------------------------------
 
 

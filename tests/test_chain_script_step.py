@@ -3,7 +3,7 @@
 These tests intentionally exercise the loader and chain engine through their public seams:
 argv, cwd discovery, the child-environment allowlist, recorded artifacts, output-token
 resolution, failure propagation, and dry-run behaviour.  They are the proof suite for
-``docs/chain-contract.md`` §§3.3, 5.2–5.3, 8, 10 and 12 (design §17 Z57, and Z58 for the
+``docs/specs/chain-contract.md`` §§3.3, 5.2–5.3, 8, 10 and 12 (docs/specs/08-decisions.md §17 Z57, and Z58 for the
 implementation row the traceability stage records).
 """
 
@@ -567,9 +567,8 @@ def test_script_runs_again_when_the_chain_runs_again(
 
 
 def test_design_records_the_z58_implementation_row() -> None:
-    """The implementation deliverable includes one 07-C5.2 row in design §17."""
-    text = Path("design.md").read_text(encoding="utf-8")
-    section = text[text.index("## 17. Resolved decisions") : text.index("## 18. Risks")]
+    """The implementation deliverable includes one 07-C5.2 row in docs/specs/08-decisions.md §17."""
+    section = Path("docs/specs/08-decisions.md").read_text(encoding="utf-8")
     rows = [line for line in section.splitlines() if line.startswith("| Z58 |")]
     assert len(rows) == 1
     assert "07-C5.2" in rows[0]
@@ -580,7 +579,7 @@ def test_design_records_the_z58_implementation_row() -> None:
 def test_schema_matches_the_fail_closed_contract() -> None:
     """AC-3, Z58 (1): the JSON schema carries the loader's rule, node for node."""
     schema = json.loads(
-        Path("docs/schema/aidw-config.schema.json").read_text(encoding="utf-8")
+        Path("docs/specs/aidw-config.schema.json").read_text(encoding="utf-8")
     )
     script = schema["$defs"]["script"]
     # Z58 (1): `cwd` is required, in the same change as the artifacts node.
@@ -597,7 +596,7 @@ def test_schema_matches_the_fail_closed_contract() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# `cwd` requiredness (design §17 Z58 (1))
+# `cwd` requiredness (docs/specs/08-decisions.md §17 Z58 (1))
 # --------------------------------------------------------------------------- #
 
 
@@ -861,7 +860,7 @@ def test_an_undeclared_environment_name_never_reaches_the_child(
 # The seeded property: the loader's artifact rule **is** Z57 (b)'s pattern
 # --------------------------------------------------------------------------- #
 
-#: ``seed``/``numRuns`` pinned, as every seeded sweep in this suite does (design §15): the
+#: ``seed``/``numRuns`` pinned, as every seeded sweep in this suite does (docs/specs/07-quality.md §15): the
 #: alphabet is the characters the pattern's rule turns on — ``/``, ``.`` and, since review
 #: follow-up #230, the newline the pattern's ``.`` excludes plus two control characters it
 #: does match — with plain path characters for bulk.

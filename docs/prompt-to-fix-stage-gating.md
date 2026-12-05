@@ -3,7 +3,7 @@
 > **Historical, pre-07-C7.1b.** Until 07-C7.1b `aidw run` dispatched three hardcoded chains
 > (`task-to-pr`, `review-and-fix`, `prompt-to-fix`) from `aidw/workflows/run.py`; that module
 > and the dispatch are gone, and a chain is now declared by the target repo under `chains:`.
-> `docs/chain-contract.md` is the live execution contract and `docs/workflow-stages.md`
+> `docs/specs/chain-contract.md` is the live execution contract and `docs/specs/workflow-stages.md`
 > lists every workflow's stages and checks, so read every `run.py:*` pointer below as "the
 > retired hardcoded chain". The per-workflow guards it walks through are still accurate.
 
@@ -60,7 +60,7 @@ with `aidw.verdict.parse_verdict` (`aidw/verdict.py`):
 
 The verdict parser is deliberately strict (three passes over prose only): a truncated
 review that found defects but never emitted a verdict **fails closed** — it never approves
-(`M1`/`M3`, design §17).
+(`M1`/`M3`, docs/specs/08-decisions.md §17).
 
 ### 2. Chain guard before `implement`
 

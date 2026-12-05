@@ -1,10 +1,10 @@
-"""Run state, artifacts, and resumability (design §9).
+"""Run state, artifacts, and resumability (docs/specs/05-run-state.md §9).
 
 A run is one execution of a workflow. State lives under the per-repo state root
 (``<state root>/runs/<run_id>/state.json``) and records every stage and gate so a
 workflow can be inspected, logged, and resumed.
 
-**One state file, two writers** (H0.1, design §9.2). The workflow process writes the
+**One state file, two writers** (H0.1, docs/specs/05-run-state.md §9.2). The workflow process writes the
 whole state through :func:`save`; the separate ``aidw gate run`` processes an agent
 spawns write gate outcomes through :func:`append_gate_outcomes`. Neither may drop the
 other's rows, so:
@@ -28,12 +28,12 @@ one run) and **not** :func:`aidw.lock.acquire` (one run per worktree, held for t
 workflow). Design §9.1: the three must not be conflated — a worktree-keyed lock here
 would refuse every ``aidw gate run`` subprocess, because the workflow already holds it.
 
-The **chain record** (07-C4.1, ``docs/chain-contract.md`` §8) lives beside the run records
+The **chain record** (07-C4.1, ``docs/specs/chain-contract.md`` §8) lives beside the run records
 at ``<state root>/<repo-slug>/chains/<chain-run-id>/chain.json`` and reuses both mechanics
 above — a writer mutex colocated with the file (:func:`chain_write_lock`) and the same
 fsync + ``os.replace`` publish (:func:`_publish_json`) — so ``load_chain`` is lock-free
 like :func:`load`. It is a *separate* record with its own schema-version constant
-(:data:`CHAIN_SCHEMA_VERSION`, design §17 Z49 (a)): ``load`` refuses a mismatch with
+(:data:`CHAIN_SCHEMA_VERSION`, docs/specs/08-decisions.md §17 Z49 (a)): ``load`` refuses a mismatch with
 ``!=``, so the two records must be free to move independently. Nothing reads it to derive
 run state that ``runs/`` already owns — ``state.json`` stays the authority inside a step.
 """
@@ -55,7 +55,7 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
-#: The state file, relative to the run directory (design §9.1).
+#: The state file, relative to the run directory (docs/specs/05-run-state.md §9.1).
 STATE_FILENAME = "state.json"
 
 #: Cross-process lock guarding the read-modify-write of ``state.json`` (H0.1 Req 4).
@@ -76,7 +76,7 @@ ABORTED = "aborted"
 PLANNED = "planned"
 
 #: A stage the **workflow withheld before invoking Pi**, with a recorded reason (H3.2,
-#: design §9.3). Distinct from :data:`FAILED` (nothing went wrong — the run's own evidence
+#: docs/specs/05-run-state.md §9.3). Distinct from :data:`FAILED` (nothing went wrong — the run's own evidence
 #: decided the stage had nothing honest to do) and from a successful no-op (H3.1's
 #: already-``[x]`` tick, which *did* run and recording nothing was its own success): it says
 #: "this stage did not run, and here is why", which the resume skip's bare ``[skipped]``
@@ -85,7 +85,7 @@ PLANNED = "planned"
 SKIPPED = "skipped"
 
 #: Key into ``StageRecord.artifacts`` carrying a skipped stage's human-readable reason
-#: (H3.2). ``error`` stays unset on a skip — it renders as a failure (design §9.3) — so the
+#: (H3.2). ``error`` stays unset on a skip — it renders as a failure (docs/specs/05-run-state.md §9.3) — so the
 #: reason travels here, where the stage block and ``runs show`` can read it without a
 #: transcript.
 SKIP_REASON_KEY = "skip_reason"
@@ -156,9 +156,9 @@ class StageRecord:
     generation_seconds: float | None = None
     #: Seconds Pi spent executing tool calls (assistant generation excluded).
     tool_seconds: float | None = None
-    #: Seconds per tool name, longest first; sums to ``tool_seconds`` (design §9.2).
+    #: Seconds per tool name, longest first; sums to ``tool_seconds`` (docs/specs/05-run-state.md §9.2).
     tool_breakdown: dict[str, float] | None = None
-    #: Output tokens per second of generation time (design §9.2).
+    #: Output tokens per second of generation time (docs/specs/05-run-state.md §9.2).
     output_tokens_per_second: float | None = None
     log: str | None = None
     rendered_prompt: str | None = None
@@ -189,7 +189,7 @@ class GateRecord:
 class GateOutcome:
     """One whole-repo verification gate outcome, tied to the tree it gated (E4.8).
 
-    Distinct from :class:`GateRecord`, which records a *human* approval gate (design §6).
+    Distinct from :class:`GateRecord`, which records a *human* approval gate (docs/specs/03-gates-and-prompts.md §6).
     This is a verification result: ``command`` was run, ``exit_code`` came back, and
     ``tree`` is the identity of the content it ran against (see ``aidw.verification``).
     Recording the origin — ``stage``, ``at`` and the command — is what lets a later
@@ -227,7 +227,7 @@ class RunState:
     #: ``sha256:<hex>`` fingerprint of the resolved config.
     #:
     #: Additive at the same ``SCHEMA_VERSION``, following the throughput-fields precedent
-    #: (design §9.2): each defaults to ``None`` so a ``state.json`` written before these
+    #: (docs/specs/05-run-state.md §9.2): each defaults to ``None`` so a ``state.json`` written before these
     #: fields existed still loads, and a caller that does not hold a resolved config (for
     #: example ``aidw exec``) records ``None`` rather than inventing one.
     toolkit_version: str | None = None
@@ -337,7 +337,7 @@ def run_dir(runs_root: Path, run_id: str) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# Publication: one lock, atomic rename, merged gate outcomes (H0.1, design §9.2)
+# Publication: one lock, atomic rename, merged gate outcomes (H0.1, docs/specs/05-run-state.md §9.2)
 # --------------------------------------------------------------------------- #
 
 
@@ -352,7 +352,7 @@ def state_lock_path(directory: Path) -> Path:
     Deliberately colocated with ``state.json`` instead of ``<state root>/locks`` (H0.1
     Req 4): the workflow holds the *worktree* run lock (``aidw.lock``) for its whole
     lifetime, so a worktree-keyed state lock would refuse every ``aidw gate run``
-    subprocess the workflow itself spawned (design §9.1's non-conflation).
+    subprocess the workflow itself spawned (docs/specs/05-run-state.md §9.1's non-conflation).
     """
     return Path(directory) / STATE_LOCK_FILENAME
 
@@ -425,7 +425,7 @@ def state_write_lock(
     colocated with ``state.json`` instead of ``<state root>/locks`` (H0.1 Req 4). The workflow
     holds the *worktree* run lock (``aidw.lock``) for its whole lifetime, so a worktree-keyed
     state lock would refuse every ``aidw gate run`` subprocess the workflow itself spawned
-    (design §9.1's non-conflation). :func:`save`, :func:`append_gate_outcomes` and the mutex
+    (docs/specs/05-run-state.md §9.1's non-conflation). :func:`save`, :func:`append_gate_outcomes` and the mutex
     tests name this wrapper so the run record's lock file cannot drift.
     """
     with _write_lock(directory, STATE_LOCK_FILENAME, timeout=timeout):
@@ -539,7 +539,7 @@ def _load_if_present(directory: Path) -> "RunState | None":
     return load(directory)
 
 
-#: The run id a ``--dry-run`` plans under (W1.2, design §9.4). A dry run creates no run, so it
+#: The run id a ``--dry-run`` plans under (W1.2, docs/specs/05-run-state.md §9.4). A dry run creates no run, so it
 #: mints no id either: the literal makes a plan's ``StageRecord.session_id`` deterministic
 #: (``aidw-<planned>-<agent>-<stage>``), so two dry runs print identical output and a test can
 #: pin it without stubbing the clock. Nothing is ever persisted under it — ``run_dir(runs_root,
@@ -547,7 +547,7 @@ def _load_if_present(directory: Path) -> "RunState | None":
 PLANNED_RUN_ID = "<planned>"
 
 #: The run-directory text a ``--dry-run`` plan renders where a real run's directory would go
-#: (W1.2, design §9.4): ``review``'s manifest pointer, its publisher argv and ``fix``'s
+#: (W1.2, docs/specs/05-run-state.md §9.4): ``review``'s manifest pointer, its publisher argv and ``fix``'s
 #: per-iteration manifest / ``{closing_bodies}`` paths. A planned path is *named*, never
 #: fabricated — a real-looking run id would name a run that does not exist. Real runs keep the
 #: absolute ``run_dir(...)`` path (E7.3's PR 110), and because this text is relative, a stray
@@ -637,7 +637,7 @@ def planned_run(
 
     It returns the same :class:`RunState` under :data:`PLANNED_RUN_ID` and writes nothing —
     no run directory, no ``state.json`` — so a plan can never become a ``--resume`` target
-    (design §9.4). The signature is deliberately identical to :func:`create_run`, argument
+    (docs/specs/05-run-state.md §9.4). The signature is deliberately identical to :func:`create_run`, argument
     for argument, so a caller picks one with ``planned_run if dry_run else create_run`` and
     the two cannot disagree about what a run records. ``runs_root`` and ``label`` are
     accepted and unused: they are the two inputs only a real run needs (its published path
@@ -746,7 +746,7 @@ def list_chains(chains_root: Path) -> list[ChainRecord]:
     """Every readable chain record under ``chains_root``, in directory sort order.
 
     :func:`list_runs`' chain-record twin (contract §8): a chain-run id begins with its UTC
-    stamp (design §17 Z49 (b)), so the sorted order is chronological and the **last** match is
+    stamp (docs/specs/08-decisions.md §17 Z49 (b)), so the sorted order is chronological and the **last** match is
     the newest. An unreadable record is skipped rather than raised on — one torn or
     hand-damaged directory must not make every other run unresumable — and a missing chains
     tree is the empty list, exactly as an absent ``runs/`` is.
@@ -773,7 +773,7 @@ def latest_chain_for_branch(
     selection rather than a lookup. Every worktree of a repository shares one
     ``<state root>/<repo-slug>/chains/``, so a chain-name-only match could adopt a sibling
     worktree's run and skip steps that never ran there; the branch is therefore part of the
-    equality (design §17 Z63 (a)). And because records written before the key existed carry
+    equality (docs/specs/08-decisions.md §17 Z63 (a)). And because records written before the key existed carry
     ``null``, a record with **no** recorded branch never matches — even when the
     invocation's branch is also ``null``: plain ``==`` would let ``None == None`` adopt a
     detached sibling's run, which is precisely the fail-closed case §9 names. ``--resume``
@@ -809,10 +809,10 @@ def session_id(run_id: str, agent_id: str, stage_name: str, *, shared: bool) -> 
 
 
 # --------------------------------------------------------------------------- #
-# The chain record (07-C4.1, docs/chain-contract.md §8, design §§9.1, 9.2, 17)
+# The chain record (07-C4.1, docs/specs/chain-contract.md §8, docs/specs/05-run-state.md §§9.1, 9.2, docs/specs/08-decisions.md §17)
 # --------------------------------------------------------------------------- #
 
-#: The chain record's **own** schema version (design §17 Z49 (a), contract §8). Never
+#: The chain record's **own** schema version (docs/specs/08-decisions.md §17 Z49 (a), contract §8). Never
 #: :data:`SCHEMA_VERSION`: :func:`load` refuses a mismatch with ``!=``, so borrowing the run
 #: record's constant would let a later chain-record bump invalidate every ``state.json`` on
 #: disk. The two records move independently, and each refuses only its own version.
@@ -821,8 +821,8 @@ CHAIN_SCHEMA_VERSION = 1
 #: The chain record, relative to the chain run directory (contract §8).
 CHAIN_FILENAME = "chain.json"
 
-#: The chain record's writer mutex, colocated with the record it protects (design §17
-#: Z49 (c), design §9.1's non-conflation): never under ``locks/`` — that tree holds one
+#: The chain record's writer mutex, colocated with the record it protects (docs/specs/08-decisions.md §17
+#: Z49 (c), docs/specs/05-run-state.md §9.1's non-conflation): never under ``locks/`` — that tree holds one
 #: worktree lock per resolved worktree path — and never the worktree lock itself, which the
 #: chain does not hold at all (§8.6).
 CHAIN_LOCK_FILENAME = "chain.json.lock"
@@ -863,7 +863,7 @@ def _object_list(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
 
 
 def published_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
-    """A chain's resolved inputs in the record's **published** form (design §17 Z50).
+    """A chain's resolved inputs in the record's **published** form (docs/specs/08-decisions.md §17 Z50).
 
     A ``path`` input is a :class:`pathlib.Path` at the CLI and a string in ``chain.json``, so
     comparing an invocation's inputs against a record's must compare the form the record
@@ -878,7 +878,7 @@ def _json_value(value: Any) -> Any:
     """``value`` as JSON can carry it: a :class:`pathlib.Path` becomes the string it named.
 
     A ``path`` chain input is resolved by ``aidw.cli._resolve_chain_inputs`` to a
-    :class:`pathlib.Path` (design §17 Z46 (a)), and the dispatch-side ``args`` carry the same
+    :class:`pathlib.Path` (docs/specs/08-decisions.md §17 Z46 (a)), and the dispatch-side ``args`` carry the same
     resolved values, while the record is JSON. Publishing the string keeps the file writable
     and ``load_chain`` returns exactly what was published, so a resumed chain and its record
     never disagree about the path they ran with. Mappings and sequences are rebuilt (never
@@ -953,11 +953,11 @@ class ChainStepRow:
     (contract §8). ``args`` is the **resolved** form and is ``None`` on a ``planned`` row:
     contract §5.2 resolves a step's args only at dispatch — a token may name an earlier
     step's output or a repo-state built-in that does not exist before the first step — so the
-    declared form here would mislabel it as resolved (design §17 Z50). ``gate``,
+    declared form here would mislabel it as resolved (docs/specs/08-decisions.md §17 Z50). ``gate``,
     ``skip_reason`` and ``artifacts`` are additive seats for the step types that record them
     (C5.1/C5.2) and are ``null`` until then. ``artifacts`` is a ``script`` step's map of
     ``{<name>: <resolved path>}`` — written when the step runs, ``null`` before it, at the
-    record's existing ``schema_version`` because §8 allows an additive key (design §17
+    record's existing ``schema_version`` because §8 allows an additive key (docs/specs/08-decisions.md §17
     Z57 (a)). The attempt history does not repeat it: :data:`_ATTEMPT_FIELDS` is what one
     dispatch observed, and C6.1's resume reads the row's recorded paths.
     """
@@ -1043,7 +1043,7 @@ class ChainRecord:
 
     One chain run is ``<state root>/<repo-slug>/chains/<chain-run-id>/chain.json`` (contract
     §8): machine-local and never committed, written before the first step. The key spellings
-    are this record's own — §8 fixes *what* it carries, design §17 Z50 fixes *how* — and a
+    are this record's own — §8 fixes *what* it carries, docs/specs/08-decisions.md §17 Z50 fixes *how* — and a
     §8 does not name may be added additively (``null`` when absent) at the same
     ``schema_version``. Nothing derives run state from here: ``state.json`` stays the authority
     inside a step.
@@ -1057,7 +1057,7 @@ class ChainRecord:
     #: The chain run's **run branch** (``derive_branch_name`` when the chain declares
     #: ``phase``/``task``, else the invoking worktree's branch, else ``null``), recorded so a
     #: ``--resume`` can adopt the newest record for *this* worktree rather than a sibling's
-    #: (design §17 Z63 (a), contract §9). Additive at the same ``schema_version`` (§8): a
+    #: (docs/specs/08-decisions.md §17 Z63 (a), contract §9). Additive at the same ``schema_version`` (§8): a
     #: record written before it carries ``null``, and ``null`` never adopts — the fail-closed
     #: direction, because a detached sibling's run must not be taken over.
     branch: str | None = None
@@ -1088,7 +1088,7 @@ class ChainRecord:
             # Only a missing key or an explicit null keeps the {} default; any other value —
             # including falsy ones like [], 0, "" or false — is a wrong shape, not an
             # omission. A resume acting on silently empty inputs is the half-parse hazard
-            # the fail-closed rule exists to prevent (design §17 Z50).
+            # the fail-closed rule exists to prevent (docs/specs/08-decisions.md §17 Z50).
             if inputs is not None:
                 raise ValueError("malformed chain record: 'inputs' must be an object")
             inputs = {}
@@ -1157,10 +1157,10 @@ def chain_write_lock(
 ) -> Iterator[None]:
     """Hold the chain record's writer mutex across a full read-modify-write.
 
-    ``<chain dir>/chain.json.lock`` by the ``state.json.lock`` convention (design §17
-    Z49 (c), design §9.2): colocated with the file it protects, never under ``locks/`` (one
+    ``<chain dir>/chain.json.lock`` by the ``state.json.lock`` convention (docs/specs/08-decisions.md §17
+    Z49 (c), docs/specs/05-run-state.md §9.2): colocated with the file it protects, never under ``locks/`` (one
     worktree lock per resolved worktree path) and never the worktree lock, which a chain does
-    not hold (design §8.6). Same flock loop, same bounded wait, same "never nest"
+    not hold (docs/specs/04-workflows.md §8.6). Same flock loop, same bounded wait, same "never nest"
     restriction as :func:`state_write_lock` — a chain run has one writer, so a nested acquire
     would only wait for itself.
     """
@@ -1263,12 +1263,12 @@ def _new_chain_record(
     the caller's mapping nor a ``path`` input's :class:`pathlib.Path` leaks into the record.
 
     The workflow name is **normalised by step type**, not passed through: it is recorded only
-    when ``plan.type == "workflow"`` and forced to ``None`` otherwise (design §17 Z50, §3.1's
+    when ``plan.type == "workflow"`` and forced to ``None`` otherwise (docs/specs/08-decisions.md §17 Z50, §3.1's
     row field). A *declared* chain can never carry a stale name on a ``gate``/``script`` step —
     :data:`aidw.chain_registry.STEP_KEYS` gives those types no ``workflow`` key, so the loader
     refuses it and the descriptor's value is already ``None``. The normalisation is therefore
     free, and it is kept because this module accepts plain :class:`ChainStepPlan` descriptors
-    from any caller (design §17 Z50: ``state.py`` imports nothing from ``aidw``, so it cannot
+    from any caller (docs/specs/08-decisions.md §17 Z50: ``state.py`` imports nothing from ``aidw``, so it cannot
     lean on the loader's refusal) and because the persisted invariant — the field is meaningful
     only on a ``workflow`` row — must hold for a hand-built plan too, rather than depending on
     every future call site having built it correctly.
@@ -1290,12 +1290,12 @@ def _new_chain_record(
 
 
 #: Same-second collisions one chain name tolerates before its id space is exhausted:
-#: ``<utc-stamp>-<chain>-chain`` plus ``-002`` … ``-999`` (design §17 Z65).
+#: ``<utc-stamp>-<chain>-chain`` plus ``-002`` … ``-999`` (docs/specs/08-decisions.md §17 Z65).
 CHAIN_RUN_ID_COLLISION_LIMIT = 999
 
 
 def _claim_chain_directory(chains_root: Path, chain: str) -> Path:
-    """Create a chain run directory whose id no other record already holds (design §17 Z65).
+    """Create a chain run directory whose id no other record already holds (docs/specs/08-decisions.md §17 Z65).
 
     The chain run id is ``new_run_id(chain, "chain")`` — a UTC-**second** stamp — so two
     invocations inside one second mint the same id. Sharing one directory is not a harmless
@@ -1342,14 +1342,14 @@ def create_chain_run(
     Writes ``<chains root>/<chain-run-id>/chain.json`` — the chains root being
     ``<state root>/<repo-slug>/chains``, accepted exactly as :func:`create_run` accepts
     ``runs_root``, so the record never lands in a working tree. The id is minted with
-    ``new_run_id(chain, "chain")`` (design §17 Z49 (b)), whose leading ``<utc-stamp>`` keeps
+    ``new_run_id(chain, "chain")`` (docs/specs/08-decisions.md §17 Z49 (b)), whose leading ``<utc-stamp>`` keeps
     the directory order chronological for C6.1's newest-record selection, and it is carried
     **inside** the payload as well as in the directory name so a record is never identified by
     its path alone. A second invocation inside the same UTC second mints the same stamp, so
     :func:`_claim_chain_directory` adds a numeric suffix instead of sharing the directory —
-    otherwise this create would silently continue the previous record (design §17 Z65).
+    otherwise this create would silently continue the previous record (docs/specs/08-decisions.md §17 Z65).
 
-    ``branch`` is the run branch the resume selection matches on (contract §9, design §17
+    ``branch`` is the run branch the resume selection matches on (contract §9, docs/specs/08-decisions.md §17
     Z63 (a)); it is a keyword with a ``None`` default, so every pre-C6.1 caller keeps working
     and a caller that cannot name a branch records the fail-closed ``null``.
 
@@ -1357,7 +1357,7 @@ def create_chain_run(
     ``workflow`` row and is ``None`` on a ``gate``/``script`` row, which has no workflow to
     declare (contract §3.1 — the name is known from the chain definition, so it is recorded
     here rather than deferred to dispatch; ``_new_chain_record`` normalises the field by step
-    type, design §17 Z50), while timing, exit code,
+    type, docs/specs/08-decisions.md §17 Z50), while timing, exit code,
     ``run_id``, resolved ``args``, the gate decision and the skip reason stay at their
     pre-dispatch values. ``args`` is deliberately **not** the declared form: contract §5.2
     resolves a step's args only at dispatch, and the declared form may name an earlier step's
@@ -1382,7 +1382,7 @@ def planned_chain_run(
 
     It returns the same :class:`ChainRecord` under :data:`PLANNED_CHAIN_RUN_ID` and writes
     nothing — no chain directory, no ``chain.json`` — so a plan can never become a resume
-    target (design §9.4). The signature is deliberately identical to
+    target (docs/specs/05-run-state.md §9.4). The signature is deliberately identical to
     :func:`create_chain_run`, argument for argument, so a caller picks one with ``planned_
     chain_run if dry_run else create_chain_run`` and the two cannot disagree about what a chain
     run records. ``chains_root`` is accepted and unused: it is the one input only a real run
@@ -1435,7 +1435,7 @@ def load_chain(directory: Path) -> ChainRecord:
     """Read a chain run's record. Lock-free by design: the writer publishes atomically.
 
     The schema-version refusal is :func:`load`'s, ``!=`` and on the record's **own** constant
-    (design §17 Z49 (a)): an unsupported version raises :class:`ValueError` rather than
+    (docs/specs/08-decisions.md §17 Z49 (a)): an unsupported version raises :class:`ValueError` rather than
     loading a record whose keys may mean something else. An unreadable file raises too
     (``OSError``, ``json.JSONDecodeError``) — a half-parsed record is worse than a refusal,
     because a resume would act on it.

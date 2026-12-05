@@ -4,8 +4,7 @@ Task-id and branch derivation, the plan and its agents, the dry-run output, the
 located task worktree, the config/prompt/`--from` refusals, and the prompt's
 branch-setup rule.
 
-Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 

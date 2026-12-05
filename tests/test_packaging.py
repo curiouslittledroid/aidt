@@ -5,7 +5,7 @@ only if ``prompts/``, ``agent-configs/`` and ``agents/`` land *beside* ``aidw/``
 site-packages, exactly as they are siblings of the package in the checkout (§3.12). The
 wheel therefore force-includes those three repo-root dirs to the wheel root — plus
 ``chains.example.yaml``, the one repo-root *file* that ships as copy-paste reference for a
-target repo's `chains:` block (07-C7.1a, design §3/§8.6) — and the sdist, which hatchling
+target repo's `chains:` block (07-C7.1a, docs/specs/01-overview.md §3, docs/specs/04-workflows.md §8.6) — and the sdist, which hatchling
 fills with every git-tracked file, is what the wheel is assembled from, so the
 force-included dirs and file must be tracked and complete (Requirements 2-4).
 
@@ -62,7 +62,7 @@ RUNTIME_ASSET_DIRS = {
 
 #: The one repo-root **file** that ships, mapped to its wheel destination. It is not a
 #: runtime asset ``toolkit_root()`` resolves — nothing in ``aidw/`` reads it — but it is
-#: shipped, copy-pasteable reference config (07-C7.1a, design §3/§8.6), so it belongs to
+#: shipped, copy-pasteable reference config (07-C7.1a, docs/specs/01-overview.md §3, docs/specs/04-workflows.md §8.6), so it belongs to
 #: the payload contract without belonging to :data:`RUNTIME_ASSET_DIRS`.
 ROOT_FILES = {"chains.example.yaml": "chains.example.yaml"}
 
@@ -429,7 +429,7 @@ def test_the_repo_config_and_its_pointer_are_dev_time_payload(
 
     `aidw.config.yaml` is a repo-root file outside `force-include`, and `docs/` is a
     dev-time prefix, so `packages = ["aidw"]` excludes both — but the negative is the
-    point (design §3.2/§12.1), so it is asserted rather than assumed. The files are
+    point (docs/specs/01-overview.md §3.2, docs/specs/06-configuration.md §12.1), so it is asserted rather than assumed. The files are
     tracked, so the sdist carries them (the build reads the tracked tree); the wheel,
     assembled from that sdist, must not. The `FORCE_INCLUDED` equality pin is unchanged.
     """

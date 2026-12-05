@@ -5,11 +5,11 @@
 > `aidw/cli.py`, `aidw/runner.py`, `aidw/prompts.py`, `aidw/doctor.py`,
 > `aidw/workflows/{prompt,implement,review,fix,approve}.py`, `prompts/{pr,impliment-task,test,
 > fix-next-review-followup,record-implementation-results,code-review}.md` — checked against
-> `design.md` §§6, 7.3, 8, 9.2, 9.3, 17 (`E4.8`, `H0.1`, `H1.1`, `H3.2`, `T1`, `Z1`, `Z7`, `Z11`,
-> `Z26`) and `docs/workflow-stages.md` §Gates.
+> `docs/specs/03-gates-and-prompts.md` §§6, 7.3, `docs/specs/04-workflows.md` §8, `docs/specs/05-run-state.md` §§9.2, 9.3, `docs/specs/08-decisions.md` §17 (`E4.8`, `H0.1`, `H1.1`, `H3.2`, `T1`, `Z1`, `Z7`, `Z11`,
+> `Z26`) and `docs/specs/workflow-stages.md` §Gates.
 > **Worked example:** `mythical-forge` `aidw/conventions.md` (its `## Gate commands` section),
 > which is how a real target repo hands AIDW its gate commands.
-> Human-only explainer: where this file and `design.md` disagree, **design.md wins** — then fix
+> Human-only explainer: where this file and `docs/specs/` disagree, **docs/specs/ wins** — then fix
 > this file.
 
 ## Short answer
@@ -21,8 +21,8 @@ or recording an outcome.
 
 | # | Kind | Asks | Code | `state.json` | Stops the run? |
 |---|---|---|---|---|---|
-| 1 | **Human approval gate** (HITL, design §6) | a human | `aidw/gates.py` | `gates[]` (`GateRecord`) | yes — exit 3 when denied |
-| 2 | **Verification gate** = a gate command (design §9.2, E4.8) | the repo's own command | `aidw/verification.py` | `gate_outcomes[]` (`GateOutcome`) | yes — non-zero exit is a non-zero workflow exit, and a red gate withholds the roadmap tick |
+| 1 | **Human approval gate** (HITL, docs/specs/03-gates-and-prompts.md §6) | a human | `aidw/gates.py` | `gates[]` (`GateRecord`) | yes — exit 3 when denied |
+| 2 | **Verification gate** = a gate command (docs/specs/05-run-state.md §9.2, E4.8) | the repo's own command | `aidw/verification.py` | `gate_outcomes[]` (`GateOutcome`) | yes — non-zero exit is a non-zero workflow exit, and a red gate withholds the roadmap tick |
 | 3 | *Stage condition* — `when_paths`, `when=evidence-green` (Z11/Z26, H3.2) | the workflow | `aidw/verification.py` + `aidw/workflows/*` | `stages[]` with `status: "skipped"` | no — a skip is a success |
 | 4 | *Postcondition / verdict / cost ceiling* | the toolkit | `aidw/runner.py`, `aidw/verdict.py`, `aidw/roadmap.py` | `stages[]` with `status: "failed"` | yes — the stage fails |
 
@@ -52,7 +52,7 @@ state.record_gate(
 ```
 
 Denied means "do not proceed": the workflow prints `gate <name> denied (<mechanism>); stopping.`
-and returns exit **3** (`EXIT_BLOCKED`; `design.md` §14 — not `EXIT_REFUSED`, which is 4 and means
+and returns exit **3** (`EXIT_BLOCKED`; `docs/specs/06-configuration.md` §14 — not `EXIT_REFUSED`, which is 4 and means
 a preflight refusal). The run state stays resumable; the gate record is the evidence of *why* it
 stopped and *how* the answer was reached.
 
@@ -103,7 +103,7 @@ Click before the run; `resolve_gate_default` raises `ValueError` only for a prog
 | `approve-fix-pr` | `fix` | after a fix batch + re-review, when the re-review approves | yes |
 | *(none)* | `review` | review publishes and stops — decision E2 makes it deliberately ungated | — |
 
-`confirm-review-publish` appears in design §6's table but is **not used by default and not
+`confirm-review-publish` appears in docs/specs/03-gates-and-prompts.md §6's table but is **not used by default and not
 implemented in any workflow**; review publishing is ungated by decision `E2`, and made safe by a
 bash-only publisher agent, an idempotent bundled script, `--dry-run`, `decision-pending` children
 and a read-only publish postcondition instead.
@@ -137,7 +137,7 @@ aidw fix --pr 42 --deny-gates approve-followups
 
 `aidw run` takes no gate flags at all: a chain's gate policy is **configuration**, one `gates:`
 entry per step. The reference `prompt-to-fix` chain declares the one policy a chain may act on
-without the repo-wide lever (contract §7.3, design §8.6 I1):
+without the repo-wide lever (contract §7.3, docs/specs/04-workflows.md §8.6 I1):
 
 ```yaml
 # <target>/aidw/config.yaml — only this gate may be approved by config
@@ -580,12 +580,12 @@ jq '.gates, .gate_outcomes' <run>/state.json
 
 | Question | Source |
 |---|---|
-| Human gates: flags, mechanisms, non-interactive behaviour | `aidw/gates.py` (module docstring), `design.md` §6 |
-| Which gate each workflow asks, and when | `design.md` §8, `docs/workflow-stages.md` §Gates, and each workflow module's `GATE`/`GATE_*` constant |
-| Verification gates: identity, scope, reuse | `aidw/verification.py` (module docstring), `design.md` §9.2 |
-| The `gate run`/`gate list` CLI surface | `aidw/cli.py:gate`, `design.md` §14 |
-| `state.json` shapes and the two-writer lock | `aidw/state.py`, `design.md` §9.2, decision `T1` |
-| The gate-commands channel and its heading rules | `aidw/prompts.py` (`GATES_HEADINGS`, `gates_section`, `resolved_gate_block`, `inject_gate_block`), `design.md` §7.3 steps 4–5, `docs/target-repo-config.md` (`gates_heading`) |
-| Stage conditions (`when_paths`, evidence green) | `aidw/verification.py:withhold_paths_reason`, decisions `Z11`/`Z26`/`Z7`, `design.md` §8.2 |
+| Human gates: flags, mechanisms, non-interactive behaviour | `aidw/gates.py` (module docstring), `docs/specs/03-gates-and-prompts.md` §6 |
+| Which gate each workflow asks, and when | `docs/specs/04-workflows.md` §8, `docs/specs/workflow-stages.md` §Gates, and each workflow module's `GATE`/`GATE_*` constant |
+| Verification gates: identity, scope, reuse | `aidw/verification.py` (module docstring), `docs/specs/05-run-state.md` §9.2 |
+| The `gate run`/`gate list` CLI surface | `aidw/cli.py:gate`, `docs/specs/06-configuration.md` §14 |
+| `state.json` shapes and the two-writer lock | `aidw/state.py`, `docs/specs/05-run-state.md` §9.2, decision `T1` |
+| The gate-commands channel and its heading rules | `aidw/prompts.py` (`GATES_HEADINGS`, `gates_section`, `resolved_gate_block`, `inject_gate_block`), `docs/specs/03-gates-and-prompts.md` §7.3 steps 4–5, `docs/specs/target-repo-config.md` (`gates_heading`) |
+| Stage conditions (`when_paths`, evidence green) | `aidw/verification.py:withhold_paths_reason`, decisions `Z11`/`Z26`/`Z7`, `docs/specs/04-workflows.md` §8.2 |
 | A real repo's contract | `mythical-forge` `aidw/conventions.md` §"Gate commands" |
 | The toolkit's own gates | `AGENTS.md` "Gates — run exactly these, and only these" |

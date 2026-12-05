@@ -1,9 +1,9 @@
 """Coverage contract for the chain contract's per-step-type load-time refusal tables (07-C8.1).
 
-``docs/chain-contract.md`` §3.1, §3.2, §3.3 and §5.2 each carry exactly one
+``docs/specs/chain-contract.md`` §3.1, §3.2, §3.3 and §5.2 each carry exactly one
 ``| rule | seat | exit | pinned by |`` table: the load-time refusals that step type owns, keyed
 by the ``Issue.source`` seat :mod:`aidw.chain_registry` prints and by a verbatim fragment of the
-message that tells same-seat rows apart (design §§8.6, 17; contract §3.1–§3.3, §5.2, §10). This
+message that tells same-seat rows apart (docs/specs/04-workflows.md §8.6, docs/specs/08-decisions.md §17; contract §3.1–§3.3, §5.2, §10). This
 module is the executable pin for both directions of that claim, so a validator branch added
 without a row fails the suite:
 
@@ -50,13 +50,13 @@ from aidw.chain_registry import ENGINE_SUPPLIED, GATE_PARAMETERS, STEP_KEYS
 from aidw.paths import toolkit_root
 
 MODULE_REL = Path("aidw") / "chain_registry.py"
-CONTRACT_REL = "docs/chain-contract.md"
+CONTRACT_REL = "docs/specs/chain-contract.md"
 
 #: The one table header each of the four sections carries, cell for cell.
 TABLE_HEADER: tuple[str, ...] = ("rule", "seat", "exit", "pinned by")
 
 #: The four owning sections and the heading that ends each one's block. §3.1–§3.3 are the step
-#: types' tables (design §8.6, contract §3); §5.2 is the token form rules' table.
+#: types' tables (docs/specs/04-workflows.md §8.6, contract §3); §5.2 is the token form rules' table.
 SECTIONS: tuple[tuple[str, str, str], ...] = (
     ("3.1", "### 3.1 `workflow` step", "### 3.2 `gate` step"),
     ("3.2", "### 3.2 `gate` step", "### 3.3 `script` step"),
@@ -97,7 +97,7 @@ _HOLE = "\x00"
 #: A site a table owns must not appear here (asserted below), and a validator site this list
 #: does not own must have a row — the two sets partition :func:`_refusal_sites`.
 EXEMPT_SITES: tuple[tuple[str, str], ...] = (
-    # `chains:` itself is `docs/target-repo-config.md`'s block shape, not a step type's (§2.2).
+    # `chains:` itself is `docs/specs/target-repo-config.md`'s block shape, not a step type's (§2.2).
     ("chains", "must be a mapping of chain name to definition"),
     # The `chains:` mapping's key type is the same block contract (§2.2, `chains:`).
     ("chains", "a chain name must be a string"),

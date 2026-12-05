@@ -1,4 +1,4 @@
-"""Extract review findings from the code-review final message (design §8.3, §18).
+"""Extract review findings from the code-review final message (docs/specs/04-workflows.md §8.3, docs/specs/09-risks-and-acceptance.md §18).
 
 The `/code-review` prompt reports each finding as a labelled block:
 
@@ -25,11 +25,11 @@ everything would contradict itself under M2 and block the run (observed on PR #2
 `04-A1.3`, 2026-11-16). An absent or unrecognised verdict keeps the block blocking, which
 is the fail-closed direction: no finding is silently cleared.
 
-The verdict label is **one stated contract** (X2.1, design §§8.1 and 17 Z25): the delta
+The verdict label is **one stated contract** (X2.1, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25): the delta
 brief asks for :data:`RESOLUTION_LABEL`, the review prompt requires it, and this parser's
 closed alias list (:data:`RESOLUTION_LABELS`) recognises exactly those spellings. The alias
 list is deliberately closed and deliberately excludes bare ``verdict`` — that is the
-whole-review declaration line (``Verdict: Approve``, M3, design §18), read by
+whole-review declaration line (``Verdict: Approve``, M3, docs/specs/09-risks-and-acceptance.md §18), read by
 :func:`aidw.verdict.parse_verdict` from the *same* review text, and adding it as a label
 would write the declaration's value into the last finding's ``resolution``
 (``normalise_resolution("Approve …")`` returns ``""``), clobbering a parsed ``resolved``
@@ -37,7 +37,7 @@ back to blocking and firing M2. Bare ``resolution`` is excluded for the same rea
 other direction: it is plausible prose, not a verdict label.
 
 The **prompt** review additionally classifies each finding with an optional ``Kind:`` line
-(``spec-gap`` / ``prompt-gap``, G1.1, design §8.1). It is parsed here but **not** made a
+(``spec-gap`` / ``prompt-gap``, G1.1, docs/specs/04-workflows.md §8.1). It is parsed here but **not** made a
 required field and **not** published: §8.3's code-review findings carry no ``Kind:`` and
 must keep parsing clean, so the prompt workflow is where a missing, empty or unrecognised
 kind fails closed (see :func:`normalise_kind` and :data:`KIND_MAP`).
@@ -49,7 +49,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-#: The two canonical ``Kind:`` tokens (G1.1, design §8.1). Spelled once so the parser, the
+#: The two canonical ``Kind:`` tokens (G1.1, docs/specs/04-workflows.md §8.1). Spelled once so the parser, the
 #: workflow's classification stop and the tests cannot drift on the strings.
 SPEC_GAP = "spec-gap"
 PROMPT_GAP = "prompt-gap"
@@ -63,7 +63,7 @@ PRIORITY_MAP = {
     "could-fix": "could-fix",
 }
 
-#: The prompt-review finding classifications (G1.1, design §8.1), normalised exactly as
+#: The prompt-review finding classifications (G1.1, docs/specs/04-workflows.md §8.1), normalised exactly as
 #: :data:`PRIORITY_MAP` is — same ``_clean_scalar`` path, so a space or a hyphen both parse.
 #:
 #: The pair means: a ``spec-gap`` is a defect only the cited spec or roadmap can close (the
@@ -88,7 +88,7 @@ STRING_FIELDS = (
     "suggestedFix",
 )
 
-#: The canonical per-finding verdict label, spelled once (X2.1, design §8.1, §17 Z25). The
+#: The canonical per-finding verdict label, spelled once (X2.1, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25). The
 #: delta brief asks the reviewer for this exact label, ``prompts/task-review.md`` requires it
 #: on any round after the first, ``_finding_text_block`` re-emits it, and :data:`_LABELS`
 #: recognises it as the canonical alias. One home each side of the contract, so a label the
@@ -103,13 +103,13 @@ RESOLUTION_LABEL = "Verdict on this finding"
 #:
 #: Bare ``verdict`` and bare ``resolution`` are deliberately **not** aliases: ``verdict`` is
 #: the whole-review declaration line (M3) read from the same review text, and ``resolution`` is
-#: plausible prose. See the module docstring and design §17 Z25.
+#: plausible prose. See the module docstring and docs/specs/08-decisions.md §17 Z25.
 RESOLUTION_LABELS = (RESOLUTION_LABEL.lower(), "resolution verdict", "finding verdict")
 
 _LABELS = {
     "priority": "priority",
     "confidence": "confidence",
-    # Optional at parse level and prompt-review only (G1.1, design §8.1): code-review
+    # Optional at parse level and prompt-review only (G1.1, docs/specs/04-workflows.md §8.1): code-review
     # findings have no ``Kind:``, and the prompt review enforces the field itself. Recognised
     # as a label so it never appends itself to the confidence field's text.
     "kind": "kind",
@@ -119,7 +119,7 @@ _LABELS = {
     "where": "where",
     "suggested fix": "suggestedFix",
     # Optional, later rounds only: the delta brief's per-finding verdict, under the closed
-    # alias list (X2.1, design §17 Z25). Recognised as a label so it does not append itself
+    # alias list (X2.1, docs/specs/08-decisions.md §17 Z25). Recognised as a label so it does not append itself
     # to the preceding field's text. Never bare `verdict` (M3's whole-review declaration,
     # read from the same text) and never bare `resolution` (plausible prose) — see
     # RESOLUTION_LABELS.
@@ -166,7 +166,7 @@ def normalise_resolution(value: str) -> str:
 
 
 def unparsed_resolution_count(findings: list[ParsedFinding]) -> int:
-    """How many findings carry **no** parsed per-finding verdict (X2.1, design §8.1).
+    """How many findings carry **no** parsed per-finding verdict (X2.1, docs/specs/04-workflows.md §8.1).
 
     Pure and total: ``resolution == ""`` covers an absent line, an unrecognised *label* and an
     unrecognised *value* alike, which is exactly the set Z8 keeps blocking. The M2 stop passes

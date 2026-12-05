@@ -1,6 +1,6 @@
 """Shared helpers and fixtures for the split prompt-workflow test modules.
 
-06-M1.2 (design §15, Z23(c)) relocated these out of the monolithic
+06-M1.2 (docs/specs/07-quality.md §15, Z23(c)) relocated these out of the monolithic
 ``tests/test_prompt_workflow.py`` once instead of copying them per area: they take
 per-test runtime arguments (``tmp_path``, ``monkeypatch``) and return tuples, so they
 are plain functions imported by name — not pytest fixtures, and deliberately not in
@@ -508,7 +508,7 @@ def _roots(
 
     ``WorkspacePaths.resolve`` appends the repo slug, so the runs root is
     ``workspace.state_root / "runs"`` — under the override, never at it. The state dir is
-    a sibling of ``repo`` so it never dirties the control worktree (design §13).
+    a sibling of ``repo`` so it never dirties the control worktree (docs/specs/06-configuration.md §13).
     """
     target = TargetRepo.resolve(repo)
     if base_branch is not None or branch_pattern is not None:
@@ -687,5 +687,5 @@ def _blocked_run(tmp_path: Path, monkeypatch, fake) -> state.RunState:
     assert _run_prompt(tmp_path) == 3
     blocked = _only_run(tmp_path)
     assert blocked.status == state.BLOCKED
-    assert blocked.resume == {}  # design §9.3: no `next_stage` on a block
+    assert blocked.resume == {}  # docs/specs/05-run-state.md §9.3: no `next_stage` on a block
     return blocked

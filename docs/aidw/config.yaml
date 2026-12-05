@@ -1,11 +1,11 @@
-# This repository's own target config (07-C7.2; design §§3, 12.1, §17 Z73).
+# This repository's own target config (07-C7.2; docs/specs/01-overview.md §3, docs/specs/06-configuration.md §12.1, §17 Z73).
 #
 # It lives at `docs/aidw/config.yaml` because `aidw/` is this repo's Python package: the
 # root `aidw.config.yaml` pointer (`aidw_dir: docs/aidw`) relocates the whole convention
-# here (design §3.2/§12.1). The toolkit reads it, so the chains below are behaviour, not
+# here (docs/specs/01-overview.md §3.2, docs/specs/06-configuration.md §12.1). The toolkit reads it, so the chains below are behaviour, not
 # reference: they are the same three compositions `chains.example.yaml` ships.
 #
-# `chains:` requires `schema_version: 2` (design §17 Z36, docs/chain-contract.md §2.2),
+# `chains:` requires `schema_version: 2` (docs/specs/08-decisions.md §17 Z36, docs/specs/chain-contract.md §2.2),
 # and there is deliberately no `paths:` block: unset `paths.specs_dir`/`paths.*` leaves
 # keep this repo's defaults, so `Design N` resolves against the root `design.md`.
 schema_version: 2
@@ -58,7 +58,7 @@ chains:
           pr: pr_number
         requires:
           # Decision I2: a review that published nothing ends the chain at exit 0 —
-          # there is nothing to approve and nothing to fix (design §8.6).
+          # there is nothing to approve and nothing to fix (docs/specs/04-workflows.md §8.6).
           - token: review_followups
             on_unmet: end
         gates:

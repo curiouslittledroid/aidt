@@ -1,4 +1,4 @@
-"""``aidw fix`` — fix approved review follow-ups (design §8.4).
+"""``aidw fix`` — fix approved review follow-ups (docs/specs/04-workflows.md §8.4).
 
 ```
 preflight (PR exists, targets main, the PR head's worktree is located)
@@ -32,7 +32,7 @@ guard and accept only the array shape — the object-to-batch normalisation live
 ``cmd_select``'s flag branch (req 2), never on this side.
 
 Since H3.3 the run then ticks the task's roadmap checkbox **once**, after the loop converges
-(design §8.4; H3.1's stage, H3.2's condition): the tick is the shared ``I7 update-roadmap``
+(docs/specs/04-workflows.md §8.4; H3.1's stage, H3.2's condition): the tick is the shared ``I7 update-roadmap``
 stage from ``aidw.stage_registry`` — one id, one prompt, one agent and one name with
 ``implement`` — so the two ticks cannot drift. Three things are deliberate about *where* it
 lives:
@@ -54,7 +54,7 @@ lives:
   an ambiguous verdict, a failed stage) records the same skip with the stop as its reason and
   leaves the roadmap byte-identical.
 
-Since 05-P1.1 (design §17 Z9) a second post-loop stage follows the tick: ``F5
+Since 05-P1.1 (docs/specs/08-decisions.md §17 Z9) a second post-loop stage follows the tick: ``F5
 commit-and-push``. Before it, no stage of ``fix`` committed, so a run's fixes and its
 roadmap tick stayed uncommitted in the PR-head worktree while its stages closed the
 follow-up issues as ``Status: fixed`` — the work never reached the PR. ``F5`` is the
@@ -63,7 +63,7 @@ and pushes the PR-head branch, and this module only decides *whether* it may (D3
 four-case table) and verifies what landed (D6's head comparison). Python never commits and
 never pushes.
 
-Since 05-P1.2 (design §8.4, §17 Z9's close-after-push half) the **close is not the fixer's
+Since 05-P1.2 (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9's close-after-push half) the **close is not the fixer's
 job**. ``F1`` leaves every issue it fixed ``OPEN`` with the exact ``Status: in progress``
 comment that ``start`` posted, and writes one closing comment body per issue to
 ``<run_dir>/artifacts/iter{N}/closing-body-{issue}.md`` — the absolute directory rendered
@@ -87,7 +87,7 @@ path; a live peer in that worktree is refused (exit 4) before any run state is w
 ``_latest_fix_run`` stays branch-keyed and is *not* the lock: it is the `--resume` path
 for a crashed run, which ``flock`` has already released.
 
-The body is a phase pipeline (06-M1.8, design §17 Z23(a)): :func:`run` is a short driver
+The body is a phase pipeline (06-M1.8, docs/specs/08-decisions.md §17 Z23(a)): :func:`run` is a short driver
 that sequences named module-level ``_phase_*`` functions, each with its own docstring and
 line budget, and the revision loop's body lives in :func:`_revise_once` — a
 ``Continue|Stop`` mini-driver over named round phases. The hoisted helpers the pipeline
@@ -149,13 +149,13 @@ GATE_FOLLOWUPS = "approve-followups"
 GATE_FIX_PR = "approve-fix-pr"
 DEFAULT_MAX_ITERATIONS = 10
 
-#: The default batch width of one fix iteration (05-B1.1, design §8.4): how many approved
+#: The default batch width of one fix iteration (05-B1.1, docs/specs/04-workflows.md §8.4): how many approved
 #: child issues one ``F1`` fixes, and how many one ``F2``/``F3`` pair then judges. Bounded on
 #: purpose — an unbounded batch would turn one bad fix into a whole unreviewable change set,
 #: and the roadmap's default is three.
 DEFAULT_FIX_BATCH = 3
 
-#: Why a ``select`` read under ``--limit`` is refused (05-B1.1 reqs 2/3, design §8.4):
+#: Why a ``select`` read under ``--limit`` is refused (05-B1.1 reqs 2/3, docs/specs/04-workflows.md §8.4):
 #: ``--limit`` is always passed — by the loop **and** by the dry-run preview — so ``selected``
 #: must be the array shape. One wording for both readers because it is one rule: an object
 #: here means the batch contract was not honoured, and acting on a one-child batch would
@@ -201,7 +201,7 @@ COMMIT_ACTION_FAIL = "fail"
 
 #: D3 case 2: a dirty tree with nothing closed this run. The dirt is real but **unowned** —
 #: nothing records which paths a fixer touched, so publishing it would publish somebody
-#: else's work (design §13 preserves unrelated user changes).
+#: else's work (docs/specs/06-configuration.md §13 preserves unrelated user changes).
 COMMIT_SKIP_DIRTY_UNOWNED = (
     "this run closed no issue; the working-tree changes are not this run's"
 )
@@ -343,7 +343,7 @@ def commit_decision(
     | tree | ``closed_issues`` | decision |
     |---|---|---|
     | dirty | >= 1 | commit (the fix edits plus the tick if it flipped) |
-    | dirty | 0 | skip — unowned dirt is not this run's to publish (design §13) |
+    | dirty | 0 | skip — unowned dirt is not this run's to publish (docs/specs/06-configuration.md §13) |
     | clean | 0 | skip — the roadmap's successful no-op, no empty commit |
     | clean | >= 1 | **fail closed** — issues were closed and there is nothing to push |
 
@@ -370,7 +370,7 @@ def closing_bodies_dir(directory: Path, iteration: int) -> Path:
     never relative. Absolute for the same reason ``_planned_iteration`` passes an absolute
     ``manifest_path``: ``F1`` runs with the target repo as its cwd, so a relative path would
     write the bodies into the repo tree and pollute the very diff ``F5`` pushes. It is run
-    state (design §9.1), so it lives with the run, not in the worktree.
+    state (docs/specs/05-run-state.md §9.1), so it lives with the run, not in the worktree.
     """
     return Path(directory) / "artifacts" / f"iter{iteration}"
 
@@ -677,7 +677,7 @@ def _planned_iteration(
 
     The iteration count and the round index are external GitHub state, so the loop expands
     the iteration it is about to run rather than a pre-built list (EXTRACTION.md §3.5,
-    design §8.4). ``manifest_path`` is that iteration's real-run manifest path in the run
+    docs/specs/04-workflows.md §8.4). ``manifest_path`` is that iteration's real-run manifest path in the run
     directory ``directory`` — the value the registry renders into F4's pointer — so the dry
     run and a real run plan the same ``extra``. It is absolute for the same reason
     ``review.py`` passes an absolute path: F4 runs with the target repo as its cwd.
@@ -724,7 +724,7 @@ def _latest_fix_run(runs_root: Path, branch: str) -> RunState | None:
 
 
 def _filter_force_model(warnings: list[Issue]) -> list[Issue]:
-    """The warnings ``--force-model`` overrides (design §5 independence check).
+    """The warnings ``--force-model`` overrides (docs/specs/02-architecture.md §5 independence check).
 
     ``reviewer != author`` is emitted by ``check_independence`` from inside
     ``load_all`` and ``differs from the fixer`` by the reviewer-rotation preflight;
@@ -743,8 +743,7 @@ def _filter_force_model(warnings: list[Issue]) -> list[Issue]:
 def _selected_batch(payload: Mapping[str, Any]) -> list[dict] | None:
     """``select``'s array-shaped ``selected``, or ``None`` when it is not a batch.
 
-    The **one** fail-closed read of a ``select --limit`` payload (05-B1.1 reqs 2/3, design
-    §8.4), shared by the loop and the dry-run preview so the two cannot disagree about the
+    The **one** fail-closed read of a ``select --limit`` payload (05-B1.1 reqs 2/3, docs/specs/04-workflows.md §8.4), shared by the loop and the dry-run preview so the two cannot disagree about the
     same malformed result. ``--limit`` is always passed by both, so ``selected`` must be a
     non-empty array whose entries each carry an integer ``number`` and a ``title``. Anything
     else — the old single object, an empty array on exit 0, a child without a usable issue
@@ -886,7 +885,7 @@ def _approval_round(
 
 
 # --------------------------------------------------------------------------- #
-# The phase pipeline (06-M1.8, design §17 Z23(a))
+# The phase pipeline (06-M1.8, docs/specs/08-decisions.md §17 Z23(a))
 # --------------------------------------------------------------------------- #
 
 
@@ -922,7 +921,7 @@ class _Stop:
     The idiom every decomposed workflow shares (06-M1.5/M1.7, Z23(a)): the phase decides
     *why* it stopped and performs the writes that exit owns (its ``state.status``, the
     ``stop()`` skips, the ``save``); the driver only decides to return. ``code`` is the
-    design §8.4 exit code. It is deliberately distinct from the revision loop's
+    docs/specs/04-workflows.md §8.4 exit code. It is deliberately distinct from the revision loop's
     :class:`Stop` — a round phase's marker is translated at ``_revise_once``'s return edge.
     """
 
@@ -1065,7 +1064,7 @@ def run(
     """Fix the approved review follow-ups — the §8.4 phase pipeline, sequenced.
 
     The driver owns two things only: sequencing the phases and acting on an early-exit
-    marker (design §17 Z23(a), 06-M1.8). Every refusal's text and code, the revision loop,
+    marker (docs/specs/08-decisions.md §17 Z23(a), 06-M1.8). Every refusal's text and code, the revision loop,
     the post-loop tick and commit, the deferred close and all recorded state live in the
     phase that owns them. The ``finally`` around the post-lock phases is the driver's own:
     a ``_Stop`` from any of them must still release the worktree lock (E2.7,
@@ -1234,7 +1233,7 @@ def _phase_worktree(request: _Request, preflight: _Preflight) -> _Located | _Sto
     """Locate the PR-head worktree and reload the agents against it (E2.6 req 3).
 
     The PR head is authoritative, not the control worktree's current branch. A missing
-    worktree is a preflight refusal (exit 4, design §14) in a real run; a dry run prints the
+    worktree is a preflight refusal (exit 4, docs/specs/06-configuration.md §14) in a real run; a dry run prints the
     corrective command as planned output and plans the F-rounds against ``repo.root`` (the
     branch is known, there is just no worktree to plan in). When it is located, the target
     and agents are re-resolved against it and used for every stage, every ``github.*`` read
@@ -1876,7 +1875,7 @@ def run_post_loop(loop: _Loop) -> int:
         else:
             # The loop converged, so this run's own evidence is green — but the tick is a
             # completion claim and must also agree with what the run recorded about the
-            # task's Done-when (design §8.2; the rule is shared with `implement` so the two
+            # task's Done-when (docs/specs/04-workflows.md §8.2; the rule is shared with `implement` so the two
             # ticks cannot drift, H3.3). Withheld, never failed: the recorded verdict is the
             # thing to fix, and `fix` cannot repair a build-results document it did not
             # write.
@@ -1960,7 +1959,7 @@ def _phase_initial_approval(opened: _Opened) -> _Stop | None:
 
     The entry gate: the human has already reviewed the published issues **on GitHub**, and
     the approval stage is the only place AIDT writes ``approve-fix``/removes
-    ``decision-pending`` (design §8.4). A denied gate or a failed stage stops the run with
+    ``decision-pending`` (docs/specs/04-workflows.md §8.4). A denied gate or a failed stage stops the run with
     its own exit code and records why it ticked and published nothing (req 4's stop path).
     """
     code = _approval_round(
@@ -2074,7 +2073,7 @@ def _phase_round_select(loop: _Loop) -> _Batch | None | _Stop:
     children ``select --limit N`` returned, in native order; a single object would be the old
     single-select contract and would silently fix only the first child, so a non-array
     payload fails closed (exit 1) rather than falling back. ``EXIT_NONE_AVAILABLE`` is the
-    **converged** end (design §8.4), never a stop.
+    **converged** end (docs/specs/04-workflows.md §8.4), never a stop.
     """
     opened = loop.opened
     selection = github.select_followups(

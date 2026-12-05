@@ -4,7 +4,8 @@ Typer application that dispatches to the workflow groups plus inspection
 commands. Phase 0 registers every command from the design's CLI reference so the
 surface is stable; workflow bodies are implemented in later phases.
 
-Design reference: ``aidt/design.md`` §14 (CLI reference), §16 (build plan).
+Design reference: ``docs/specs/06-configuration.md`` §14 (CLI reference),
+``docs/specs/07-quality.md`` §16 (build plan).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from aidw.chain_registry import (
     coerce_input,
     load_chains,
 )
-# 07-C3.3 (design §17 Z44 (d)): the one five-module `workflows=` mapping. It lives in a
+# 07-C3.3 (docs/specs/08-decisions.md §17 Z44 (d)): the one five-module `workflows=` mapping. It lives in a
 # neutral module because `chain_registry` may import no workflow module and `doctor` may
 # import no `cli` module, so neither of the two obvious homes can hold it.
 from aidw.chain_wiring import WORKFLOWS
@@ -86,7 +87,7 @@ from aidw.workflows import implement as implement_workflow
 from aidw.workflows import prompt as prompt_workflow
 from aidw.workflows import review as review_workflow
 
-# Exit codes (design §14).
+# Exit codes (docs/specs/06-configuration.md §14).
 EXIT_OK = 0
 EXIT_STAGE_FAILURE = 1
 EXIT_USAGE = 2
@@ -102,7 +103,7 @@ _state: dict[str, object] = {"repo": None, "verbose": False}
 
 @dataclasses.dataclass(frozen=True)
 class GlobalOption:
-    """One app-level option of design §14's ``# global`` block (X3.2 req 1).
+    """One app-level option of docs/specs/06-configuration.md §14's ``# global`` block (X3.2 req 1).
 
     The same table drives both surfaces: the ``Global options`` footnote every
     subcommand's ``--help`` carries, and the misuse hint printed when a global option
@@ -289,7 +290,7 @@ class GlobalOptionsGroup(TyperGroup):
 
     Click raises its bare ``No such option`` deep inside the invoked subcommand, where
     the group cannot add context, so the mistake is decided here — before dispatch, on
-    the same argv Click would parse (X3.2 req 1). A hit is design §14's usage error
+    the same argv Click would parse (X3.2 req 1). A hit is docs/specs/06-configuration.md §14's usage error
     (exit 2) and nothing runs.
     """
 
@@ -421,7 +422,7 @@ def _gate_default_value(value: Optional[GateDefault]) -> Optional[str]:
 
 
 def _version_line() -> str:
-    """The one rendering of the toolkit version (E8.3, design §17 Q1).
+    """The one rendering of the toolkit version (E8.3, docs/specs/08-decisions.md §17 Q1).
 
     Both surfaces use it: the ``version`` subcommand and the eager top-level
     ``--version`` flag. The version itself is :data:`aidw.__version__` — never a
@@ -815,8 +816,8 @@ def _configured_chains(repo: TargetRepo) -> dict[str, ChainDefinition]:
     Every refusal — a bad pointer, a loader ``ERROR`` (including a mis-versioned
     ``chains:``), or a non-empty ``load_chains`` issue set (an invalid chain definition) —
     renders through ``format_issues`` and exits 2 before any chain record exists
-    (``docs/chain-contract.md`` §10; §2.2, §4.1). ``load_chains`` receives the one shared
-    ``workflows=`` mapping (design §17 Z44 (d)), so a chain's ``args:`` keys are checked
+    (``docs/specs/chain-contract.md`` §10; §2.2, §4.1). ``load_chains`` receives the one shared
+    ``workflows=`` mapping (docs/specs/08-decisions.md §17 Z44 (d)), so a chain's ``args:`` keys are checked
     against the real ``run()`` signatures exactly as in the workflow preflight.
     """
     discovered = resolve_config_path(repo.root)
@@ -840,7 +841,7 @@ def _configured_chain(
 ) -> ChainDefinition:
     """The declared chain ``name``, or :class:`UnknownChainError` (07-C3.3, Z41).
 
-    An unknown ``<chain>`` is the exit-2 usage refusal of ``docs/chain-contract.md`` §10,
+    An unknown ``<chain>`` is the exit-2 usage refusal of ``docs/specs/chain-contract.md`` §10,
     and Z41 names C3.3 as the first raise site of the reserved hierarchy. The message names
     the configured chains and nothing else: since 07-C7.1b a name is either declared in the
     target's ``chains:`` block or unknown (§11's ``<chain>`` is a *declared* name).
@@ -855,7 +856,7 @@ def _configured_chain(
 
 
 def _chain_listing(chains: Mapping[str, ChainDefinition]) -> list[dict[str, Any]]:
-    """The ``--list`` payload, in declaration order (§11, design §17 Z44 (a)/(b)).
+    """The ``--list`` payload, in declaration order (§11, docs/specs/08-decisions.md §17 Z44 (a)/(b)).
 
     One entry per chain with its declared inputs' ``name``/``type``/``required``, in the
     order ``load_chains`` returns (the ``chains:`` mapping's declaration order, never
@@ -1051,16 +1052,16 @@ def run_chain(
         False, "--dry-run", help="Print the ordered plan and write nothing (§11)."
     ),
 ) -> None:
-    """List the configured chains, or run one workflow chain (``docs/chain-contract.md`` §11).
+    """List the configured chains, or run one workflow chain (``docs/specs/chain-contract.md`` §11).
 
     ``--list`` prints every configured chain and its declared inputs in declaration order
     (``--json`` emits the same content and order as one object); ``<chain>`` runs a
     configured chain, whose inputs arrive only through repeatable ``--set k=v``. Since
     07-C4.2 the run is the chain engine's — ``aidw.workflows.chain.run_chain`` executes the
     declared ``workflow`` steps in order and returns the first non-zero step exit unchanged
-    (``docs/chain-contract.md`` §3.1, §10; design §8.6).
+    (``docs/specs/chain-contract.md`` §3.1, §10; docs/specs/04-workflows.md §8.6).
 
-    ``--resume`` and ``--from <step-id>`` are the chain layer's own (``docs/chain-contract.md``
+    ``--resume`` and ``--from <step-id>`` are the chain layer's own (``docs/specs/chain-contract.md``
     §9, 07-C6.1): ``--resume`` adopts the newest chain record for this chain and run branch
     and re-runs the first step that is not ``succeeded``; ``--from`` names a **chain step id**
     (never a workflow stage name) and starts a new record at it unless ``--resume`` continues
@@ -1120,7 +1121,7 @@ def run_chain(
     except (UnknownChainError, ChainFieldError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(EXIT_USAGE) from None
-    # The engine (07-C4.2, design §8.6, `docs/chain-contract.md` §3.1): steps in declared
+    # The engine (07-C4.2, docs/specs/04-workflows.md §8.6, `docs/specs/chain-contract.md` §3.1): steps in declared
     # order, one whole workflow run each, the first non-zero exit returned unchanged
     # (§10). `--dry-run` prints the plan and writes nothing (§11). `--resume`/`--from`
     # are the **chain** layer's (C6.1, contract §9): the engine's keyword is `from_step`
@@ -1599,7 +1600,7 @@ def runs(
 ) -> None:
     """List, inspect, or resume workflow runs.
 
-    A run id is ``<utc-stamp>-<label>-<workflow>`` (design §2, §14): the UTC stamp comes
+    A run id is ``<utc-stamp>-<label>-<workflow>`` (docs/specs/01-overview.md §2, docs/specs/06-configuration.md §14): the UTC stamp comes
     first so a directory listing sorts chronologically, the label is the task id (for
     example ``03-E4.1``) or ``pr-<n>``, and the workflow trails it so sibling runs of one
     task — ``...-03-E4.1-prompt`` and ``...-03-E4.1-implement`` — are distinguishable
@@ -1762,7 +1763,7 @@ def gate(
     outcome for this tree, the command runs. Use ``--force`` to run regardless.
 
     A recorded outcome is written to the run's ``state.json`` under that run's
-    ``state.json.lock`` (design §9.2), so it survives the workflow's next save and is
+    ``state.json.lock`` (docs/specs/05-run-state.md §9.2), so it survives the workflow's next save and is
     still there for a later stage — or a later process — to cite (H0.1).
     """
     repo, _aidt, workspace = _roots()
@@ -1895,7 +1896,7 @@ def prompts(
     EXTRACTION.md §3.6 splits the inventory in two, and this command reports both:
 
     - **toolkit defaults** — ``<toolkit>/prompts/``, the prompts and bundled scripts AIDT
-      owns (design §7.2).
+      owns (docs/specs/03-gates-and-prompts.md §7.2).
     - **resolved repo prompts** — what the target repo actually runs: a same-named file
       in ``<target>/aidw/prompts/`` shadows the default, otherwise the default is used.
       Each required prompt is printed with its provenance, and the target's override tree

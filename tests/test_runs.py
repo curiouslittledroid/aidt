@@ -1,4 +1,4 @@
-"""`aidw runs` reporting and the `--resume` adoption line (X3.2 req 5, design §§2, 9.4, 14).
+"""`aidw runs` reporting and the `--resume` adoption line (X3.2 req 5, docs/specs/01-overview.md §2, docs/specs/05-run-state.md §9.4, docs/specs/06-configuration.md §14).
 
 Two claims live here, both about *transparency* rather than about changing the selection:
 
@@ -133,7 +133,7 @@ def test_the_adoption_line_is_one_rule_for_every_workflow() -> None:
 
 
 def test_runs_help_documents_the_run_id_grammar() -> None:
-    """design §2/§14: `<utc-stamp>-<label>-<workflow>` is the documented run id shape."""
+    """docs/specs/01-overview.md §2, docs/specs/06-configuration.md §14: `<utc-stamp>-<label>-<workflow>` is the documented run id shape."""
     result = runner.invoke(app, ["runs", "--help"], env={"COLUMNS": "120"})
 
     assert result.exit_code == 0, result.output

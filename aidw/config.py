@@ -1,4 +1,4 @@
-"""Agent configuration loading and validation (design §5).
+"""Agent configuration loading and validation (docs/specs/02-architecture.md §5).
 
 One YAML file per agent under ``aidt/agent-configs/``. Configuration is validated on
 load; :func:`load_all` returns both the parsed agents and a list of issues so callers
@@ -12,7 +12,7 @@ The workflow preflights resolve that path and pass it in; ``aidw agents`` and
 ``run_stage``'s defensive fallback deliberately keep the toolkit default, because they
 validate the toolkit's own configs rather than a target's overrides.
 
-Path resolution (design §5.1):
+Path resolution (docs/specs/02-architecture.md §5.1):
 
 - ``cwd`` is relative to the **repository root** (default ``.``).
 - ``agents_md``, ``system_prompt.file``, ``mcp_config`` and every entry of ``skills``,
@@ -46,7 +46,7 @@ READ_ONLY_MARKERS = ("write", "edit")
 #: writes *tests*, so it is not in this set.
 READ_ONLY_AGENTS = ("task-reviewer", "code-reviewer")
 
-#: (reviewer, author) pairs that must use different models (design §5.4).
+#: (reviewer, author) pairs that must use different models (docs/specs/02-architecture.md §5.4).
 INDEPENDENCE_RULES = (
     ("task-reviewer", "task-author"),
     # The prompt reviewer re-reviews the prompt that `task-fixer` just revised.
@@ -378,7 +378,7 @@ def load_all(
       workflows refuse (exit 2) instead of silently falling back to the toolkit defaults.
 
     ``check_independence``/``check_read_only`` run on the **merged, shadowed** dict on
-    purpose (design §5.4): a repo that sets ``implementer.model == code-reviewer.model``
+    purpose (docs/specs/02-architecture.md §5.4): a repo that sets ``implementer.model == code-reviewer.model``
     through an override must draw the reviewer≠author warning for the value actually used.
     A file in ``override_dir`` resolves its own path fields exactly as ``load_agent``
     documents — against ``toolkit_root``/``repo_root`` — so an override can keep pointing

@@ -1,6 +1,6 @@
 """Prompt workflow: G1.2/G1.3 cited-spec resolution and its refusals.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from prompt_workflow_harness import (
 
 # ---------------------------------------------------------------------------
 # G1.2 — refuse before authoring when a cited spec section is unusable
-#        (design §8.1, §17 Z19; roadmap-format.md §§8, 10)
+#        (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z19; roadmap-format.md §§8, 10)
 # ---------------------------------------------------------------------------
 
 #: A roadmap whose only citation no fixture heading can satisfy: the committed
@@ -633,7 +633,7 @@ def test_g12_cited_spec_gap_property(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # G1.3 — resolve `Design N` citations against a repo-declared spec directory
-#        (design §8.1, §17 Z22; roadmap-format.md §8.1; docs/target-repo-config.md)
+#        (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z22; roadmap-format.md §8.1; docs/specs/target-repo-config.md)
 # ---------------------------------------------------------------------------
 
 #: A synthetic spec directory: the zero-padding pair (`Design 04` ⇒ `Design 4 - …`), a

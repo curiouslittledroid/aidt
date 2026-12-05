@@ -65,7 +65,7 @@ class Selection:
 
 @dataclass
 class BatchSelection:
-    """The bounded batch ``select --limit`` returns (05-B1.1, design §8.4).
+    """The bounded batch ``select --limit`` returns (05-B1.1, docs/specs/04-workflows.md §8.4).
 
     Unlike :class:`Selection`, ``selected`` is **always** a list — a one-child batch is a
     one-element list, never a single object — so the JSON shape the workflow reads keys on
@@ -160,7 +160,7 @@ def select_first_available(children: list[ChildIssue]) -> Selection:
 
 
 def select_available(children: list[ChildIssue], limit: int) -> BatchSelection:
-    """Select up to ``limit`` available children in native order (05-B1.1, design §8.4).
+    """Select up to ``limit`` available children in native order (05-B1.1, docs/specs/04-workflows.md §8.4).
 
     The batch counterpart of :func:`select_first_available`, deliberately a separate pure
     function so neither contract can blur into the other:
@@ -285,7 +285,7 @@ def closing_body_repeats_status(body: str) -> bool:
     return False
 
 
-# ── Closing an issue (P1.2, design §8.4/§17 Z9) ───────────────────────────
+# ── Closing an issue (P1.2, docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9) ───────────────────────────
 
 #: One close action: post the exact ``Status: fixed`` comment if absent, then close.
 CLOSE_ACTION_CLOSE = "close"
@@ -302,7 +302,7 @@ CLOSE_REFUSAL_NOT_OPEN = "NOT_OPEN"
 
 @dataclass
 class ClosePlan:
-    """What one close must do to a child, or why it must refuse (design §7.2/§8.4).
+    """What one close must do to a child, or why it must refuse (docs/specs/03-gates-and-prompts.md §7.2, docs/specs/04-workflows.md §8.4).
 
     ``action`` is :data:`CLOSE_ACTION_CLOSE` or :data:`CLOSE_ACTION_NOOP`.
     ``status_comment`` is true exactly when the exact ``Status: fixed`` comment is still

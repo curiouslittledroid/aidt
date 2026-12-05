@@ -3,7 +3,7 @@
 Implements the regression cover for review follow-up PR #40 finding F1 (issue #42):
 §17 row H1 must not contradict the blocked-run semantics that §8.1 specifies and
 ``aidw/workflows/prompt.py::_report_blocked_leftovers`` implements (report, never
-repair — design §13).
+repair — docs/specs/06-configuration.md §13).
 """
 
 from __future__ import annotations
@@ -16,8 +16,22 @@ from aidw.paths import toolkit_root
 from aidw.stage_registry import DEFAULTS
 
 
+#: The design of record, split by section under ``docs/specs/``. The split is contiguous and
+#: ordered, so reassembling ``index.md``'s preamble plus the numbered files reproduces the
+#: document these assertions were written against — only citation *paths* changed.
+SPECS_DIR = toolkit_root() / "docs" / "specs"
+_INDEX_NAV_HEADING = "## How to read the design of record"
+
+
 def _design_md() -> str:
-    return (toolkit_root() / "design.md").read_text(encoding="utf-8")
+    """The design of record as one string, reassembled from ``docs/specs/``."""
+    index = (SPECS_DIR / "index.md").read_text(encoding="utf-8")
+    preamble = index[: index.index(_INDEX_NAV_HEADING)]
+    sections = [
+        path.read_text(encoding="utf-8")
+        for path in sorted(SPECS_DIR.glob("[0-9][0-9]-*.md"))
+    ]
+    return preamble + "".join(sections)
 
 
 def _section_17_h1_row(design: str) -> str:
@@ -31,7 +45,7 @@ def test_blocked_run_row_h1_matches_report_never_repair() -> None:
     """§17 H1 must agree with §8.1: a blocked run reports leftovers, never removes them.
 
     The trigger (issue #42): H1 claimed a blocked prompt run ends with "no branch left
-    behind", contradicting §8.1's "reports, never repairs" paragraph and design §13's
+    behind", contradicting §8.1's "reports, never repairs" paragraph and docs/specs/06-configuration.md §13's
     never-delete-a-branch / never-discard-work invariant — an implementer reading only
     §17 could build branch deletion on top of it.
     """
@@ -181,7 +195,7 @@ def test_section_17_has_one_z11_row_recording_the_path_scoped_condition() -> Non
         "aidw/runner.py",
         "aidw/target_config.py",
         "aidw/workflows/implement.py",
-        "docs/workflow-stages.md",
+        "docs/specs/workflow-stages.md",
         "tests/test_implement_workflow.py",
     ):
         assert path in z11, path
@@ -347,8 +361,8 @@ def test_c1_2_sections_and_decision_row_record_the_gate_heading_contract() -> No
         "aidw/workflows/prompt.py",
         "aidw/doctor.py",
         "aidw/target_config.py",
-        "docs/target-repo-config.md",
-        "docs/schema/aidw-config.schema.json",
+        "docs/specs/target-repo-config.md",
+        "docs/specs/aidw-config.schema.json",
         "tests/test_prompt_workflow.py",
         "tests/test_doctor.py",
         "tests/test_target_config.py",
@@ -403,7 +417,8 @@ def test_c1_3_section_7_3_and_decision_row_record_the_gate_block_injection() -> 
     ]
     assert len(rows) == 1, f"expected exactly one C1.3 decision row, found {len(rows)}"
     row = rows[0]
-    assert "§§7.3, 8.2" in row
+    for cited in ("docs/specs/03-gates-and-prompts.md §7.3", "docs/specs/04-workflows.md §8.2"):
+        assert cited in row, cited
     assert "`inject_gate_block" in row
     assert "Prompt-fixed decisions" in row
     for decision in ("(a)", "(b)", "(c)", "(d)", "(e)", "(f)"):
@@ -465,7 +480,7 @@ def test_section_83_review_locates_the_pr_head_worktree() -> None:
 #: The chain contract document, relative to the toolkit root. It is *named* in the design and
 #: here, never added as a ``Located at:`` doc ref in a task prompt the preflight scans — that
 #: is what the C1.1 roadmap entry's citation trap (a) is about.
-CHAIN_CONTRACT_REL = "docs/chain-contract.md"
+CHAIN_CONTRACT_REL = "docs/specs/chain-contract.md"
 
 
 class _ChainDecision(NamedTuple):
@@ -597,7 +612,7 @@ def test_section_86_is_a_pointer_to_the_chain_contract() -> None:
 
     # The pointer, and the two documents' split of ownership.
     assert CHAIN_CONTRACT_REL in block
-    assert "docs/target-repo-config.md" in block
+    assert "docs/specs/target-repo-config.md" in block
     # The old hardcoded-chain prose is gone, not merely shortened.
     assert "followups_published" not in block
     assert "chain complete." not in block
@@ -758,7 +773,7 @@ def test_chain_contract_vocabulary_uses_the_registry_key_for_approve() -> None:
 
 
 def test_the_contract_fixes_the_requires_entry_and_script_env_spellings() -> None:
-    """07-C3.1 (design §17 Z40): the two config spellings the validator must read.
+    """07-C3.1 (docs/specs/08-decisions.md §17 Z40): the two config spellings the validator must read.
 
     The contract fixed the vocabulary and the issue paths but not how a ``requires:`` entry
     is written or where a ``script`` step's declared environment lives. Both are public
@@ -781,7 +796,7 @@ def test_the_contract_fixes_the_requires_entry_and_script_env_spellings() -> Non
 
 
 def test_the_contract_places_token_shape_validation_at_load_time() -> None:
-    """07-C3.1 (design §17 Z40): shape is exit 2 at load; an absent value is exit 4 at run.
+    """07-C3.1 (docs/specs/08-decisions.md §17 Z40): shape is exit 2 at load; an absent value is exit 4 at run.
 
     §5.2's four shape rules (three forms, atomic, earlier-steps-only, never an expression)
     are worthless if the engine is what discovers a malformed token, because by then earlier
@@ -1217,10 +1232,10 @@ def test_contract_links_are_existing_cross_references() -> None:
     root = toolkit_root()
     design = _design_md()
     linked = (
-        "docs/target-repo-config.md",
-        "docs/roadmap-format.md",
+        "docs/specs/target-repo-config.md",
+        "docs/specs/roadmap-format.md",
         "docs/releasing.md",
-        "docs/schema/aidw-config.schema.json",
+        "docs/specs/aidw-config.schema.json",
         "docs/migration/EXTRACTION.md",
         CHAIN_CONTRACT_REL,
     )
@@ -1230,8 +1245,8 @@ def test_contract_links_are_existing_cross_references() -> None:
 
     section = _section(design, "### 12.1 The resolved target config", "### 12.2 Stage registry")
     assert "provenance" in section
-    assert "docs/target-repo-config.md" in section
-    assert "docs/schema/aidw-config.schema.json" in section
+    assert "docs/specs/target-repo-config.md" in section
+    assert "docs/specs/aidw-config.schema.json" in section
     assert "no loader exists yet" not in section.lower()
 
 
@@ -1498,7 +1513,12 @@ def test_g12_decision_row_records_the_cited_spec_preflight() -> None:
     assert "`not takeover`" in row
     assert "§17 Z14" in row
     # The spec sections and the touched set are named, so the contract tests are findable.
-    assert "§§8.1, 14" in row
+    for cited in (
+        "docs/specs/04-workflows.md §8.1",
+        "docs/specs/06-configuration.md §14",
+        "docs/specs/08-decisions.md §17",
+    ):
+        assert cited in row, cited
     for path in (
         "aidw/workflows/prompt.py",
         "tests/test_prompt_workflow.py",
@@ -1574,7 +1594,7 @@ def test_b11_decision_row_records_the_batch_and_the_stale_z14() -> None:
         "aidw/stage_registry.py",
         "prompts/fix-next-review-followup.md",
         "prompts/scripts/review-followup/logic.py",
-        "docs/workflow-stages.md",
+        "docs/specs/workflow-stages.md",
         "tests/test_fix_workflow.py",
         "prompts/scripts/review-followup/tests/test_logic.py",
     ):
@@ -1737,7 +1757,13 @@ def test_g13_decision_row_records_the_specs_dir_resolution() -> None:
         assert decision in row, decision
     assert "existence-only contract" in row
     # The spec sections and the touched set are named, so the contract tests are findable.
-    assert "§§8.1, 11, 12.1, 14, 17" in row
+    for cited in (
+        "docs/specs/04-workflows.md §8.1",
+        "docs/specs/05-run-state.md §11",
+        "docs/specs/06-configuration.md §§12.1, 14",
+        "docs/specs/08-decisions.md §17",
+    ):
+        assert cited in row, cited
     for path in (
         "aidw/target_config.py",
         "aidw/workflows/prompt.py",
@@ -1824,7 +1850,12 @@ def test_x21_decision_row_records_the_verdict_label_contract() -> None:
     for decision in ("(a)", "(b)", "(c)", "(d)", "(e)"):
         assert decision in row, decision
     # The spec sections and the touched set are named, so the contract tests are findable.
-    assert "§§8.1, 17, 18" in row
+    for cited in (
+        "docs/specs/04-workflows.md §8.1",
+        "docs/specs/08-decisions.md §17",
+        "docs/specs/09-risks-and-acceptance.md §18",
+    ):
+        assert cited in row, cited
     for path in (
         "aidw/findings.py",
         "aidw/stage_registry.py",
@@ -1987,7 +2018,12 @@ def test_x31_decision_row_records_the_from_override_and_the_doctor_warning() -> 
     for decision in ("(a)", "(b)", "(c)", "(d)", "(e)", "(f)"):
         assert decision in row, decision
     # The spec sections and the touched set are named, so the contract tests are findable.
-    assert "§§8.2, 12.2, 17" in row
+    for cited in (
+        "docs/specs/04-workflows.md §8.2",
+        "docs/specs/06-configuration.md §12.2",
+        "docs/specs/08-decisions.md §17",
+    ):
+        assert cited in row, cited
     for path in (
         "aidw/verification.py",
         "aidw/workflows/implement.py",
@@ -2095,7 +2131,13 @@ def test_x32_decision_row_records_the_cli_and_resume_transparency_decisions() ->
     for decision in ("(a)", "(b)", "(c)", "(d)", "(e)", "(f)"):
         assert decision in row, decision
     # The spec sections and the touched set are named, so the contract tests are findable.
-    assert "§§2, 9.4, 14, 17" in row
+    for cited in (
+        "docs/specs/01-overview.md §2",
+        "docs/specs/05-run-state.md §9.4",
+        "docs/specs/06-configuration.md §14",
+        "docs/specs/08-decisions.md §17",
+    ):
+        assert cited in row, cited
     for path in (
         "aidw/cli.py",
         "aidw/workflows/prompt.py",

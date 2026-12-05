@@ -941,7 +941,7 @@ def test_cli_runs_show_lists_gate_outcomes(
 
 
 # --------------------------------------------------------------------------- #
-# Gate outcomes across stage boundaries (H0.1, design §9.2)
+# Gate outcomes across stage boundaries (H0.1, docs/specs/05-run-state.md §9.2)
 #
 # Two processes write this file: the workflow (``state.save``) and the ``aidw gate run``
 # subprocess a stage's agent spawns (``state.append_gate_outcomes``). The contract is that
@@ -1428,7 +1428,7 @@ def test_merge_gate_outcomes_is_a_lossless_union_of_distinct_rows() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 04-X3.1: the path-scoped stage decision, forced by `--from` (design §8.2, §17 Z26)
+# 04-X3.1: the path-scoped stage decision, forced by `--from` (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z26)
 #
 # A `when=paths-changed` stage used to be unreachable for the change set that needs it:
 # `I4`'s default trigger sits inside the stage's own write target, so a change set that

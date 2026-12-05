@@ -1,4 +1,4 @@
-"""``aidw implement`` — implement a task prompt and open the PR (design §8.2).
+"""``aidw implement`` — implement a task prompt and open the PR (docs/specs/04-workflows.md §8.2).
 
 Stage order follows the registry (``aidw/stage_registry.py``; the focused stages run serially,
 leaving the working tree uncommitted; ``/pr`` is the single owner of the delivery step):
@@ -59,7 +59,7 @@ with the prefixes in its reason and no agent is invoked. An **undeclared/empty**
 unresolvable change set runs the stage rather than skipping it. The decision is
 `paths_changed_reason` (pure); the I/O is `change_set_paths`.
 
-Since 04-X3.1 (design §8.2, §17 Z26) an explicit `--from <stage>` **wins over that stage's
+Since 04-X3.1 (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z26) an explicit `--from <stage>` **wins over that stage's
 own** `when=WHEN_PATHS_CHANGED`: `I4`'s registry default sits inside the directory the
 stage writes, so a change set that needs those documents regenerated can never match it,
 and the operator naming the stage is evidence the path heuristic cannot have. The override
@@ -69,13 +69,13 @@ the named stage is forced: every other path-scoped stage still withholds per its
 index (`from_index`, E4.5b), and a forced stage short-circuits before the change set is
 computed, so it pays none of `change_set_paths`'s git spawns.
 
-X1.1 adds `I8` (design §8.2, §17 Z3): a read-only narration of what `I5` recorded. It runs
+X1.1 adds `I8` (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z3): a read-only narration of what `I5` recorded. It runs
 no verification gate and re-runs no command — `I5` remains the single owner of the whole-repo
 gate, so a second run here would double the run's most expensive step for no new evidence —
 and it edits nothing but `<implementation_results_dir>/<branch>/summary.md`, uncommitted for
 `I6`. Its five-section narrative structure lives in the prompt, not in config.
 
-X1.2 adds `I9` (design §8.2, §17 Z6): the integration-test **guide**, immediately after the
+X1.2 adds `I9` (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z6): the integration-test **guide**, immediately after the
 summary and before the tick. It reads the build results, the task prompt and the branch's
 changed files through read-only `git`, and writes
 `<implementation_results_dir>/<branch>/integration-test-guide.md` — the step-by-step procedure
@@ -86,12 +86,12 @@ Core and unconditional like `I8` (no `when=` token), serial between `I8` and `I7
 `parallel_group`, and its four-section structure and five per-scenario fields live in the
 prompt, not in config.
 
-Q1.1 adds the **I2 verdict gate** (design §8.2, §17 Z10): a `test` stage that reports an
+Q1.1 adds the **I2 verdict gate** (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z10): a `test` stage that reports an
 in-scope `Fail` exits 0 and stays `SUCCEEDED`, so its failure lives in the final *message*, not
 in the stage status. The workflow parses a bare `Test verdict: Pass|Fail` declaration (plus, on
 `Fail`, a following `Failing in-scope criteria:` line) from the recorded I2 `out.txt` with
 :func:`_parse_test_verdict` — fenced blocks blanked and code-span/heading lines rejected, the
-same prose-only discipline `aidw.verdict` records (M1/M3, design §18) — after the pre-PR stages
+same prose-only discipline `aidw.verdict` records (M1/M3, docs/specs/09-risks-and-acceptance.md §18) — after the pre-PR stages
 and **before** the `approve-implementation-pr` gate, so `I6 pr` never opens a PR for a failing
 in-scope criterion. `Fail` and an unparseable verdict (including a missing or empty recorded
 message) each stop the run `BLOCKED` with exit 3, mirroring `review.py`'s ambiguous verdict; a
@@ -112,7 +112,7 @@ Branch setup is a Python stage: ``run()`` derives the branch/worktree name from
 ``repo.branch_pattern`` and **locates** the existing worktree (``git.worktree_for_branch``,
 EXTRACTION.md §3.2) — ``aidw prompt`` (E2.5) is what creates it and commits the task
 prompt inside it. When the worktree is missing, ``run()`` prints the exact ``worktree
-add`` command and refuses (exit 4, design §14) without creating anything. The located
+add`` command and refuses (exit 4, docs/specs/06-configuration.md §14) without creating anything. The located
 worktree is re-resolved into the target and agents so every stage runs in it. It no
 longer refuses to run on ``main`` or on a branch that does not match the task id, but
 still refuses when another implement run for the branch is marked ``running`` unless
@@ -125,7 +125,7 @@ A live peer in the same worktree is refused with exit 4 and writes no run state.
 ``--dry-run`` creates no run (W1.2/Z14) but still acquires and releases the same lock, so
 it holds and releases it on every exit path too.
 
-The body is the 06-M1.7 phase pipeline (design §17 Z23(a)): :func:`run` sequences named
+The body is the 06-M1.7 phase pipeline (docs/specs/08-decisions.md §17 Z23(a)): :func:`run` sequences named
 module-level phases — preflight, worktree locate, tick target, lock, plan, execute (with
 the parallel dispatch, the serial loop, the tick's withhold/settle and the I2 verdict
 gate), PR, post-PR stages and record — each carrying its own refusals, its own output and
@@ -361,7 +361,7 @@ class TickEvidence:
 def tick_evidence(
     outcomes: Sequence[GateOutcome], tree: str | None
 ) -> TickEvidence:
-    """**The rule**: is the tick's tree covered by green evidence? (H3.2, design §8.2).
+    """**The rule**: is the tick's tree covered by green evidence? (H3.2, docs/specs/04-workflows.md §8.2).
 
     Green iff (a) the tree has an identity, (b) at least one recorded gate outcome is for
     exactly that tree, and (c) **every** such outcome passed. Anything else withholds the
@@ -376,7 +376,7 @@ def tick_evidence(
 
     Outcomes recorded for a **different** tree are ignored in both directions: another
     tree's pass is not evidence for this one, and another tree's failure is not this run's
-    verdict (design §9.2 — the identity is the whole point of recording it).
+    verdict (docs/specs/05-run-state.md §9.2 — the identity is the whole point of recording it).
 
     Pure: no I/O, no mutation of ``outcomes``, and the returned value is a frozen value.
     """
@@ -484,7 +484,7 @@ def paths_changed_reason(
     *,
     forced: bool = False,
 ) -> str | None:
-    """**The rule**: withhold a ``WHEN_PATHS_CHANGED`` stage? (S1.1, design §8.2, Z26).
+    """**The rule**: withhold a ``WHEN_PATHS_CHANGED`` stage? (S1.1, docs/specs/04-workflows.md §8.2, Z26).
 
     The decision itself lives in :func:`aidw.verification.withhold_paths_reason` so it is
     importable and testable without a workflow (04-X3.1 req 4); this wrapper keeps the
@@ -499,7 +499,7 @@ def paths_changed_reason(
 def change_set_paths(
     repo_root: Path, *, exclude: Sequence[Path] = ()
 ) -> list[str] | None:
-    """The change set I7's evidence already measures against (S1.1 req 6, design §8.2).
+    """The change set I7's evidence already measures against (S1.1 req 6, docs/specs/04-workflows.md §8.2).
 
     ``git.changed_paths`` against :data:`aidw.verification.BASE_DEFAULT` — never
     ``repo.base_branch``: the prompts pass no ``--base`` to ``aidw gate run``, so a
@@ -577,7 +577,7 @@ def settle_roadmap_tick(
 ) -> None:
     """Verify I7's byte-exact postcondition and record which outcome happened (H3.1 req 7).
 
-    The agent's exit 0 is not evidence the write happened (design §10, the O1 precedent), so
+    The agent's exit 0 is not evidence the write happened (docs/specs/05-run-state.md §10, the O1 precedent), so
     the workflow re-reads the file the stage actually edited and applies
     :func:`aidw.roadmap.verify_checkbox_flip` — exactly the target line ``- [ ]`` ->
     ``- [x]``, every other byte unchanged; an already-``[x]`` file is a successful no-op.
@@ -630,7 +630,7 @@ _settle_roadmap_tick = settle_roadmap_tick
 
 
 #: The registry **name** of I2, whose final message carries the tester's verdict block
-#: (Q1.1, design §8.2). Matched by name — never by position — so a repo-declared stage list
+#: (Q1.1, docs/specs/04-workflows.md §8.2). Matched by name — never by position — so a repo-declared stage list
 #: (`workflows.implement.stages`) cannot move the stage the gate reads.
 TEST_STAGE_NAME = "test"
 
@@ -641,7 +641,7 @@ PASS = "Pass"
 FAIL = "Fail"
 
 #: `state.pr` keys recording I2's parsed verdict (Q1.1; additive at the same
-#: `schema_version`, design §9.2). `test_verdict` is always written by the gate — `None` for
+#: `schema_version`, docs/specs/05-run-state.md §9.2). `test_verdict` is always written by the gate — `None` for
 #: an unreadable verdict, so "no verdict parsed" is distinguishable from "never reached".
 TEST_VERDICT_KEY = "test_verdict"
 TEST_FAILING_CRITERIA_KEY = "test_failing_criteria"
@@ -670,7 +670,7 @@ _OPEN_DECISIONS_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-#: The forward path every Q1.1 stop message must name (design §8.2's resume rule, §9.4). A
+#: The forward path every Q1.1 stop message must name (docs/specs/04-workflows.md §8.2's resume rule, §9.4). A
 #: plain `--resume` skips the already-`SUCCEEDED` I2 (`should_run`) and re-reads the *same*
 #: recorded verdict, so it repeats the stop identically — correct while the verdict is
 #: unchanged, not "stuck". Re-testing therefore needs `--from test`, which overrides §9.4's
@@ -700,7 +700,7 @@ _TEST_CRITERIA_RE = re.compile(
 )
 
 #: Fenced code blocks quote the required shape (`prompts/test.md`'s own per-criterion
-#: template) or an example; they are never the tester's own conclusion (M1, design §18).
+#: template) or an example; they are never the tester's own conclusion (M1, docs/specs/09-risks-and-acceptance.md §18).
 _TEST_FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 
 #: Markdown decoration (and a CRLF's carriage return) stripped from each criterion, so the
@@ -738,12 +738,12 @@ def _failing_criteria(prose: str, start: int) -> list[str]:
 
 
 def _parse_test_verdict(text: str) -> tuple[str, list[str]] | None:
-    """Parse I2's verdict block (Q1.1; design §8.2, §17 Z10). Pure.
+    """Parse I2's verdict block (Q1.1; docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z10). Pure.
 
     Returns ``(PASS, [])``, ``(FAIL, [criteria...])``, or ``None`` when no declaration line
     parses. Fenced code blocks are blanked first, because `prompts/test.md` shows the block
     as a template inside a fence and a naive read would take the *example* for the verdict
-    (design §18's M1 lesson, E4.5b). A code-span declaration (`` `Test verdict: Fail` ``) is
+    (docs/specs/09-risks-and-acceptance.md §18's M1 lesson, E4.5b). A code-span declaration (`` `Test verdict: Fail` ``) is
     rejected by the same anchoring: only a bare line is a declaration, while
     `verdict.py`'s `DECLARATION_RE` deliberately *accepts* backticked tokens for a label that
     carries its own meaning — this label does not, so prose must not supply it.
@@ -790,7 +790,7 @@ def _test_verdict_stop(
     *,
     tree: Callable[[], str | None] | None = None,
 ) -> int | None:
-    """Withhold I6 unless the tester's in-scope verdict is `Pass` (Q1.1, design §8.2).
+    """Withhold I6 unless the tester's in-scope verdict is `Pass` (Q1.1, docs/specs/04-workflows.md §8.2).
 
     The verdict is in I2's **message**, not its stage status: the tester exits 0 and reports
     an in-scope `Fail` in prose, so a `record.status == SUCCEEDED` check would let the failure
@@ -924,7 +924,7 @@ def _retest_index_for_a_stale_verdict(
     )
     print(
         "re-test: the recorded `Fail` describes a tree that has since changed "
-        f"({recorded[:12]} -> {current[:12]}); I2 re-runs (design §17 Z59)"
+        f"({recorded[:12]} -> {current[:12]}); I2 re-runs (docs/specs/08-decisions.md §17 Z59)"
     )
     return test_index if from_index is None else min(from_index, test_index)
 
@@ -974,7 +974,7 @@ def _changed_since(
     """I1's postcondition: the task worktree must differ from the plan-time snapshot (07-C8).
 
     A zero exit from the agent is not evidence that the work happened — that is
-    ``StageSpec.verify``'s own contract (design §10) — and an implementer that stops to ask a
+    ``StageSpec.verify``'s own contract (docs/specs/05-run-state.md §10) — and an implementer that stops to ask a
     question or refuses to guess exits 0 and reports it. Both ``HEAD`` and the porcelain
     status are compared, so a stage that committed its own work counts as a change while one
     that reverted its edits does not.
@@ -987,7 +987,7 @@ def _changed_since(
             "the implementation stage reported success but changed nothing in the task "
             f"worktree ({repo_root}). If the work is already in the tree, resume from the "
             "test stage (`--from test`); a stage that stopped to ask, or that refused an "
-            "edit, must fail here rather than pass silently (design §17 Z59)"
+            "edit, must fail here rather than pass silently (docs/specs/08-decisions.md §17 Z59)"
         )
 
     return check
@@ -1129,7 +1129,7 @@ class _Stop:
 
     Z23(a)'s "small result or an early-exit marker": the phase decides *why* it stopped and
     performs the writes that exit owns (a gate record, a ``BLOCKED``/``FAILED`` status);
-    the driver only decides to return. ``code`` is the design §8.2 exit code.
+    the driver only decides to return. ``code`` is the docs/specs/04-workflows.md §8.2 exit code.
     """
 
     code: int
@@ -1137,7 +1137,7 @@ class _Stop:
 
 @dataclass(frozen=True)
 class _Preflight:
-    """What the preflight phase resolved before the worktree locate (design §8.2).
+    """What the preflight phase resolved before the worktree locate (docs/specs/04-workflows.md §8.2).
 
     ``existing`` is the branch's newest implement run, read only by ``--resume``; it is kept
     so the resume confirmation and the resumed run record are the same snapshot.
@@ -1234,7 +1234,7 @@ def run(
     """Implement the task prompt and open the PR — the §8.2 phase pipeline, sequenced.
 
     The driver owns two things only: sequencing the phases and acting on an early-exit
-    marker (design §17 Z23(a), 06-M1.7). Every refusal's text and code, the plan, the five
+    marker (docs/specs/08-decisions.md §17 Z23(a), 06-M1.7). Every refusal's text and code, the plan, the five
     dispatch sections, the gate, the PR, the roadmap-tick postcondition and all recorded
     state live in the phase that owns them. The ``finally`` around the post-lock phases is
     the driver's own: a ``_Stop`` or a failure from any of them must still release the
@@ -1452,7 +1452,7 @@ def _phase_worktree(
 
     Branch setup is Python-owned: ``aidw prompt`` (E2.5) created the worktree and committed
     the task prompt inside it; implement only locates it. A missing worktree is a preflight
-    refusal (exit 4, design §14) printing the copy-pasteable ``worktree add`` command in a
+    refusal (exit 4, docs/specs/06-configuration.md §14) printing the copy-pasteable ``worktree add`` command in a
     real run, and planned output in a ``--dry-run`` that keeps planning against the control
     root. A located worktree is re-resolved into the target and the agents reloaded, because
     ``agent.cwd`` was resolved against the control root and would silently keep every stage

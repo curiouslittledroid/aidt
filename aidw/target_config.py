@@ -2,7 +2,7 @@
 
 This module owns the *target* config file — ``<target>/aidw/config.yaml`` — and nothing
 else. It is deliberately separate from :mod:`aidw.config`, which means **agent** config
-(``agent-configs/*.yaml``, design §5, :func:`aidw.config.load_agent`); overloading that
+(``agent-configs/*.yaml``, docs/specs/02-architecture.md §5, :func:`aidw.config.load_agent`); overloading that
 module with a second, unrelated schema would put two loaders behind one name.
 
 The dataclasses below are the normative §3.4 field names (fixed in task E3.1).
@@ -21,16 +21,15 @@ config:
 - It does not inject defaults; a field that is absent stays ``None``/empty. Only
   :func:`resolve_config` merges, so a near-empty config is never re-serialised inflated,
   and a loader caller still sees what was actually declared (E3.1's round-trip). The
-  seeded default *values* are E3.4's (the eight ``repo:``/``paths:`` leaves, D17), design
-  §12's ``max_revisions`` and — since E6.1 — the frozen D5 ``github.markers``/
+  seeded default *values* are E3.4's (the eight ``repo:``/``paths:`` leaves, D17), docs/specs/06-configuration.md §12's ``max_revisions`` and — since E6.1 — the frozen D5 ``github.markers``/
   ``github.labels`` values (a second home for ``prompts/scripts/review-followup/
   constants.py``, which this package cannot import). ``workflows`` stays empty until E4.1
   seeds it; each of those tasks adds a value without touching the merge.
 - The *loader* does not compare ``schema_version``/``requires_toolkit``: the fields are
   loaded and type-checked there. Interpreting them is :func:`check_compatibility`
   (E3.3, D10/§3.11), a separate pure pass a workflow preflight runs after the loader.
-  The one deliberate exception is C2.2's `_check_schema_version_gated_keys` (design §17
-  Z36; 07-C3.4 adds `allow_unattended_gates` beside `chains:`, design §17 Z47): a key
+  The one deliberate exception is C2.2's `_check_schema_version_gated_keys` (docs/specs/08-decisions.md §17
+  Z36; 07-C3.4 adds `allow_unattended_gates` beside `chains:`, docs/specs/08-decisions.md §17 Z47): a key
   that depends on v2 semantics, declared below ``schema_version: 2``, is a *loader*
   error, because every consumer reads the file through the loader while only the
   workflows pass a toolkit version to the compatibility check. ``check_compatibility``
@@ -40,7 +39,7 @@ config:
   :func:`ensure_write_targets` (E3.7), which take a resolved config and a target root;
   the loader never stats a path.
 
-07-C2.1 adds **config discovery** (design §12.1/§17 Z35, ``docs/chain-contract.md`` §2.1):
+07-C2.1 adds **config discovery** (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, ``docs/specs/chain-contract.md`` §2.1):
 :func:`resolve_config_path` is the one place ``<aidw_dir>/config.yaml`` is composed — the
 ``aidw_dir`` itself comes from :func:`aidw.paths.resolve_aidw_dir`, the optional
 ``<target>/aidw.config.yaml`` pointer — and :func:`load_and_resolve` is the single
@@ -96,12 +95,12 @@ from packaging.version import InvalidVersion, Version
 
 # Issues are the agent-config ones on purpose: ``aidw doctor`` (E3.5) formats target-config
 # validation errors with the same helper. ``format_issues`` is re-exported for that caller.
-# ``THINKING_LEVELS`` is design §5.1's value space, reused rather than restated: a per-stage
+# ``THINKING_LEVELS`` is docs/specs/02-architecture.md §5.1's value space, reused rather than restated: a per-stage
 # ``thinking`` override (E4.6) must accept exactly the levels an agent config accepts, and a
 # second literal tuple would let the two drift.
 from aidw.config import ERROR, THINKING_LEVELS, Issue, format_issues
 
-# 07-C2.1 (design §12.1/§17 Z35): the aidw-directory resolution is a **leaf** in
+# 07-C2.1 (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35): the aidw-directory resolution is a **leaf** in
 # ``aidw.paths`` (that module imports no other ``aidw`` module), so importing it here does
 # not breach the layering this module's ``ConfigDefaults`` note protects. That rule is
 # about not deriving the ``repo:`` defaults from ``TargetRepo``'s dataclass, which would
@@ -118,19 +117,19 @@ from aidw.paths import (
 
 # S1.1: ``normalise_ignore`` is the one rule for "a repo-relative path prefix" — the gate
 # CLI's ``--ignore`` scope, ``tree_identity``'s declared scope and a stage's ``when_paths``
-# (design §12.2). Reusing it keeps the loader from restating the rule (a second copy would
+# (docs/specs/06-configuration.md §12.2). Reusing it keeps the loader from restating the rule (a second copy would
 # let them disagree about `./x`, a trailing slash, `..` or an absolute path). The import is
 # a leaf direction: ``verification`` imports only ``aidw.git``/``aidw.state``.
 from aidw.verification import normalise_ignore
 
-#: Top-level keys of the §3.4 schema. ``max_revisions`` is design.md §12's key (also
+#: Top-level keys of the §3.4 schema. ``max_revisions`` is docs/specs/06-configuration.md §12's key (also
 #: carried forward by L4.3); §3.4's YAML example omits it, so a loader that rejects it
 #: would reject a legitimate config.
 TOP_LEVEL_KEYS = (
     "schema_version",
     "requires_toolkit",
     "max_revisions",
-    # C1.2 (design §7.3 step 4): the full ``## ``-prefixed heading line that introduces
+    # C1.2 (docs/specs/03-gates-and-prompts.md §7.3 step 4): the full ``## ``-prefixed heading line that introduces
     # the target's gate commands, recognised in addition to ``## Gates``/
     # ``## Gate commands``. Optional and unset by default; no toolkit default exists.
     "gates_heading",
@@ -138,19 +137,19 @@ TOP_LEVEL_KEYS = (
     "paths",
     "workflows",
     "github",
-    # C2.2 (design §17 Z36, `docs/chain-contract.md` §2.2): the chains block is a
+    # C2.2 (docs/specs/08-decisions.md §17 Z36, `docs/specs/chain-contract.md` §2.2): the chains block is a
     # recognised top-level key so a v2 file can declare it and a v1 file's refusal names
     # the version gate rather than "unknown key `chains`". Its *shape* is C3.1's; the
     # loader carries the declared value verbatim.
     "chains",
-    # 07-C3.4 (design §17 Z47, `docs/chain-contract.md` §7.3): the repo-wide lever that
+    # 07-C3.4 (docs/specs/08-decisions.md §17 Z47, `docs/specs/chain-contract.md` §7.3): the repo-wide lever that
     # licenses a chain step to `approve` the three protected gates. Declared beside
     # `chains:` and gated on the same `schema_version: 2`; declared-only, so it never
     # reaches `ResolvedConfig`/`config_hash`.
     "allow_unattended_gates",
 )
 
-#: The top-level keys that depend on ``schema_version: 2`` semantics (design §17 Z36
+#: The top-level keys that depend on ``schema_version: 2`` semantics (docs/specs/08-decisions.md §17 Z36
 #: C2.2's ``chains:``; 07-C3.4 adds ``allow_unattended_gates`` beside it, Z47). One table
 #: so the loader's legibility gate and the key's documentation cannot drift apart, and so
 #: a third v2-only key is one entry rather than a second gate function.
@@ -168,7 +167,7 @@ PATH_FIELDS = (
     # E4.6's global agent-config override (D12 "override agent config globally"): a
     # target-repo directory whose ``*.yaml`` files shadow the toolkit's by id.
     "agent_configs_dir",
-    # G1.3 (design §8.1/§12.1, §17 Z22): the directory a ``Design N`` citation resolves
+    # G1.3 (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z22): the directory a ``Design N`` citation resolves
     # against — one flat scan for ``Design <number> - <title>.md``. Unset, not defaulted:
     # a repo whose specs are one root ``design.md`` keeps today's channel unchanged.
     "specs_dir",
@@ -191,7 +190,7 @@ STAGE_KEYS = (
     "model",
     "thinking",
     "timeout_seconds",
-    # S1.1 (design §12.2): the repo-declared path set a ``when=paths-changed`` stage is
+    # S1.1 (docs/specs/06-configuration.md §12.2): the repo-declared path set a ``when=paths-changed`` stage is
     # gated on. Optional, and the only stage field whose value is a list of path prefixes.
     "when_paths",
 )
@@ -245,18 +244,18 @@ def _check_schema_version_gated_keys(
     source: str,
     issues: list[Issue],
 ) -> None:
-    """Refuse each v2-only key below ``schema_version: 2`` (C2.2, design §17 Z36/Z47).
+    """Refuse each v2-only key below ``schema_version: 2`` (C2.2, docs/specs/08-decisions.md §17 Z36/Z47).
 
-    ``docs/chain-contract.md`` §2.2's second rule: a file declaring a v2-only key must
+    ``docs/specs/chain-contract.md`` §2.2's second rule: a file declaring a v2-only key must
     declare ``schema_version`` :data:`SUPPORTED_SCHEMA_VERSION`. The keys are
     :data:`SCHEMA_VERSION_GATED_KEYS` — ``chains:`` and, since 07-C3.4, the repo-wide
-    ``allow_unattended_gates`` lever of ``docs/chain-contract.md`` §7.3 (design §17 Z47,
+    ``allow_unattended_gates`` lever of ``docs/specs/chain-contract.md`` §7.3 (docs/specs/08-decisions.md §17 Z47,
     which fixes the flag's position and reuses this gate rather than adding a second one).
     This is a **legibility** gate, not a safety gate — unknown keys are already errors at
     every object level, so an older toolkit refuses such a file either way; the gate
     exists so a file cannot claim v1 compatibility while depending on v2 semantics.
 
-    Prompt-fixed placement and boundary (design §17 Z36):
+    Prompt-fixed placement and boundary (docs/specs/08-decisions.md §17 Z36):
 
     * It lives in the **loader**, not :func:`check_compatibility`, because only the loader
       runs for every consumer — ``aidw tasks``, ``aidw config show``, ``aidw doctor``'s
@@ -288,8 +287,8 @@ def _check_schema_version_gated_keys(
                 source,
                 f"`{key}` requires `schema_version` {SUPPORTED_SCHEMA_VERSION}, but "
                 f"this config declares {declared_version}; raise `schema_version` to "
-                f"{SUPPORTED_SCHEMA_VERSION} to declare `{key}` (design §17 Z36/Z47, "
-                "`docs/chain-contract.md` §2.2)",
+                f"{SUPPORTED_SCHEMA_VERSION} to declare `{key}` (docs/specs/08-decisions.md §17 Z36/Z47, "
+                "`docs/specs/chain-contract.md` §2.2)",
             )
         )
 
@@ -382,7 +381,7 @@ def _read_declared_bool(
     "declared wrong-typed and refused", which is exactly what a declared-only field needs:
     it never reaches :func:`resolve_config`/:class:`ResolvedConfig`, so there is no default
     to merge and a stored ``False`` must mean *declared ``false``* rather than *refused*
-    (design §17 Z47: C5.3 reads this field to decide whether a protected-gate ``approve``
+    (docs/specs/08-decisions.md §17 Z47: C5.3 reads this field to decide whether a protected-gate ``approve``
     is licensed, and conflating the two would silently license it).
 
     A non-boolean value — **including a bare key, which parses to YAML ``null``** — is one
@@ -485,12 +484,12 @@ class StageConfig:
     prompt: str | None = None
     agent: str | None = None
     #: E4.6's per-stage metadata overrides (D12): a ``provider/model``-shaped model id, a
-    #: design §5.1 ``thinking`` level, and a positive wall-clock timeout. All ``None`` when
+    #: docs/specs/02-architecture.md §5.1 ``thinking`` level, and a positive wall-clock timeout. All ``None`` when
     #: the stage declared none, so an absent override is never serialised as ``null``.
     model: str | None = None
     thinking: str | None = None
     timeout_seconds: int | None = None
-    #: S1.1's path-scoped stage condition (design §12.2): repo-relative prefixes the
+    #: S1.1's path-scoped stage condition (docs/specs/06-configuration.md §12.2): repo-relative prefixes the
     #: change set must touch for a ``when=paths-changed`` stage to run. ``None`` when the
     #: entry declared none (an absent declaration is never serialised), otherwise the
     #: **normalised** list — sorted, deduped, ``verification.normalise_ignore``'s rule — so
@@ -648,7 +647,7 @@ class TargetConfig:
     paths: PathsConfig | None = None
     workflows: dict[str, WorkflowConfig] = field(default_factory=dict)
     github: GitHubConfig | None = None
-    #: C2.2 (design §17 Z36): the declared ``chains:`` block, carried **verbatim** —
+    #: C2.2 (docs/specs/08-decisions.md §17 Z36): the declared ``chains:`` block, carried **verbatim** —
     #: ``Any | None``, no shape validation (C3.1 owns the block shape and
     #: :mod:`aidw.chain_registry`). Deliberately *not* resolved: ``chains`` has no toolkit
     #: default, so it never reaches :func:`resolve_config`/:class:`ResolvedConfig`, and
@@ -657,7 +656,7 @@ class TargetConfig:
     #: ``null`` and is still a declaration, so :meth:`to_dict` must emit ``"chains": None``
     #: for a v2 file that declared it.
     chains: Any | None = None
-    #: 07-C3.4 (design §17 Z47, `docs/chain-contract.md` §7.3): the repo-wide lever that
+    #: 07-C3.4 (docs/specs/08-decisions.md §17 Z47, `docs/specs/chain-contract.md` §7.3): the repo-wide lever that
     #: licenses a chain step's `gates: {<protected gate>: approve}`. ``bool | None`` and
     #: **declared-only** — absent *and* refused are both ``None`` (:func:`_read_declared_bool`),
     #: because a stored ``False`` must keep meaning "declared false"; it is absent from
@@ -721,7 +720,7 @@ def _parse_stage(
 ) -> StageConfig:
     """One stage entry, with E4.6's three metadata overrides validated on load.
 
-    Each value space is the one the consumer already has: ``thinking`` is design §5.1's
+    Each value space is the one the consumer already has: ``thinking`` is docs/specs/02-architecture.md §5.1's
     :data:`~aidw.config.THINKING_LEVELS`, ``timeout_seconds`` is a positive integer and
     ``model`` a non-empty string. The failure names the dotted field path
     (``workflows.implement.stages[0].thinking``), matching the loader's unknown-key and
@@ -781,7 +780,7 @@ def _parse_stage(
 def _parse_when_paths(
     raw: Mapping[str, Any], path: str, source: str, issues: list[Issue]
 ) -> list[str] | None:
-    """S1.1's declared path set, canonicalised and fail-closed (design §12.1).
+    """S1.1's declared path set, canonicalised and fail-closed (docs/specs/06-configuration.md §12.1).
 
     :func:`aidw.verification.normalise_ignore` owns what a valid repo-relative prefix is,
     so this loader does not restate the rule: a **wrong-typed** value is one ``ERROR``
@@ -1149,7 +1148,7 @@ def load_target_config(path: Path) -> TargetConfig:
 
 
 # --------------------------------------------------------------------------- #
-# Version and compatibility (E3.3, EXTRACTION.md §3.11, D10; design §14 exit codes)
+# Version and compatibility (E3.3, EXTRACTION.md §3.11, D10; docs/specs/06-configuration.md §14 exit codes)
 # --------------------------------------------------------------------------- #
 
 #: The newest target-config ``schema_version`` this toolkit understands. A config that
@@ -1158,7 +1157,7 @@ def load_target_config(path: Path) -> TargetConfig:
 #: ``state.py:load``'s ``!=``: an older number (``0``) is not what the spec names, and
 #: refusing it would fail repos the spec calls valid.
 #:
-#: C2.2 (design §17 Z36) raises it to ``2`` for the ``chains:`` block. The comparison in
+#: C2.2 (docs/specs/08-decisions.md §17 Z36) raises it to ``2`` for the ``chains:`` block. The comparison in
 #: :func:`check_compatibility` is untouched, so a ``schema_version: 1`` file *without*
 #: ``chains:`` loads exactly as before and a ``schema_version: 3`` file is refused with
 #: the existing message. A file declaring a v2-only key (:data:`SCHEMA_VERSION_GATED_KEYS`
@@ -1282,10 +1281,10 @@ def check_compatibility(
 
 
 # --------------------------------------------------------------------------- #
-# Layered resolution with provenance (E3.2, EXTRACTION.md §3.3/§3.4, design §12)
+# Layered resolution with provenance (E3.2, EXTRACTION.md §3.3/§3.4, docs/specs/06-configuration.md §12)
 # --------------------------------------------------------------------------- #
 
-#: The revision budget's toolkit default (design §12/H8: "the toolkit default stays 3").
+#: The revision budget's toolkit default (docs/specs/06-configuration.md §12/H8: "the toolkit default stays 3").
 #: This module is its single home. §12's "lives in ``aidw/workflows/prompt.py``" wording
 #: describes the pre-E3.1 interim state; keeping the definition there would force this
 #: low-level loader to import a workflow module, and with ``prompt.py`` importing the
@@ -1369,7 +1368,7 @@ class ConfigOverrides:
     """Per-invocation overrides, which beat both the config file and the defaults.
 
     ``max_revisions`` is the only config value a CLI flag overrides today
-    (``aidw prompt --max-revisions``, design §12/H8), and ``aidw config show``
+    (``aidw prompt --max-revisions``, docs/specs/06-configuration.md §12/H8), and ``aidw config show``
     deliberately takes no override flag, so this surface is the one place
     ``source == "override"`` can arise. A broader surface belongs to a later task.
     """
@@ -1381,7 +1380,7 @@ class ConfigOverrides:
 class ConfigDefaults:
     """Toolkit defaults merged *below* a target repo's declared config (§3.4, D17).
 
-    Seeded with design §12's revision budget (``max_revisions``, H8) and the eight §3.4
+    Seeded with docs/specs/06-configuration.md §12's revision budget (``max_revisions``, H8) and the eight §3.4
     ``repo:``/``paths:`` values E3.4 owns. Those eight are exactly Mythical Forge's
     current layout (D17/R7): deliberately not neutral, so a Mythical-Forge-shaped repo's
     config file is near-empty and doubles as the documented example.
@@ -1565,7 +1564,7 @@ def resolve_config(
     *pointer* relocates: when a target repo's ``aidw.config.yaml`` names an ``aidw_dir``,
     :func:`load_and_resolve` passes ``<aidw_dir>/agent-configs`` here and the leaf resolves
     ``source == "default"`` — which is what makes :func:`validate_paths` and
-    :func:`agent_configs_override` see it with no signature change (design §17 Z35). A
+    :func:`agent_configs_override` see it with no signature change (docs/specs/08-decisions.md §17 Z35). A
     declared ``paths.agent_configs_dir`` still wins (``config`` beats ``default``), and
     ``None`` — the no-pointer case, and what every other caller passes — leaves the leaf
     unset exactly as before (N1).
@@ -1739,7 +1738,7 @@ def config_identity(resolved: ResolvedConfig) -> tuple[int | None, str]:
 # Config discovery: the aidw directory and the config path (07-C2.1, §17 Z35)
 # --------------------------------------------------------------------------- #
 
-#: The pointer's default ``agent-configs`` directory name (design §17 Z35): with a pointer
+#: The pointer's default ``agent-configs`` directory name (docs/specs/08-decisions.md §17 Z35): with a pointer
 #: the whole convention moves, so the agent-config override directory defaults to
 #: ``<aidw_dir>/agent-configs`` instead of staying unset (N1's unset rule is the
 #: **no-pointer** case only).
@@ -1758,7 +1757,7 @@ class ConfigPath:
 
     ``issues`` is empty when the discovery succeeded. A non-empty tuple means a **bad
     pointer** and the caller must refuse (exit 2) instead of reading ``path``: never a
-    fallback to the default location (design §17 Z35). They are ordinary
+    fallback to the default location (docs/specs/08-decisions.md §17 Z35). They are ordinary
     :class:`aidw.config.Issue` ``ERROR``s — there is no exception type for this.
     """
 
@@ -1786,12 +1785,12 @@ def _missing_pointer_config_message(
         f"`{AIDW_DIR_KEY}` in `{pointer}` names the aidw directory {aidw_dir}, whose "
         f"config file {config_path} does not exist; a `config.yaml` is required in the "
         "aidw directory a pointer names, or remove the pointer to use the default "
-        "location — there is no fallback (design §17 Z35)"
+        "location — there is no fallback (docs/specs/08-decisions.md §17 Z35)"
     )
 
 
 def pointer_issues(aidw_dir: AidwDir) -> tuple[Issue, ...]:
-    """The pointer's own refusals as config ``ERROR``s (07-C2.1 req 3, design §17 Z35).
+    """The pointer's own refusals as config ``ERROR``s (07-C2.1 req 3, docs/specs/08-decisions.md §17 Z35).
 
     One place for the conversion every consumer of a pointer refusal needs —
     :func:`resolve_config_path` for the config ladder and the commands that report a
@@ -1809,7 +1808,7 @@ def pointer_issues(aidw_dir: AidwDir) -> tuple[Issue, ...]:
 
 
 def resolve_config_path(target_root: Path) -> ConfigPath:
-    """Resolve the target config's path and provenance (07-C2.1, design §17 Z35).
+    """Resolve the target config's path and provenance (07-C2.1, docs/specs/08-decisions.md §17 Z35).
 
     The **only** place ``<aidw_dir>/config.yaml`` is composed, so every consumer —
     :func:`load_and_resolve` for the five workflows, :func:`aidw.prompts.resolved_gate_block`,
@@ -1817,7 +1816,7 @@ def resolve_config_path(target_root: Path) -> ConfigPath:
     workflows read. Composing it anywhere else is how ``config show``/the gate heading/
     doctor would silently disagree with the config a run actually used.
 
-    Three cases, exactly (``docs/chain-contract.md`` §2.1):
+    Three cases, exactly (``docs/specs/chain-contract.md`` §2.1):
 
     * ``pointer`` — ``<target>/aidw.config.yaml`` exists. ``path`` is
       ``<aidw_dir>/config.yaml`` and the pointer's own refusals (unreadable, wrong shape,
@@ -1905,7 +1904,7 @@ def load_and_resolve(
     order; ``aidw tasks``/``aidw config show`` call it with ``toolkit_version=None``
     because they never ran the compatibility check and still must not.
 
-    The ladder, in order, every refusal an exit-2 config/usage error (design §14) before
+    The ladder, in order, every refusal an exit-2 config/usage error (docs/specs/06-configuration.md §14) before
     any run record or worktree, ``--dry-run`` included:
 
     1. :func:`resolve_config_path` — a **bad pointer** (missing directory or config file,
@@ -1967,7 +1966,7 @@ def resolve_workflow_config(
     preflight performs, shared so the other workflows cannot drift from it — a config
     carrying validation ``ERROR`` issues, and a :func:`check_compatibility` refusal (a
     ``schema_version`` newer than this toolkit understands, or an unsatisfied
-    ``requires_toolkit``). Both are usage/config errors (exit 2, design §14) and both must
+    ``requires_toolkit``). Both are usage/config errors (exit 2, docs/specs/06-configuration.md §14) and both must
     happen before any run record or worktree, in every mode including ``--dry-run``.
 
     Since 07-C2.1 the primitive is :func:`load_and_resolve` and this function only passes

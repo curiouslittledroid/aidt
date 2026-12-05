@@ -1,4 +1,4 @@
-"""Roadmap parsing (design §11).
+"""Roadmap parsing (docs/specs/05-run-state.md §11).
 
 Parses the checkbox task index in the configured roadmap directory:
 
@@ -16,7 +16,7 @@ from its caller, so this module carries neither a product-specific directory nor
 product-specific pattern. There is no per-repo dialect (D15) — the patterns below are the
 one format.
 
-It also *validates* that parsed list (design §11, roadmap-format.md §10): ``validate_tasks``
+It also *validates* that parsed list (docs/specs/05-run-state.md §11, roadmap-format.md §10): ``validate_tasks``
 reports the three malformations the format defines — a missing ``Done when``, a duplicate
 ``(phase, task)`` id, and an entry before any ``## Epic`` heading — with the entry's file,
 1-based line and rule. Validation is a separate, pure pass: the parser itself still never
@@ -24,11 +24,11 @@ reports (roadmap-format.md §10), so ``parse_file``/``load_tasks`` and their cal
 unchanged.
 
 Since H3.1 the module also owns the **one-checkbox tick** the ``I7 update-roadmap`` stage
-performs (design §8.2): :func:`tick_entry` resolves the stage's single target through the
+performs (docs/specs/04-workflows.md §8.2): :func:`tick_entry` resolves the stage's single target through the
 parsed list (a count, not ``find_task``'s first match, so a duplicate refuses instead of
 ticking the wrong entry), :func:`entry_path` names that entry's own file, and
 :func:`verify_checkbox_flip` is the workflow-owned postcondition — the agent's exit 0 is
-not evidence the edit happened (design §10, the O1 precedent). All three are pure, so the
+not evidence the edit happened (docs/specs/05-run-state.md §10, the O1 precedent). All three are pure, so the
 byte-exact rule lives here rather than inline in ``workflows/implement.py``.
 """
 
@@ -279,7 +279,7 @@ def next_todo(tasks: list[RoadmapTask], phase: str | None = None) -> RoadmapTask
 
 
 # --------------------------------------------------------------------------- #
-# The one-checkbox tick (H3.1, design §8.2)
+# The one-checkbox tick (H3.1, docs/specs/04-workflows.md §8.2)
 # --------------------------------------------------------------------------- #
 
 #: The two successful tick outcomes, recorded as ``StageRecord.artifacts["tick"]`` so the
@@ -296,7 +296,7 @@ class RoadmapTickError(ValueError):
 
     Every path raises rather than returning a partial answer: an unresolvable entry would
     tick the wrong line, and a postcondition that cannot be checked must fail the stage
-    (design §10), never be reported as success.
+    (docs/specs/05-run-state.md §10), never be reported as success.
     """
 
 
@@ -393,7 +393,7 @@ def verify_checkbox_flip(
     return TICK_FLIPPED
 
 
-# ── The recorded verdict on the task's Done-when (design §8.2) ──────────────────────
+# ── The recorded verdict on the task's Done-when (docs/specs/04-workflows.md §8.2) ──────────────────────
 #
 # I7 flips a completion claim. H3.2 gates that flip on the run's own green evidence; this
 # gates it on the *recorded* verdict too, because a run whose gates all passed can still
@@ -470,7 +470,7 @@ def task_results_candidates(phase: str, task: str) -> tuple[str, ...]:
 def recorded_unmet_conclusion(
     root: Path, *, implementation_results_dir: str, phase: str, task: str
 ) -> UnmetConclusion | None:
-    """The task's **recorded** verdict, when it contradicts a tick (design §8.2).
+    """The task's **recorded** verdict, when it contradicts a tick (docs/specs/04-workflows.md §8.2).
 
     ``implementation_results_dir`` is the resolved ``paths.implementation_results_dir``
     value — target-relative by default, absolute allowed — so this module still carries no

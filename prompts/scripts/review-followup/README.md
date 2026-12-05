@@ -50,7 +50,7 @@ checks. Nothing is chained automatically.
 Since 05-P1.2 a `fix` run does not close a follow-up issue while it fixes it: the
 issue stays open until the run's commit-and-push stage has pushed a tree
 containing the fix, and the workflow then calls `close` for each issue it
-recorded (design §8.4, §17 Z9).
+recorded (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9).
 
 ## `review_followup.py`
 

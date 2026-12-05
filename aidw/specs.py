@@ -1,13 +1,13 @@
-"""Numbered spec-document filenames for the ``Design N`` citation channel (design §8.1).
+"""Numbered spec-document filenames for the ``Design N`` citation channel (docs/specs/04-workflows.md §8.1).
 
-G1.3's optional ``paths.specs_dir`` (design §8.1, §17 Z22) resolves a ``Design N`` citation
+G1.3's optional ``paths.specs_dir`` (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z22) resolves a ``Design N`` citation
 to the one file sitting directly in that directory whose filename carries the
 ``Design <number> - `` prefix. This module owns the **one** filename rule that resolution is
 built on, so the resolver (:mod:`aidw.workflows.prompt`) and ``aidw doctor``'s advisory
 ``specs dir`` check cannot disagree about which files count.
 
 Deliberately a non-workflow module: a workflow may import a shared module, a shared module
-never imports a workflow (design §4, §17 Z23), and ``doctor`` is a CLI inspection whose job
+never imports a workflow (docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23), and ``doctor`` is a CLI inspection whose job
 must not depend on a workflow's internals. Nothing here reads a filesystem, a config file or
 an environment variable — the rule is a pure predicate over one filename.
 """

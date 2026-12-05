@@ -131,7 +131,7 @@ def test_x1_1_record_matches_green_evidence_and_the_ticked_task() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The pull-request contract (design §17 Z5)
+# The pull-request contract (docs/specs/08-decisions.md §17 Z5)
 # --------------------------------------------------------------------------- #
 
 #: ``I5`` writes the build results *before* the PR exists (it records the gate ``I6``

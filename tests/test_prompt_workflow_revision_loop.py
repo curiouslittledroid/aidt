@@ -1,7 +1,7 @@
 """Prompt workflow: the review/fix revision loop — verdicts, delta briefs, the
 terminal review, reconcile, and the recorded per-round outcome.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -457,7 +457,7 @@ def test_third_review_is_terminal_and_residual_request_changes_fails_closed(
     assert "<!-- review round 3 -->" in captured.err
     assert "revision budget spent" not in captured.out
     # Fixes from rounds 1 and 2 remain as uncommitted human-review material, but no
-    # round-3 fix was applied before the fail-closed return (design §8.1, G2).
+    # round-3 fix was applied before the fail-closed return (docs/specs/04-workflows.md §8.1, G2).
     worktree = _task_worktree(tmp_path)
     prompt_path = worktree / "docs" / "task-prompts" / "03-E4.1-prompt.md"
     prompt = prompt_path.read_text(encoding="utf-8")
@@ -557,7 +557,7 @@ def test_approve_with_blocking_findings_fails_closed(
     assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
 
 
-# ── X2.1: the resolution-verdict label and M2's diagnosis (design §8.1, §17 Z25) ──────
+# ── X2.1: the resolution-verdict label and M2's diagnosis (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25) ──────
 #
 # The live `20261128T110942Z-04-B2.1-prompt` run restated both previous findings, reported
 # `No new findings` and returned `Verdict: Approve` — and the run still stopped BLOCKED with
@@ -1321,7 +1321,7 @@ def test_review_uses_resolved_path_and_commits(tmp_path: Path, monkeypatch) -> N
     ]
 
 # ---------------------------------------------------------------------------
-# L3.4 — reconcile after each fix batch (design §8.1)
+# L3.4 — reconcile after each fix batch (docs/specs/04-workflows.md §8.1)
 # ---------------------------------------------------------------------------
 
 
@@ -1504,7 +1504,7 @@ def test_l34_render_reconcile_is_pure_and_degrades_when_unreadable(
 
 
 # ---------------------------------------------------------------------------
-# L4.2 — record what was accepted and what it cost (design §9.2, §9.3)
+# L4.2 — record what was accepted and what it cost (docs/specs/05-run-state.md §§9.2, 9.3)
 # ---------------------------------------------------------------------------
 
 

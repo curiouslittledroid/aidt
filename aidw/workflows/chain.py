@@ -7,15 +7,15 @@ through one token binder, dispatches the five existing workflows in declared ord
 :data:`aidw.chain_wiring.WORKFLOWS` (07-C4.2), pauses at a human approval checkpoint through
 :func:`aidw.gates.decide` (07-C5.1), runs a repo-owned executable out-of-process (07-C5.2),
 and writes the chain record C4.1 landed in :mod:`aidw.state`. The execution contract is
-``docs/chain-contract.md`` §3.1 (the ``workflow`` step), §3.2 (the ``gate`` step), §3.3 (the
+``docs/specs/chain-contract.md`` §3.1 (the ``workflow`` step), §3.2 (the ``gate`` step), §3.3 (the
 ``script`` step), §5.2 (token resolution), §8 (the record) and §10 (exit codes); this module
-owns the choices the contract leaves to it, recorded in design §17.
+owns the choices the contract leaves to it, recorded in docs/specs/08-decisions.md §17.
 
 Six boundaries are deliberate, each bought by an earlier task's decision:
 
 * **The five workflows are called, never changed.** ``run()`` keeps its signature, its
   preflight, its gates, its run state, its ``--resume`` and its **own** worktree lock
-  (design §8.6). The chain holds no worktree lock at all, so a chain cannot deadlock against
+  (docs/specs/04-workflows.md §8.6). The chain holds no worktree lock at all, so a chain cannot deadlock against
   itself and two steps are never locked at once.
 * **The engine supplies exactly nine keywords, intersected with each ``run()``.** Contract
   §4.2's caller-supplied set (:data:`aidw.chain_registry.ENGINE_SUPPLIED`): the three roots,
@@ -45,7 +45,7 @@ Six boundaries are deliberate, each bought by an earlier task's decision:
   its declared ``run:`` argv list is handed to :func:`subprocess.run` as a list, and the child
   environment is exactly :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`'s four names plus the
   step's declared ``env:`` pairs — an allowlist, because ``AGENTS.md``'s no-secrets rule
-  applies to a repo-owned executable exactly as it applies to an agent (design §17 Z58). Its
+  applies to a repo-owned executable exactly as it applies to an agent (docs/specs/08-decisions.md §17 Z58). Its
   declared ``artifacts`` are resolved against the step's ``cwd``, recorded on the row and
   exposed to later steps as typed ``path`` tokens through the ``step`` family.
 
@@ -94,16 +94,16 @@ from aidw.paths import (
 from aidw.state import ChainRecord, ChainStepPlan, ChainStepRow
 from aidw.workflows.implement import derive_branch_name
 
-#: ``docs/chain-contract.md`` §10's chain-layer codes — the ones this module can raise. A
+#: ``docs/specs/chain-contract.md`` §10's chain-layer codes — the ones this module can raise. A
 #: step's own code is never rewritten: it is returned unchanged, so ``1``/``2``/``3``/``4``
-#: keep design §14's meaning. Declared locally rather than imported from ``aidw.cli``, which
+#: keep docs/specs/06-configuration.md §14's meaning. Declared locally rather than imported from ``aidw.cli``, which
 #: imports this module (the workflows' own local ``EXIT_*`` constants are the precedent).
 EXIT_OK = 0
 EXIT_USAGE = 2
 #: §10's **blocked, needs a human** code: a denied ``gate`` step. Not a step's own exit — a
 #: gate has no subprocess — so it is declared here beside the chain layer's other codes, and a
 #: denial is the existing :data:`aidw.state.FAILED` status with this exit code, never a sixth
-#: status (§10, design §17 Z55 (c)).
+#: status (§10, docs/specs/08-decisions.md §17 Z55 (c)).
 EXIT_DENIED = 3
 EXIT_REFUSED = 4
 
@@ -151,7 +151,7 @@ FALSE_TOKEN_REASON = (
 )
 
 #: Every operator-visible line the chain layer prints, in one table — contract §13, pinned
-#: byte-for-byte by 07-C6.2 (design §17 Z66/Z67). Plan/progress lines go to stdout and every
+#: byte-for-byte by 07-C6.2 (docs/specs/08-decisions.md §17 Z66/Z67). Plan/progress lines go to stdout and every
 #: stop/refusal to stderr (:func:`_say`), and no other code in this module formats one.
 MESSAGES: Mapping[str, str] = MappingProxyType(
     {
@@ -274,7 +274,7 @@ class ChainContext:
     dry_run: bool = False
     #: The artifacts **recorded so far** by this run, keyed by step id: ``{step: {name: path}}``.
     #: The ``step`` resolver reads this map rather than re-deriving ``cwd`` or re-running
-    #: ``gh`` (design §17 Z58, prompt-fixed): ``pr_worktree`` already cost its one
+    #: ``gh`` (docs/specs/08-decisions.md §17 Z58, prompt-fixed): ``pr_worktree`` already cost its one
     #: ``gh pr view`` when the step ran (§5.4), and the recorded path is the provenance
     #: (§3.3 Record), so a consume-time recompute could disagree with the record and double
     #: the network cost. The engine rebuilds the context (:func:`dataclasses.replace`) after
@@ -391,7 +391,7 @@ def _resolve_step_token(
     silent empty path": a ``requires:`` entry reaches the same exit 4 through
     :func:`unmet_precondition`, and ``args:`` reaches it through this exception.
 
-    The recorded map is the **only** source (design §17 Z58, prompt-fixed). Re-deriving the
+    The recorded map is the **only** source (docs/specs/08-decisions.md §17 Z58, prompt-fixed). Re-deriving the
     path from the declaration and ``cwd`` would re-resolve a worktree whose ``gh pr view``
     was already paid for and could disagree with what the record says the step produced.
     """
@@ -616,7 +616,7 @@ def compile_gate_policy(
     * **``approve_all`` is never produced.** ``approve_all`` approves every gate the
       workflow owns, so a step that named only ``approve-followups`` would also approve
       ``approve-implementation-pr``/``approve-fix-pr`` — exactly the decision-I1 widening
-      design §8.6 forbids. ``approve`` is ``skip_gates``, uniformly, for all four gates.
+      docs/specs/04-workflows.md §8.6 forbids. ``approve`` is ``skip_gates``, uniformly, for all four gates.
     * **Nothing accumulates.** Each call returns **fresh** lists built from that one
       mapping in :data:`~aidw.chain_registry.GATE_NAMES` order (deterministic, independent
       of the declaration's key order), and the loaded mapping is read, never mutated — so a
@@ -668,7 +668,7 @@ def produced_run_id(
 ) -> str | None:
     """The newest ``workflow`` run that appeared since ``before`` — observed, not read back.
 
-    ``run()`` returns only an ``int`` and the five signatures are not changed (design §8.6),
+    ``run()`` returns only an ``int`` and the five signatures are not changed (docs/specs/04-workflows.md §8.6),
     so the chain record's ``run_id`` is observed from ``runs/``: snapshot
     :func:`aidw.state.list_runs` before dispatch, then take the newest run of **this step's**
     workflow that the snapshot did not carry (:func:`list_runs` is directory-sorted and a run
@@ -686,7 +686,7 @@ def produced_run_id(
 
 
 # --------------------------------------------------------------------------- #
-# The resume surface (contract §9, design §17 Z63/Z64)
+# The resume surface (contract §9, docs/specs/08-decisions.md §17 Z63/Z64)
 # --------------------------------------------------------------------------- #
 
 #: The two §4.1-reserved input names the run branch is derived from (contract §9). A chain
@@ -698,7 +698,7 @@ BRANCH_INPUTS: tuple[str, str] = ("phase", "task")
 def chain_branch(
     repo: TargetRepo, definition: ChainDefinition, inputs: Mapping[str, Any]
 ) -> str | None:
-    """The **run branch** a chain record carries (contract §9, design §17 Z63 (a)).
+    """The **run branch** a chain record carries (contract §9, docs/specs/08-decisions.md §17 Z63 (a)).
 
     ``derive_branch_name(repo.branch_pattern, phase, task)`` — the formatter ``prompt`` and
     ``implement`` already use — when the chain declares both §4.1-reserved inputs; else
@@ -761,7 +761,7 @@ def resume_mismatch(
 
     The chain, the resolved **inputs** and the **recorded step plan** are part of the match,
     so an engine refuses a record it cannot line up row for row rather than resuming it and
-    failing at :func:`_row`'s ``ChainFieldError`` (design §17 Z63 (c)). Every comparison is
+    failing at :func:`_row`'s ``ChainFieldError`` (docs/specs/08-decisions.md §17 Z63 (c)). Every comparison is
     against a *published* form — :func:`aidw.state.published_inputs` for inputs (a ``path``
     input is a :class:`pathlib.Path` at the CLI and a string in the record, Z50), and
     ``id``/``type``/``workflow`` in order for the plan — so a valid resume never mismatches
@@ -843,14 +843,14 @@ def chains_root(workspace: WorkspacePaths) -> Path:
     """``<state root>/<repo-slug>/chains`` — the chain records' root (contract §8).
 
     :attr:`aidw.paths.WorkspacePaths.state_root` is already ``<state base>/<repo_slug>``
-    (design §9.1), so this is the contract's path with no second slug composition, and it is
+    (docs/specs/05-run-state.md §9.1), so this is the contract's path with no second slug composition, and it is
     machine-local: no chain record is ever written into a working tree.
     """
     return workspace.state_root / "chains"
 
 
 def _plan_steps(definition: ChainDefinition) -> list[ChainStepPlan]:
-    """The plain descriptors :func:`aidw.state.create_chain_run` takes (design §17 Z50).
+    """The plain descriptors :func:`aidw.state.create_chain_run` takes (docs/specs/08-decisions.md §17 Z50).
 
     ``aidw.state`` imports nothing from ``aidw``, so the engine adapts its loaded
     :class:`~aidw.chain_registry.StepDefinition` models into ``ChainStepPlan`` here — the one
@@ -881,11 +881,11 @@ def _row(record: ChainRecord, step_id: str) -> ChainStepRow:
 
 
 # --------------------------------------------------------------------------- #
-# The `gate` step (contract §3.2, design §17 Z55)
+# The `gate` step (contract §3.2, docs/specs/08-decisions.md §17 Z55)
 # --------------------------------------------------------------------------- #
 
 #: §3.2's four-key ``gate`` mapping, in order, taken from :class:`aidw.gates.GateOutcome`
-#: (design §17 Z50). **Never** :class:`aidw.state.GateRecord`: its ``decision``/``at`` names
+#: (docs/specs/08-decisions.md §17 Z50). **Never** :class:`aidw.state.GateRecord`: its ``decision``/``at`` names
 #: belong to the workflow run record, and ``dataclasses.asdict`` on it would record the wrong
 #: vocabulary on a chain row (§3.2, Z55 (c)). Pinned by test, so a fifth key cannot appear.
 GATE_MAPPING_KEYS: tuple[str, ...] = ("name", "approved", "mechanism", "detail")
@@ -982,7 +982,7 @@ def _run_gate_step(
 
 
 # ---------------------------------------------------------------------------
-# The `script` step (contract §3.3, design §17 Z57/Z58)
+# The `script` step (contract §3.3, docs/specs/08-decisions.md §17 Z57/Z58)
 # ---------------------------------------------------------------------------
 
 
@@ -1044,7 +1044,7 @@ def _script_env(
     """The child environment: exactly the four reserved names plus the declared pairs (§3.3).
 
     An **allowlist**, never ``os.environ`` passthrough (``AGENTS.md``'s no-secrets rule). The
-    four values are design §17 Z58's, one per name, and never the operator's:
+    four values are docs/specs/08-decisions.md §17 Z58's, one per name, and never the operator's:
 
     * ``AIDW_REPO_ROOT`` — ``repo.root``, the control worktree: repo *identity*, constant for
       the chain (the step's own ``cwd`` says where the process runs).
@@ -1276,7 +1276,7 @@ def run_chain(
     """Run one configured chain's steps in declared order (Req 1).
 
     Returns the chain's exit code (§10): ``0`` when every step succeeded, or the **first**
-    non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep design §14's
+    non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep docs/specs/06-configuration.md §14's
     meaning and a ``script`` step's arbitrary code is returned as it is. The chain layer's own
     codes are :data:`EXIT_USAGE` (a `--set` or resume-surface refusal) and :data:`EXIT_REFUSED`
     (an unmet ``requires:`` entry, a step whose ``args:`` cannot resolve, a ``script`` step
@@ -1297,7 +1297,7 @@ def run_chain(
     after each step — status, exit code, the observed ``run_id`` and the resolved ``args``
     (contract §8). ``--dry-run`` builds the same record through
     :func:`aidw.state.planned_chain_run` and publishes neither it nor its directory (§11,
-    design §9.4), so a plan can never become a ``--resume`` target.
+    docs/specs/05-run-state.md §9.4), so a plan can never become a ``--resume`` target.
 
     ``resume`` adopts the **newest** chain record whose chain and run branch both match
     (:func:`aidw.state.latest_chain_for_branch`) and starts at its first row that is not
@@ -1318,7 +1318,7 @@ def run_chain(
 
     A ``gate`` step (:func:`_run_gate_step`, contract §3.2) pauses at its checkpoint and
     returns :data:`EXIT_DENIED` on a denial — §10's blocked-needs-a-human code — after
-    recording the four-key mapping (design §17 Z50) and marking the row ``failed``. Its
+    recording the four-key mapping (docs/specs/08-decisions.md §17 Z50) and marking the row ``failed``. Its
     ``requires:`` is evaluated **before** the checkpoint like any other step's, so a step
     stopped there never prompts.
 
@@ -1492,7 +1492,7 @@ def run_chain(
     runs_root = workspace.state_root / "runs"
 
     # `--from` **forces** the named step to run again even when its row is `succeeded`
-    # (§9's "taking precedence over the first-not-succeeded rule"; design §9.4's force rule
+    # (§9's "taking precedence over the first-not-succeeded rule"; docs/specs/05-run-state.md §9.4's force rule
     # applies to the named step only). Every row **after** it keeps §12's rule: only a
     # `succeeded` row is skipped, so the chain layer's single memoization skip is unchanged.
     forced_index = start_index if from_step is not None else None

@@ -7,4 +7,4 @@ target repo, not in the toolkit.
 It exists only to prove D14 level 2: a same-named file in `<target>/aidw/prompts/` shadows
 `<toolkit>/prompts/test.md` (EXTRACTION.md §3.4/§3.6). It is not a usable test prompt: it is
 a marker, and `tests/test_override_integration.py` asserts that I2 renders exactly this body
-with the frontmatter above stripped (design §7.3).
+with the frontmatter above stripped (docs/specs/03-gates-and-prompts.md §7.3).

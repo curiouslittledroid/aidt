@@ -1,10 +1,10 @@
 """Contract tests for `aidw run --resume` / `--from <step-id>` (07-C6.1).
 
 These tests are the executable specification of the chain layer's resume surface —
-``docs/chain-contract.md`` §8 (the record's additive ``branch`` key and attempt history), §9
+``docs/specs/chain-contract.md`` §8 (the record's additive ``branch`` key and attempt history), §9
 (record selection, ``--from`` and the record, the plan as part of the match), §10 (the exit
 codes those refusals raise) and §12 (the memoization boundary: ``--resume`` skipping
-``succeeded`` rows is the chain layer's **only** skip) — implementing design §17 Z63 and
+``succeeded`` rows is the chain layer's **only** skip) — implementing docs/specs/08-decisions.md §17 Z63 and
 recorded by Z64.
 
 Nothing here invokes a real Pi model (`AGENTS.md`): every workflow is a fake that records its
@@ -201,7 +201,7 @@ def _publish(
 ) -> state.ChainRecord:
     """Publish one record under a chosen id, so selection order is deterministic.
 
-    ``create_chain_run`` mints ``<utc-stamp>-<chain>-chain`` (design §17 Z49 (b)), so two
+    ``create_chain_run`` mints ``<utc-stamp>-<chain>-chain`` (docs/specs/08-decisions.md §17 Z49 (b)), so two
     records created in the same second would share a directory; a selection test needs ids
     that differ.
     """
@@ -253,7 +253,7 @@ def _row(
 
 
 # --------------------------------------------------------------------------- #
-# 1. Branch recording (contract §9; design §17 Z63 (a))
+# 1. Branch recording (contract §9; docs/specs/08-decisions.md §17 Z63 (a))
 # --------------------------------------------------------------------------- #
 
 
@@ -1233,7 +1233,7 @@ def test_the_cli_end_to_end_fail_resume_and_from_pair(
             {name: SimpleNamespace(run=run) for name in ("prompt", "implement", "review", "fix", "approve")}
         ),
     )
-    # The chain-run id is `<utc-stamp>-<chain>-chain` (design §17 Z49 (b)); invocations inside
+    # The chain-run id is `<utc-stamp>-<chain>-chain` (docs/specs/08-decisions.md §17 Z49 (b)); invocations inside
     # one second would share a directory, so the stamp is stepped to make "a new record" a real
     # second record rather than a same-id overwrite. One stamp per `create_chain_run`.
     stamps = iter(["20260101T000000Z", "20260102T000000Z", "20260103T000000Z"])
@@ -1406,10 +1406,9 @@ def test_the_section_17_row_records_the_resume_choices() -> None:
     lookup, the archive call) is visible here rather than silently matching itself in the
     dataclasses.
     """
-    design = (toolkit_root() / "design.md").read_text(encoding="utf-8")
-    decisions = design[
-        design.index("## 17. Resolved decisions") : design.index("## 18. Risks")
-    ]
+    decisions = (toolkit_root() / "docs" / "specs" / "08-decisions.md").read_text(
+        encoding="utf-8"
+    )
     rows = [
         line
         for line in decisions.splitlines()

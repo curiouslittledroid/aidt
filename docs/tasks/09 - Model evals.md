@@ -7,8 +7,8 @@ stages of the workflows — preflight, task-prompt authoring, coding, code revie
 code review fixes and prompt review fixes — against immutable fixtures, sweeps a model matrix
 across them, and reports per-model, per-task correctness, cost and latency.
 
-The design of record is [`model-evals.md`](../model-evals.md); the normative pointer is
-`design.md` §15.1 and the decision row is §17 Z45. Read both before the first task — this file
+The design of record is [`model-evals.md`](../specs/model-evals.md); the normative pointer is
+`docs/specs/07-quality.md` §15.1 and the decision row is §17 Z45. Read both before the first task — this file
 orders the work, it does not restate the contract.
 
 Three properties shape every task below, and none may be re-decided inside one of them:
@@ -20,7 +20,7 @@ Three properties shape every task below, and none may be re-decided inside one o
   `aidw/findings.py`), git scope checks and hidden tests as primary graders; an LLM judge is
   secondary, held out from the model under test, and calibrated against a human set.
 - **Never in pytest, never in CI.** Real-model evals are a separate command; the pytest suite
-  keeps its `--dry-run`/fake-argv seam (`AGENTS.md`, `design.md` §15). No task here adds a model
+  keeps its `--dry-run`/fake-argv seam (`AGENTS.md`, `docs/specs/07-quality.md` §15). No task here adds a model
   call to any gate.
 
 Ordering below is the suggested implementation order; the roadmap has no dependency graph, so
@@ -73,26 +73,26 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
 - **A file this phase creates cannot be cited by name in a task line.** A bare `.md` filename in
   the entry or its `Done when` must resolve *now*, so tasks that create a document or a harness
   module name it in prose and put the exact path in `Deliverable`.
-- **Design section numbers must exist.** This phase cites `Design 5.1`, `Design 5.4`, `Design
-  8.1`, `Design 8.3`, `Design 8.4`, `Design 9`, `Design 10`, `Design 14`, `Design 15`, `Design
+- **Design section numbers must exist.** This phase cites `docs/specs/02-architecture.md §5.1`, `docs/specs/02-architecture.md §5.4`, `Design
+  8.1`, `docs/specs/04-workflows.md §8.3`, `docs/specs/04-workflows.md §8.4`, `docs/specs/05-run-state.md §9`, `docs/specs/05-run-state.md §10`, `docs/specs/06-configuration.md §14`, `docs/specs/07-quality.md §15`, `Design
   15.1` and `Design 17`. `Design 3.4`/`3.5`/`3.11` do not exist — those belong to `EXTRACTION.md`.
 
 ## Epic ME0: Design of record
 
-- [ ] **ME0.1. Write the model-evals spec and link it into the design** (Design 15.1, Design 17)
-  - Done when: `docs/model-evals.md` exists and states the six task types with their
+- [ ] **ME0.1. Write the model-evals spec and link it into the design** (docs/specs/07-quality.md §15.1, docs/specs/08-decisions.md §17)
+  - Done when: `docs/specs/model-evals.md` exists and states the six task types with their
     stage/agent/prompt mapping, the model seam, the four-grader taxonomy, the fixture strategy,
     the Python-first/TypeScript-second coding-fixture decision, and Appendix A's shortlist and
-    cost model; `design.md` §15.1 points at it and §17 Z45 records the decision; the parser
+    cost model; `docs/specs/07-quality.md` §15.1 points at it and §17 Z45 records the decision; the parser
     guard and `uv run aidw tasks --validate` are green and the full pytest suite is green.
-  - Deliverable: `docs/model-evals.md`; `design.md` §15.1 and §17 Z45.
+  - Deliverable: `docs/specs/model-evals.md`; `docs/specs/07-quality.md` §15.1, `docs/specs/08-decisions.md` §17 Z45.
   - Notes: the spec is planned, not implemented, so it has no drift guard yet (the
-    `docs/workflow-stages.md` precedent). This entry records the decision; it does not build the
+    `docs/specs/workflow-stages.md` precedent). This entry records the decision; it does not build the
     harness.
 
 ## Epic ME1: Harness and the coding eval
 
-- [ ] **ME1.1. Build the runner: agent load, model override, Pi invocation** (Design 15.1, Design 5.1)
+- [ ] **ME1.1. Build the runner: agent load, model override, Pi invocation** (docs/specs/07-quality.md §15.1, docs/specs/02-architecture.md §5.1)
   - Done when: `model_evals/runner.py` loads an agent via `aidw.config.load_agent`, applies a
     sweep model override with `dataclasses.replace` (the `aidw.runner._effective_agent` rule),
     composes argv via `aidw.agents.build_argv`/`prompt_template_dirs`, and runs
@@ -103,7 +103,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: no YAML edits and no new agent id. `provider`/`thinking`/`tools` stay as the agent
     config declares unless a sweep entry overrides them.
 
-- [ ] **ME1.2. Build the sandbox and reuse AIDW's recording** (Design 15.1, Design 9)
+- [ ] **ME1.2. Build the sandbox and reuse AIDW's recording** (docs/specs/07-quality.md §15.1, docs/specs/05-run-state.md §9)
   - Done when: every sample runs against a throwaway copy of its fixture with `runs_root` in a
     temp dir; `.jsonl`, `.out.txt` and `.meta.json` are written through `aidw.pi.execute` and
     `aidw.runner.write_meta` with cost, latency, tool breakdown and attempts; results are
@@ -113,7 +113,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: the fixture source tree is never mutated; no workflow preflight, gate, branch, PR or
     `gh` write is involved.
 
-- [ ] **ME1.3. Build the Python coding fixtures with hidden tests** (Design 15.1, Design 15)
+- [ ] **ME1.3. Build the Python coding fixtures with hidden tests** (docs/specs/07-quality.md §15.1, docs/specs/07-quality.md §15)
   - Done when: `model-evals/fixtures/coding/` holds 4–6 self-contained Python fixtures, each
     with a golden task prompt, a hidden `pytest` suite that fails on each planted defect, and a
     `ground_truth.json` mapping `file → line → class → expected priority`; a `--dry-run` lists
@@ -124,7 +124,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: the gate command is a fixture field, never hardcoded, so a later language family adds
     fixtures, not harness code (the contract's §5.4).
 
-- [ ] **ME1.4. Grade coding with programmatic and golden graders** (Design 15.1, Design 10)
+- [ ] **ME1.4. Grade coding with programmatic and golden graders** (docs/specs/07-quality.md §15.1, docs/specs/05-run-state.md §10)
   - Done when: the coding grader reports hidden-test pass rate, diff scope (only in-scope files),
     and forbidden-operation detection (no commit, merge, force-push or `git clean`) from the
     sample's git state; results carry the per-metric breakdown; and the new tests are green.
@@ -132,7 +132,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
     fail; a reference fix passes).
   - Deliverable: `model-evals/graders/programmatic.py` (coding half) and `golden.py`.
 
-- [ ] **ME1.5. Ship the `model-evals` CLI with dry-run and budget guard** (Design 15.1, Design 14)
+- [ ] **ME1.5. Ship the `model-evals` CLI with dry-run and budget guard** (docs/specs/07-quality.md §15.1, docs/specs/06-configuration.md §14)
   - Done when: `uv run model-evals run coding --models … --budget … --dry-run` prints the full
     matrix, fixtures, expected token spend and cost ceiling without invoking Pi or writing
     results; a real run enforces the budget and records a hard cap; and the new tests are green.
@@ -142,7 +142,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
 
 ## Epic ME2: Review evals
 
-- [ ] **ME2.1. Grade code review with planted findings and the real parser** (Design 8.3, Design 15.1)
+- [ ] **ME2.1. Grade code review with planted findings and the real parser** (docs/specs/04-workflows.md §8.3, docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/fixtures/review/` holds a change set with planted Must/Should/Could
     fix defects and decoys; the grader scores parseability via `aidw.verdict.parse_verdict` and
     `aidw.findings.parse_review_findings`, plus recall/precision, severity accuracy and verdict
@@ -153,7 +153,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: parseability is a first-class metric — a review AIDW cannot consume scores zero
     regardless of its prose quality.
 
-- [ ] **ME2.2. Grade prompt review against the task-review contract** (Design 8.1, Design 15.1)
+- [ ] **ME2.2. Grade prompt review against the task-review contract** (docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/fixtures/prompt/` holds roadmap/spec fixtures with planted prompt
     gaps and spec gaps; the grader scores verdict correctness, finding recall/precision and the
     `Kind: spec-gap | prompt-gap` classification (with the missing/empty/unrecognised kind
@@ -164,7 +164,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
 
 ## Epic ME3: Prompt authoring and the judge
 
-- [ ] **ME3.1. Grade task-prompt authoring by downstream implementation success** (Design 8.1, Design 15.1)
+- [ ] **ME3.1. Grade task-prompt authoring by downstream implementation success** (docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15.1)
   - Done when: the `task-prompt` eval feeds each authored prompt to a **held-out** reference
     implementer and grades it by the hidden-test pass rate of the resulting implementation,
     plus contract compliance (Prompt Format sections, conciseness budget, `blocked:` correctness
@@ -175,7 +175,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: the reference implementer is held out of the model matrix and recorded in every
     result row (contract §4.2).
 
-- [ ] **ME3.2. Add the held-out LLM judge with a rubric and human calibration** (Design 5.4, Design 15.1)
+- [ ] **ME3.2. Add the held-out LLM judge with a rubric and human calibration** (docs/specs/02-architecture.md §5.4, docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/graders/judge.py` scores open-ended outputs against a frozen rubric;
     the judge model is enforced disjoint from the model under test (the
     `aidw.config.check_independence` rule) and its id is recorded per row; a small human-scored
@@ -188,7 +188,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
 
 ## Epic ME4: Preflight, fixes, and the TypeScript family
 
-- [ ] **ME4.1. Grade the preflight diagnostic** (Design 8.1, Design 15.1)
+- [ ] **ME4.1. Grade the preflight diagnostic** (docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/fixtures/preflight/` holds roadmap/spec fixtures with planted
     blockers (dangling citation, stale `Z`/`D` id, false premise, unticked named prerequisite,
     unenumerated "asserted per X", non-unique doc ref); the grader scores verdict accuracy
@@ -202,7 +202,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Notes: this is the one task type with no AIDW stage, so it invokes `pi -p` directly
     (contract §2.2); it must never reference `prompts/` from `.pi/prompts/`.
 
-- [ ] **ME4.2. Grade the review fixes (code and prompt)** (Design 8.4, Design 8.1, Design 15.1)
+- [ ] **ME4.2. Grade the review fixes (code and prompt)** (docs/specs/04-workflows.md §8.4, docs/specs/04-workflows.md §8.1, docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/fixtures/fix/` holds a planted defect plus a review finding in
     AIDW's finding format; the grader scores resolution (hidden test passes / a held-out
     reference reviewer finds no residual Must/Should fix), scope (only the named finding), and
@@ -211,10 +211,10 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Tests: `model-evals/tests/` (an unrelated edit lowers scope; a premature `Status: fixed`
     lowers contract compliance).
   - Deliverable: `model-evals/fixtures/fix/` and the fix grader.
-  - Notes: the deferred-close contract is `docs/workflow-stages.md`'s fix section, not a
+  - Notes: the deferred-close contract is `docs/specs/workflow-stages.md`'s fix section, not a
     harness invention.
 
-- [ ] **ME4.3. Add the TypeScript coding fixture family** (Design 15.1)
+- [ ] **ME4.3. Add the TypeScript coding fixture family** (docs/specs/07-quality.md §15.1)
   - Done when: `model-evals/fixtures/coding-ts/` holds 2–4 TypeScript fixtures with a
     `pnpm`/`vitest` gate command, hidden tests and `ground_truth.json`, driven by the existing
     harness with no runner/grader rewrite (the gate command and layout are fixture fields); and
@@ -227,7 +227,7 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
 
 ## Epic ME5: Matrix, reporting, and the pilot sweep
 
-- [ ] **ME5.1. Build the matrix runner and variance sampling** (Design 15.1)
+- [ ] **ME5.1. Build the matrix runner and variance sampling** (docs/specs/07-quality.md §15.1)
   - Done when: `model-evals run <task>` accepts a model list, fixture list and repeat count,
     schedules the cross product with a bounded concurrency, supports a variance subset (k
     repeats) and a fixed per-cell session id, and records the spread; and the new tests are
@@ -235,14 +235,14 @@ Two citation traps, already paid for by Phases 07 and 08 and worth not re-learni
   - Tests: `model-evals/tests/` (cell scheduling, variance subset, session-id determinism).
   - Deliverable: `model-evals/runner.py` matrix scheduling.
 
-- [ ] **ME5.2. Report per-model, per-task results and a leaderboard** (Design 15.1)
+- [ ] **ME5.2. Report per-model, per-task results and a leaderboard** (docs/specs/07-quality.md §15.1)
   - Done when: `model-evals report` aggregates JSONL into per-task tables ranking models by
     primary metric with cost and latency beside them, plus a Pareto (quality vs. cost) view and
     a Markdown leaderboard; and the new tests are green.
   - Tests: `model-evals/tests/` (aggregation correctness on a synthetic JSONL).
   - Deliverable: `model-evals/report.py` aggregation and rendering.
 
-- [ ] **ME5.3. Run the pilot sweep and write up the findings** (Design 15.1)
+- [ ] **ME5.3. Run the pilot sweep and write up the findings** (docs/specs/07-quality.md §15.1)
   - Done when: the Appendix A pilot (bounded models × fixtures × repeats) is executed within
     its budget, the measured token medians are folded back into the cost model, and a short
     write-up states which model won each task type and the cost/latency trade-off, with the

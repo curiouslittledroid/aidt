@@ -117,7 +117,7 @@ def _prompt_stages(*rounds: registry.FixBatch, max_revisions: int = 3):
 
 
 # --------------------------------------------------------------------------- #
-# implement — byte for byte against build_plan (design §8.2, E4.1's "Done when")
+# implement — byte for byte against build_plan (docs/specs/04-workflows.md §8.2, E4.1's "Done when")
 # --------------------------------------------------------------------------- #
 
 
@@ -287,7 +287,7 @@ def test_i3_carries_the_paths_changed_condition_and_no_default_path_set() -> Non
 
     The condition is on the *definition* (the workflow carries it to the plan), and the
     path set is deliberately **not** a registry field: a toolkit default would be a product
-    literal (design §7.1, §17 S1/Z11) and would skip `I3` in every repo without those
+    literal (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/08-decisions.md §17 S1/Z11) and would skip `I3` in every repo without those
     directories. `I4` carries the token too since S1.2, with D17's product-neutral
     ``docs/architecture`` default; this test pins I3's half of the contract.
     """
@@ -367,7 +367,7 @@ def test_retained_stage_ids_are_the_vocabulary() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# prompt — the post-phase-02 loop (design §8.1, H6/G2/L4.1, L2.3, L3.4)
+# prompt — the post-phase-02 loop (docs/specs/04-workflows.md §8.1, H6/G2/L4.1, L2.3, L3.4)
 # --------------------------------------------------------------------------- #
 
 
@@ -1029,7 +1029,7 @@ def test_reconcile_brief_is_instruction_review_and_combined_diff() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# review / approve / fix (design §8.3, §8.4, §8.5)
+# review / approve / fix (docs/specs/04-workflows.md §§8.3, 8.4, 8.5)
 # --------------------------------------------------------------------------- #
 
 
@@ -1116,7 +1116,7 @@ def test_fix_expansion_reproduces_the_dry_run_plan() -> None:
 def test_the_post_loop_field_exists_and_defaults_empty() -> None:
     """``WorkflowDefinition.post_loop`` is additive: only ``fix`` carries one today.
 
-    05-P1.1 (design §17 Z9) made it a **two**-stage half: the shared tick ``I7`` and the
+    05-P1.1 (docs/specs/08-decisions.md §17 Z9) made it a **two**-stage half: the shared tick ``I7`` and the
     ``F5 commit-and-push`` stage that publishes the run's work, in that order.
     """
     definition = registry.get_workflow("fix")
@@ -1841,7 +1841,7 @@ def test_validate_stage_list_refuses_i8_moved_past_the_tick() -> None:
 
 
 def test_i9_is_a_core_implement_stage_between_the_summary_and_the_tick() -> None:
-    """X1.2 (design §17 Z6): `I9` is real, core, unconditional and in its run position.
+    """X1.2 (docs/specs/08-decisions.md §17 Z6): `I9` is real, core, unconditional and in its run position.
 
     The id joins the closed vocabulary, is **not** repo-optional (`I3`/`I4` remain the only
     optional ids), and sits in `_IMPLEMENT.stages` immediately after `I8` and before the

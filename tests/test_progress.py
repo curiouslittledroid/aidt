@@ -1,4 +1,4 @@
-"""Tests for the live stage progress indicator (design §9.3)."""
+"""Tests for the live stage progress indicator (docs/specs/05-run-state.md §9.3)."""
 
 from __future__ import annotations
 
