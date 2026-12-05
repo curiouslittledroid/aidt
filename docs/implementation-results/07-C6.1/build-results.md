@@ -3,7 +3,7 @@
 **Branch:** `07-C6.1`
 **Date:** 2026-12-05
 **Spec:** `docs/chain-contract.md` §8 (The chain record), §9 (`--resume` and `--from <step-id>`), §10 (Exit codes), §12 (The memoization boundary); `design.md` §9.2, §14, §17 (Z63 preflight, Z64 implementation, Z65 same-second collision)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#236](https://github.com/curiouslittledroid/aidt/pull/236)
 
 ## Summary
 
