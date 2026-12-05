@@ -811,3 +811,59 @@ def test_g13_section_8_1_states_the_specs_dir_resolution(
     assert prompt_workflow.spec_document_number("Design 20.1 - Sub.md") == "20.1"
     assert prompt_workflow.spec_document_number("Design draft.md") is None
     assert prompt_workflow.spec_document_number("design 4 - Lowercase.md") is None
+
+
+def test_g14_section_8_2_states_the_path_form_and_both_messages(
+    roadmap_example: RoadmapExample,
+) -> None:
+    """G1.4: §8.2 states the backticked path form and the two distinct messages.
+
+    The document is the format contract, so the path form lives here and not only in the
+    code: without it a reader would keep assuming a citation is always a bare basename, and a
+    filename containing spaces would keep being cited by a token that resolves to its tail
+    (which names no file), while an absent citation would keep reading as a duplicate one.
+    """
+    text = roadmap_example.doc.read_text(encoding="utf-8")
+    block = " ".join(_section(text, "### 8.2", level=3).split())
+
+    # The path form: one backticked span, one non-overlapping token, its own window.
+    assert "Path form" in block
+    assert "backticked code span" in block
+    assert "contains a `/`" in block
+    assert "names exactly that repo-relative path" in block
+    assert "one non-overlapping match" in block
+    assert "last space-delimited segment" in block
+    assert "`Design 04`" in block
+    assert "window starts after the closing backtick" in block
+    # The basename form enumerates what git keeps, once, with the same pruned directories.
+    assert "unique-basename search" in block
+    assert "`git ls-files --cached`" in block
+    assert "`git ls-files --others --exclude-standard`" in block
+    assert "once per preflight" in block
+    assert "`.git`, `.venv` and `node_modules` stay pruned" in block
+    assert "tracked* file under one of them" in block
+    assert "untracked and ignored" in block
+    # The two messages, and the path refusals that share the absent one.
+    assert "two distinct messages" in block
+    assert "`no such file under the repository root <root>`" in block
+    assert "absolute path token" in block
+    assert "`..` component" in block
+    assert "never retried as a basename search" in block
+    assert "ambiguous under the repository root <root>" in block
+    assert "`<candidate>`, `<candidate>`" in block
+    assert "repo-relative and sorted" in block
+    assert "`cause` and `candidates`" in block
+    # The old collapsed message is gone, not merely deprecated.
+    assert "could not locate the file uniquely" not in block
+
+    # The doc's two forms are the shipped scan's: one token for a spaced path (never the
+    # tail, never an inner `Design N`), and a span without a `/` is not a path token.
+    spaced = "(`docs/specs/Intent Parser Output Contract.md` §4.2)"
+    assert prompt_workflow._DOC_PATH_TOKEN_RE.findall(spaced) == [
+        "docs/specs/Intent Parser Output Contract.md"
+    ]
+    assert prompt_workflow._DOC_PATH_TOKEN_RE.fullmatch("`Manager.md`") is None
+    cited = "(`docs/specs/Design 04 - Story Manager.md` §2)"
+    assert [
+        token for _start, _end, kind, token in prompt_workflow._citation_tokens(cited)
+    ] == ["docs/specs/Design 04 - Story Manager.md"]

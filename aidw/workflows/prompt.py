@@ -410,6 +410,21 @@ _FIELD_BULLET_RE = re.compile(r"^  - [A-Za-z][\w ]*:")
 #: A markdown filename token inside a task's citation detail (``EXTRACTION.md``).
 _DOC_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\-]+\.md")
 
+#: A backticked code span naming a document by repo-relative **path** (G1.4): its text
+#: contains a ``/`` and ends in ``.md``. Group 1 is the path *without* the backticks — what
+#: ``_locate_doc`` receives and the label renders — while the match span includes the
+#: closing backtick, so the merged scan can never also emit the span's last space-delimited
+#: segment (``Manager.md``) or an inner ``Design N`` token, and the section window starts
+#: after the span (roadmap-format.md §8.2). Spans whose text carries no ``/`` are not path
+#: tokens: they fall through to the basename rule, byte-identically to before.
+_DOC_PATH_TOKEN_RE = re.compile(r"`(?=[^`\n]*/)([^`\n]*?\.md)`")
+
+#: The version-control and dependency directories a document search never descends into
+#: (G1.4). Filtered from the git enumeration as well as from the non-git walk, so a
+#: *tracked* file under one of them stays pruned instead of becoming searchable merely
+#: because git tracks it (roadmap-format.md §8.2: the directories pruned today stay pruned).
+_PRUNED_DIRS = frozenset({".git", ".venv", "node_modules"})
+
 #: A section marker (``§3.8``) and a decision id (``D16``) inside a citation window.
 _SECTION_RE = re.compile(r"§\s*(\d+(?:\.\d+)?)")
 _DECISION_RE = re.compile(r"\bD\d+\b")
@@ -419,12 +434,14 @@ _DECISION_RE = re.compile(r"\bD\d+\b")
 #: scan whose windows the preflight and the evidence bundle share (G1.3 req 3).
 _DESIGN_TOKEN_RE = re.compile(r"Design\s+\d+(?:\.\d+)?")
 
-#: One citation token of **either** channel (``Design N`` or ``<NAME>.md``) in a task's
-#: citation text. Windows are measured on one merged scan, never on two separate scans, so
-#: a ``§`` following a ``Design N`` belongs to that citation and not to the next file's
-#: window (G1.3 req 3).
+#: One citation token of **either** channel (``Design N``, a backticked path span, or a
+#: bare ``<NAME>.md``) in a task's citation text. Windows are measured on one merged scan,
+#: never on two separate scans, so a ``§`` following a ``Design N`` belongs to that
+#: citation and not to the next file's window (G1.3 req 3). The path alternative comes
+#: first so a backticked span is one non-overlapping match covering its own inner tokens
+#: (G1.4 req 1); only group 1 (the path text) is ever set, by that alternative alone.
 _CITATION_TOKEN_RE = re.compile(
-    rf"{_DESIGN_TOKEN_RE.pattern}|{_DOC_TOKEN_RE.pattern}"
+    rf"{_DOC_PATH_TOKEN_RE.pattern}|{_DESIGN_TOKEN_RE.pattern}|{_DOC_TOKEN_RE.pattern}"
 )
 
 #: A markdown heading's numbering (``### 3.8 Task-prompt format ...``).
@@ -507,24 +524,110 @@ def _task_citation_inputs(
     return task_line, done_block
 
 
-def _locate_doc(root: Path, name: str) -> Path | None:
-    """The unique ``<name>.md`` file under ``root``, or ``None`` when absent/ambiguous.
+@dataclass(frozen=True)
+class _LocatedDoc:
+    """The outcome of resolving one document citation token (G1.4).
 
-    A bounded ``os.walk`` prunes version-control and dependency directories so the search
-    stays cheap even when it runs once per stage; a documented citation never lives in
-    one of those. The citation is only a basename (``EXTRACTION.md``), so an ambiguous
-    match is reported as unavailable rather than guessed.
+    ``path`` is the located file; ``candidates`` is non-empty **only** for the ambiguous
+    cause and holds every matching path repo-relative and sorted, which is exactly what the
+    ambiguity message prints. Neither is set for the absent cause: a token that names no
+    file, or names a path that is absolute, escapes the root through ``..``, or is not a
+    file at all. The enumerator carries that cause onto :class:`_CitedSpec`, so the preflight
+    and the ``P2`` bundle report the two outcomes distinctly from one reading.
     """
-    matches: list[Path] = []
+
+    path: Path | None = None
+    candidates: tuple[str, ...] = ()
+
+
+def _is_pruned(relative: str) -> bool:
+    """Whether a repo-relative path sits **under** one of :data:`_PRUNED_DIRS`.
+
+    Only directories are pruned, so the check drops the last component: a file whose own
+    name is ``.venv`` stays a candidate.
+    """
+    return any(part in _PRUNED_DIRS for part in Path(relative).parts[:-1])
+
+
+def _walked_paths(root: Path) -> list[str]:
+    """Every file under ``root``, repo-relative, skipping :data:`_PRUNED_DIRS` (G1.4).
+
+    The enumeration of last resort: it answers only for a tree that is not a git working
+    tree at all (the plain-directory unit fixtures, and a target an operator pointed at
+    without git). The exclusion list is the one the walk always applied, kept in one place
+    so both enumerations answer one question with one rule.
+    """
+    paths: list[str] = []
     for directory, children, files in os.walk(root):
-        children[:] = [
-            entry for entry in children if entry not in (".git", ".venv", "node_modules")
-        ]
-        if name in files:
-            matches.append(Path(directory) / name)
-            if len(matches) > 1:
-                return None
-    return matches[0] if len(matches) == 1 else None
+        children[:] = [child for child in children if child not in _PRUNED_DIRS]
+        for name in files:
+            paths.append((Path(directory) / name).relative_to(root).as_posix())
+    return paths
+
+
+def _git_kept_paths(repo: TargetRepo) -> list[str] | None:
+    """Every repo-relative path git keeps under ``repo.root``, or ``None`` outside git.
+
+    One spawn per preflight, hoisted out of the per-token loop (G1.4 req 4; AGENTS.md's
+    git-spawn budget): ``--cached`` contributes tracked files and
+    ``--others --exclude-standard`` untracked-but-not-ignored ones in one invocation, so a
+    gitignored build cache holding a second copy of a cited filename is not a candidate while
+    an untracked copy still is. ``-z`` keeps a path containing spaces intact — the whole
+    point of the path citation form. :data:`_PRUNED_DIRS` is filtered here rather than left
+    to gitignore: a tracked file under one of them must stay pruned. The spawn reuses
+    :func:`aidw.git._git_out` (the module's one git-spawn seam, already used by
+    :func:`_no_index_diff`) so a missing git reports an exit code instead of raising.
+
+    ``None`` means "not a git working tree" — ``repo.git_dir`` does not exist, which is the
+    plain directory the pure unit fixtures build; there "what git keeps" has no answer and
+    the caller walks with the same pruning. A *present* git directory that cannot answer
+    yields ``[]`` instead, so a broken checkout makes a basename token unlocatable (a gap)
+    rather than silently re-admitting the gitignored copies this enumeration exists to
+    exclude. That is deliberately not a silent walk fallback.
+    """
+    if not repo.git_dir.exists():
+        return None
+    code, out, _error = git._git_out(
+        repo.root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+    )
+    if code != 0:
+        return []
+    return [path for path in out.split("\0") if path and not _is_pruned(path)]
+
+
+def _locate_doc(root: Path, token: str, kept: list[str] | None) -> _LocatedDoc:
+    """Resolve one document citation token against ``root`` (roadmap-format.md §8.2).
+
+    Two forms, never a fallback from one to the other:
+
+    * A token containing a ``/`` names **one** repo-relative path (G1.4). It is refused —
+      never retried as a basename search — when it is absolute, carries a ``..`` component
+      (which can escape the root, so the exact-path form refuses it rather than normalising
+      it) or is not a file. The escape is checked before existence, so a path outside the
+      root stays refused even when it happens to exist on disk. Existence for this form is
+      ``is_file()``: unlike the basename search there is nothing to disambiguate, and the
+      token is an explicit statement about the tree.
+    * A token with no ``/`` keeps the unique-basename search, but over ``kept`` — what git
+      keeps — so a gitignored cache copy cannot turn a correct citation into an ambiguity.
+      ``kept is None`` is a tree that is not a git working tree, where the walk with the same
+      pruned directories is the only enumeration available.
+
+    Several matches are the ambiguous cause, carrying every candidate sorted; none are the
+    absent cause. The caller renders both distinctly, so an absent citation never reads as a
+    duplicate.
+    """
+    if "/" in token:
+        named = Path(token)
+        if named.is_absolute() or ".." in named.parts:
+            return _LocatedDoc()
+        path = root / named
+        return _LocatedDoc(path=path) if path.is_file() else _LocatedDoc()
+
+    paths = _walked_paths(root) if kept is None else kept
+    matches = tuple(sorted(path for path in paths if Path(path).name == token))
+    if len(matches) == 1:
+        return _LocatedDoc(path=root / matches[0])
+    return _LocatedDoc(candidates=matches) if matches else _LocatedDoc()
 
 
 def _decision_section(text: str, decision: str) -> str | None:
@@ -539,6 +642,14 @@ def _decision_section(text: str, decision: str) -> str | None:
         if match:
             return f"§{match.group(1)}"
     return None
+
+
+#: The two, deliberately distinct ways a document citation fails to resolve (G1.4 req 5;
+#: roadmap-format.md §8.2). The old single string made a correct spaced-path citation look
+#: like a duplicate and cost a diagnosis round (the task entry's ``Notes``), so the cause
+#: travels on :class:`_CitedSpec` and both consumers print the same two messages from it.
+_CAUSE_ABSENT = "absent"
+_CAUSE_AMBIGUOUS = "ambiguous"
 
 
 @dataclass(frozen=True)
@@ -560,6 +671,12 @@ class _CitedSpec:
     named by ``relative``), and ``document_level`` marks a bare ``Design N`` in
     specs-directory mode, whose claim is only that the resolved document exists and holds
     content — never that it carries a ``## N`` heading (the document *is* ``N``).
+
+    G1.4 adds the ``<NAME>.md`` channel's two unresolved causes: ``cause`` is
+    :data:`_CAUSE_ABSENT` or :data:`_CAUSE_AMBIGUOUS`, and ``candidates`` carries the
+    ambiguous cause's every match, repo-relative and sorted. Both consumers render them
+    through :func:`_unlocated_message`, so the preflight and the ``P2`` bundle cannot spell
+    the same failure differently.
     """
 
     label: str
@@ -569,6 +686,8 @@ class _CitedSpec:
     decision: str | None = None
     problem: str | None = None
     document_level: bool = False
+    cause: str | None = None
+    candidates: tuple[str, ...] = ()
 
 
 def _display_path(root: Path, path: Path) -> str:
@@ -577,6 +696,24 @@ def _display_path(root: Path, path: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _unlocated_message(cited: _CitedSpec, root: Path) -> str:
+    """The one wording both consumers print for an unresolved document citation (G1.4).
+
+    Rendered from the same :class:`_CitedSpec` fields the enumerator filled (``cause`` +
+    ``candidates``), so the ``P2`` bundle and the preflight cannot spell one failure two
+    ways — the defect that made an *absent* citation read as an *ambiguous* one. The two
+    causes stay distinct because their repairs are: absent names the root searched,
+    ambiguous names every candidate path, sorted and repo-relative. The citation token itself
+    is the ``{label} →`` prefix both consumers already print.
+    """
+    if cited.cause == _CAUSE_AMBIGUOUS:
+        return (
+            f"ambiguous under the repository root {root}: "
+            + ", ".join(f"`{candidate}`" for candidate in cited.candidates)
+        )
+    return f"no such file under the repository root {root}"
 
 
 def _spec_document_matches(specs_root: Path, number: str) -> list[Path]:
@@ -609,13 +746,22 @@ def _spec_document_matches(specs_root: Path, number: str) -> list[Path]:
 def _citation_tokens(blob: str) -> list[tuple[int, int, str, str]]:
     """Every citation token in ``blob``, in one pass, as ``(start, end, kind, text)``.
 
-    ``kind`` is ``"design"`` for a ``Design N`` token and ``"document"`` for a
-    ``<NAME>.md`` one. Both kinds are one scan so the window boundaries include the other
-    channel: a ``§`` after ``Design 11`` and before the next ``.md`` token belongs to the
-    ``Design`` citation (G1.3 req 3).
+    ``kind`` is ``"design"`` for a ``Design N`` token and ``"document"`` for either
+    document form — a bare ``<NAME>.md`` or a backticked path span (G1.4). Both kinds are
+    one scan so the window boundaries include the other channel: a ``§`` after ``Design 11``
+    and before the next ``.md`` token belongs to the ``Design`` citation (G1.3 req 3).
+
+    A path span is **one** token whose ``end`` is after its closing backtick, so the span
+    can never also yield a basename-tail token (``Manager.md``) or an inner ``Design N``
+    one, and the window after it starts where the span ends — the token ``text`` is the path
+    without the backticks, while the consumed span keeps them (G1.4 req 1; the label and the
+    ``_locate_doc`` input are the path, the window boundary is the closing backtick).
     """
     tokens: list[tuple[int, int, str, str]] = []
     for match in _CITATION_TOKEN_RE.finditer(blob):
+        if match.group(1) is not None:
+            tokens.append((match.start(), match.end(), "document", match.group(1)))
+            continue
         text = match.group(0)
         kind = "design" if _DESIGN_TOKEN_RE.fullmatch(text) else "document"
         tokens.append((match.start(), match.end(), kind, text))
@@ -763,9 +909,15 @@ def _cited_specs(
       in its window is a ``(document, section)`` pair (G1.3); with ``specs_dir`` unset the
       channel is byte-identical to G1.2 — the document is a root ``design.md`` and the
       section is the citation's own number.
-    - ``<NAME>.md`` tokens recovered from the blob resolve by unique basename, with a
-      ``§N`` taken verbatim from the token's window or a ``D<nn>`` id mapped to the
-      section of the file's heading that names it.
+    - ``<NAME>.md`` tokens recovered from the blob resolve in one of two forms (G1.4): a
+      backticked span whose text contains a ``/`` names exactly that repo-relative path,
+      while a token with no ``/`` keeps the unique-basename search — now over what git
+      keeps, enumerated **once** for the whole call, so a gitignored cache copy cannot make
+      a citation ambiguous. The section is a ``§N`` taken verbatim from the token's window
+      or, failing that, a ``D<nn>`` id mapped to the section of the file's heading that
+      names it. An unresolved token carries its cause (``absent`` or ``ambiguous``) and the
+      sorted candidates onto :class:`_CitedSpec`, so both consumers print the same two
+      messages (:func:`_unlocated_message`).
 
     The bare ``design.md`` token is skipped because the ``Design N`` channel already covers
     that file (roadmap-format.md §8.2), and a repeated ``<NAME>.md`` token is enumerated
@@ -799,17 +951,34 @@ def _cited_specs(
         )
 
     seen: set[str] = set()
-    for position, (_start, _end, kind, token) in enumerate(tokens):
-        if kind != "document":
-            continue
-        if token == "design.md" or token in seen:
+    document_tokens = [
+        (position, token)
+        for position, (_start, _end, kind, token) in enumerate(tokens)
+        if kind == "document" and token != "design.md"
+    ]
+    # One git enumeration per call, never one per token (G1.4 req 4; AGENTS.md's git-spawn
+    # budget). No document token means no spawn at all: a `Design N`-only entry is unchanged.
+    kept = _git_kept_paths(repo) if document_tokens else None
+    for position, token in document_tokens:
+        if token in seen:
             continue
         seen.add(token)
         window = _citation_window(blob, tokens, position)
-        path = _locate_doc(repo.root, token)
-        if path is None:
-            cited.append(_CitedSpec(label=token, relative=token, path=None))
+        located = _locate_doc(repo.root, token, kept)
+        if located.path is None:
+            cited.append(
+                _CitedSpec(
+                    label=token,
+                    relative=token,
+                    path=None,
+                    cause=(
+                        _CAUSE_AMBIGUOUS if located.candidates else _CAUSE_ABSENT
+                    ),
+                    candidates=located.candidates,
+                )
+            )
             continue
+        path = located.path
         relative = path.relative_to(repo.root).as_posix()
         section_match = _SECTION_RE.search(window)
         section: str | None = None
@@ -868,7 +1037,10 @@ def _render_cited_specs(
     The enumeration itself is :func:`_cited_specs` (G1.2/G1.3); this function only renders
     it, printing each section number verbatim. With ``specs_dir`` declared it therefore
     renders the resolved document path and every section the preflight checked, from the
-    same enumeration, so the bundle and the preflight cannot disagree (G1.3 req 6).
+    same enumeration, so the bundle and the preflight cannot disagree (G1.3 req 6). An
+    unresolved document citation renders :func:`_unlocated_message`'s two causes — the same
+    strings the preflight's gaps carry, because both read the same ``_CitedSpec`` fields
+    (G1.4 req 5).
     """
     rendered: list[str] = []
     for cited in _cited_specs(
@@ -878,7 +1050,7 @@ def _render_cited_specs(
             rendered.append(f"- {cited.label} → {cited.relative}: {cited.problem}")
         elif cited.path is None:
             rendered.append(
-                f"- {cited.label} → unavailable — could not locate the file uniquely"
+                f"- {cited.label} → {_unlocated_message(cited, repo.root)}"
             )
         elif cited.section:
             rendered.append(f"- {cited.label} → {cited.relative} §{cited.section}")
@@ -959,9 +1131,11 @@ def _spec_feasibility_gaps(
 
     A pure, deterministic, Pi-free preflight for ``aidw prompt`` (docs/specs/04-workflows.md §8.1): it walks
     :func:`_cited_specs` in citation order and reports, per cited reference, a file that
-    cannot be located uniquely or does not exist, a ``D<nn>`` id no numbered heading names,
-    a cited section number no heading carries, and a section with no content. A bare
-    ``<NAME>.md`` ref asks only that the file locate uniquely.
+    is absent or ambiguous (two distinct messages since G1.4, naming the root searched and
+    the sorted candidates respectively), a ``D<nn>`` id no numbered heading names, a cited
+    section number no heading carries, and a section with no content. A bare ``<NAME>.md``
+    ref asks only that the file locate uniquely; a backticked path ref asks that the exact
+    repo-relative path be a file.
 
     With ``paths.specs_dir`` declared (G1.3) the ``Design N`` channel is document-mode: zero
     or several candidate documents is a gap naming the resolved directory and the reason,
@@ -980,7 +1154,7 @@ def _spec_feasibility_gaps(
             gaps.append(f"{cited.label} → {cited.relative}: {cited.problem}")
             continue
         if cited.path is None:
-            gaps.append(f"{cited.label} → could not locate the cited file uniquely")
+            gaps.append(f"{cited.label} → {_unlocated_message(cited, repo.root)}")
             continue
         if not cited.path.is_file():
             gaps.append(f"{cited.label} → {cited.relative}: file not found")

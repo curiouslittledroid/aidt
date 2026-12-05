@@ -91,6 +91,38 @@ def _spec_entry(citations: list[str] | None = None) -> RoadmapTask:
     )
 
 
+def _git_spec_repo(
+    tmp_path: Path,
+    tracked: dict[str, str],
+    ignored: dict[str, str] | None = None,
+) -> TargetRepo:
+    """A git-backed ``TargetRepo``: ``tracked`` committed, ``ignored`` written but ignored.
+
+    G1.4 requirement 4 enumerates what *git keeps*, so the gitignored-duplicate case cannot
+    be proved on :func:`_spec_repo`'s plain files — that helper's repo has no git directory
+    and exercises the non-git walk instead, which is the other half of the same rule. The
+    ignore rule is a committed ``.gitignore`` naming ``cache/``, and the cache copy is
+    written *after* the commit so it can only ever be an ignored untracked file. The
+    identity comes from ``tests/conftest.py``'s session environment (AGENTS.md: no per-repo
+    ``git config``), and the default branch is harmless — nothing here pushes or checks out.
+    """
+    _run_git(["init", "-q"], tmp_path)
+    (tmp_path / ".gitignore").write_text("cache/\n", encoding="utf-8")
+    for rel, text in tracked.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _run_git(["add", "."], tmp_path)
+    _run_git(["commit", "-qm", "fixture"], tmp_path)
+    for rel, text in (ignored or {}).items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return TargetRepo(
+        root=tmp_path, git_dir=tmp_path / ".git", common_dir=tmp_path / ".git"
+    )
+
+
 def _spec_gaps(
     repo: TargetRepo,
     *,
@@ -203,13 +235,20 @@ def test_g12_a_doc_token_that_cannot_be_located_uniquely_is_a_gap(
         },
     )
     assert _spec_gaps(repo, task_line="(EXTRACTION.md §3.1)") == [
-        "EXTRACTION.md → could not locate the cited file uniquely"
+        "EXTRACTION.md → ambiguous under the repository root "
+        f"{tmp_path}: `a/EXTRACTION.md`, `b/EXTRACTION.md`"
     ]
 
     # A uniquely locatable bare ref asks only that the file locate: no section needed.
     (tmp_path / "b" / "EXTRACTION.md").unlink()
     assert _spec_gaps(repo, task_line="(EXTRACTION.md §3.1)") == []
     assert _spec_gaps(repo, task_line="(EXTRACTION.md)") == []
+
+    # The other cause is a distinct message (G1.4): absent names the root searched.
+    (tmp_path / "a" / "EXTRACTION.md").unlink()
+    assert _spec_gaps(repo, task_line="(EXTRACTION.md)") == [
+        f"EXTRACTION.md → no such file under the repository root {tmp_path}"
+    ]
 
 
 def test_g12_a_doc_section_no_heading_carries_is_a_gap(tmp_path: Path) -> None:
@@ -601,9 +640,15 @@ def test_g12_cited_spec_gap_property(tmp_path: Path) -> None:
                 f"{design_citation} → design.md: §{design_citation.split()[-1]} is empty"
             )
         if not doc_present:
-            expected.append("SPEC.md → could not locate the cited file uniquely")
+            # G1.4 split the old single string: absent and ambiguous are distinct causes.
+            expected.append(
+                f"SPEC.md → no such file under the repository root {case_root}"
+            )
         elif ambiguous:
-            expected.append("SPEC.md → could not locate the cited file uniquely")
+            expected.append(
+                "SPEC.md → ambiguous under the repository root "
+                f"{case_root}: `notes/SPEC.md`, `other/SPEC.md`"
+            )
         elif doc_mode != "bare" and empty_doc:
             expected.append(f"SPEC.md → notes/SPEC.md: §{doc_section} is empty")
 
@@ -1066,3 +1111,432 @@ def test_g13_refusal_has_no_remedy_when_design_md_is_present(
     err = capsys.readouterr().err
     assert "no heading numbered §42.7" in err
     assert "Remedy:" not in err
+
+
+# ---------------------------------------------------------------------------
+# G1.4 — cite a document by path, and report absent apart from ambiguous
+#        (docs/specs/04-workflows.md §8.1, roadmap-format.md §8.2;
+#         docs/specs/08-decisions.md §17 Z76)
+# ---------------------------------------------------------------------------
+
+#: A spec whose filename contains spaces — the shape the backticked path form exists for.
+SPACED_SPEC_PATH = "docs/specs/Intent Parser Output Contract.md"
+
+SPACED_SPEC_FILES = {
+    SPACED_SPEC_PATH: "# Intent Parser Output Contract\n\n## 4.2. Output\n\nProse.\n"
+}
+
+#: The citation as a roadmap detail writes it: one backticked span, then its own `§N`.
+SPACED_SPEC_CITATION = f"**E4.1. Implement Total Defense** (`{SPACED_SPEC_PATH}` §4.2)"
+
+
+def test_g14_a_backticked_path_token_resolves_to_its_own_file(tmp_path: Path) -> None:
+    """A spaced path is one token resolving to that exact repo-relative path (G1.4 req 1).
+
+    Without the path rule the scan recovers only the span's last space-delimited segment
+    (``Contract.md``), which names no file — so a correct citation is reported as
+    unlocatable. The span is also one *non-overlapping* match: the closing backtick is part
+    of it, so the window after it starts there and ``§4.2`` is checked inside the file.
+    """
+    repo = _spec_repo(tmp_path, dict(SPACED_SPEC_FILES))
+
+    tokens = prompt_workflow._citation_tokens(SPACED_SPEC_CITATION)
+    document_tokens = [
+        (start, end, text) for start, end, kind, text in tokens if kind == "document"
+    ]
+    assert document_tokens == [
+        (
+            SPACED_SPEC_CITATION.index("`"),
+            SPACED_SPEC_CITATION.index("`", SPACED_SPEC_CITATION.index("`") + 1) + 1,
+            SPACED_SPEC_PATH,
+        )
+    ]
+    # The window starts after the closing backtick, so the section belongs to that file.
+    position = next(
+        index for index, token in enumerate(tokens) if token[2] == "document"
+    )
+    assert "§4.2" in prompt_workflow._citation_window(
+        SPACED_SPEC_CITATION, tokens, position
+    )
+    # The old basename-only rule would have recovered this tail, and it names nothing.
+    assert prompt_workflow._DOC_TOKEN_RE.findall(SPACED_SPEC_CITATION) == ["Contract.md"]
+    assert not (tmp_path / "Contract.md").exists()
+
+    assert _spec_gaps(repo, task_line=SPACED_SPEC_CITATION) == []
+    # A missing section is exactly one gap naming the *resolved* path.
+    assert _spec_gaps(repo, task_line=f"(`{SPACED_SPEC_PATH}` §4.3)") == [
+        f"{SPACED_SPEC_PATH} → {SPACED_SPEC_PATH}: no heading numbered §4.3"
+    ]
+
+    cited = prompt_workflow._cited_specs(repo, _spec_entry(), SPACED_SPEC_CITATION, "")
+    assert [(item.label, item.relative, item.section, item.cause) for item in cited] == [
+        (SPACED_SPEC_PATH, SPACED_SPEC_PATH, "4.2", None)
+    ]
+    assert prompt_workflow._render_cited_specs(
+        repo, _spec_entry(), SPACED_SPEC_CITATION, ""
+    ) == (f"- {SPACED_SPEC_PATH} → {SPACED_SPEC_PATH} §4.2")
+
+
+def test_g14_a_design_numbered_path_span_yields_one_citation(tmp_path: Path) -> None:
+    """The span's inner `Design 04` never becomes a second, design-channel token (req 1).
+
+    Filtering only the basename tail would leave `Design 04` live: it would both shorten the
+    path token's window (the `§2` would fall into the design token's window) and open a
+    design-channel lookup beside the path. One non-overlapping match removes both.
+    """
+    path = "docs/specs/Design 04 - Story Manager.md"
+    citation = f"**E4.1. Implement Total Defense** (`{path}` §2)"
+    repo = _spec_repo(tmp_path, {path: "# Story Manager\n\n## 2. Story\n\nProse.\n"})
+
+    tokens = prompt_workflow._citation_tokens(citation)
+    assert [(kind, text) for _start, _end, kind, text in tokens] == [("document", path)]
+    # Neither spelling of the inner number opens a design window.
+    assert prompt_workflow._design_windows(citation, tokens, "Design 04") == []
+    assert prompt_workflow._design_windows(citation, tokens, "Design 4") == []
+
+    cited = prompt_workflow._cited_specs(
+        repo, _spec_entry(), citation, "", specs_dir="docs/specs"
+    )
+    assert [(item.label, item.relative, item.section) for item in cited] == [
+        (path, path, "2")
+    ]
+    assert _spec_gaps(repo, task_line=citation, specs_dir="docs/specs") == []
+    # A missing section is one gap naming the path, not a design-channel gap beside it.
+    assert _spec_gaps(
+        repo, task_line=f"(`{path}` §9)", specs_dir="docs/specs"
+    ) == [f"{path} → {path}: no heading numbered §9"]
+
+
+def test_g14_absolute_and_parent_path_tokens_are_refused(tmp_path: Path) -> None:
+    """A bad path is a gap naming it — never a basename search (G1.4 req 3).
+
+    The escape is checked before existence, so a `..` path that really exists outside the
+    root is still refused, and neither refusal is rescued by a same-basename file inside
+    the root: a fallback would turn an absent spaced path into an "ambiguous" tail lookup,
+    the exact confusion this task removes.
+    """
+    root = tmp_path / "root"
+    repo = _spec_repo(
+        root,
+        {
+            "docs/notes/EXTRACTION.md": "# A\n\n## 3.1 Section\n\nProse.\n",
+            "docs/notes/hosts.md": "# Hosts\n\n## 1. One\n\nProse.\n",
+        },
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "EXTRACTION.md").write_text(
+        "# Outside\n\n## 3.1 Section\n\nProse.\n", encoding="utf-8"
+    )
+    absent = f"no such file under the repository root {root}"
+
+    # A path that escapes the root through `..`, even though the file exists.
+    assert _spec_gaps(repo, task_line="(`../outside/EXTRACTION.md` §3.1)") == [
+        f"../outside/EXTRACTION.md → {absent}"
+    ]
+    # An absolute path, even though it exists and its basename matches one file inside.
+    assert _spec_gaps(
+        repo, task_line=f"(`{outside / 'EXTRACTION.md'}` §3.1)"
+    ) == [f"{outside / 'EXTRACTION.md'} → {absent}"]
+    # A repo-relative path whose filename is absent.
+    assert _spec_gaps(repo, task_line="(`docs/specs/Missing Thing.md` §1)") == [
+        f"docs/specs/Missing Thing.md → {absent}"
+    ]
+    # No refusal was a basename fallback: the in-root copy the tail would have matched is
+    # never what the gap names, and a good path beside them still resolves.
+    assert "docs/notes/EXTRACTION.md" not in " ".join(
+        _spec_gaps(repo, task_line=f"(`{outside / 'EXTRACTION.md'}` §3.1)")
+    )
+    assert _spec_gaps(repo, task_line="(`docs/notes/hosts.md` §1)") == []
+
+
+def test_g14_absent_and_ambiguous_are_distinct_messages(tmp_path: Path) -> None:
+    """Two causes, two messages, one rendering each (G1.4 req 5).
+
+    The old single string made an *absent* citation read as an *ambiguous* one; the causes
+    are distinguishable because their repairs are. Both consumers print the identical text
+    for the same fixture because both read the same ``_CitedSpec`` fields.
+    """
+    repo = _spec_repo(tmp_path, {})
+    absent = _spec_gaps(repo, task_line="(EXTRACTION.md §3.1)")
+    assert absent == [
+        f"EXTRACTION.md → no such file under the repository root {tmp_path}"
+    ]
+    assert prompt_workflow._render_cited_specs(
+        repo, _spec_entry(), "(EXTRACTION.md §3.1)", ""
+    ) == f"- {absent[0]}"
+
+    repo = _spec_repo(
+        tmp_path,
+        {
+            "docs/migration/EXTRACTION.md": "# A\n\n## 3.1 Section\n\nProse.\n",
+            "docs/archive/EXTRACTION.md": "# B\n\n## 3.1 Section\n\nProse.\n",
+        },
+    )
+    ambiguous = _spec_gaps(repo, task_line="(EXTRACTION.md §3.1)")
+    assert ambiguous == [
+        "EXTRACTION.md → ambiguous under the repository root "
+        f"{tmp_path}: `docs/archive/EXTRACTION.md`, `docs/migration/EXTRACTION.md`"
+    ]
+    assert prompt_workflow._render_cited_specs(
+        repo, _spec_entry(), "(EXTRACTION.md §3.1)", ""
+    ) == f"- {ambiguous[0]}"
+
+    # The causes travel on the shared dataclass, not in two hand-built strings.
+    cited = prompt_workflow._cited_specs(
+        repo, _spec_entry(), "(EXTRACTION.md §3.1)", ""
+    )
+    assert cited[0].cause == "ambiguous"
+    assert cited[0].candidates == (
+        "docs/archive/EXTRACTION.md",
+        "docs/migration/EXTRACTION.md",
+    )
+    assert ambiguous != absent
+    for message in (absent[0], ambiguous[0]):
+        assert "could not locate the cited file uniquely" not in message
+        assert "could not locate the file uniquely" not in message
+
+
+def test_g14_a_gitignored_cache_copy_is_not_an_ambiguity(tmp_path: Path) -> None:
+    """The basename search enumerates what git keeps, not what the disk holds (req 4).
+
+    A tracked citation plus a gitignored build-cache copy of the same filename is still a
+    unique citation; the ignored copy as the *only* copy is absent, which is the correct
+    reading of "a citation names something the repo has". The ignored file and `.git` are on
+    disk, so the before/after byte snapshot proves the enumeration writes nothing.
+    """
+    repo = _git_spec_repo(
+        tmp_path,
+        {"docs/rules-engine-api.md": "# Rules Engine API\n\n## 1. Contract\n\nProse.\n"},
+        {"cache/rules-engine-api.md": "# A cached second copy.\n"},
+    )
+    assert (tmp_path / "cache" / "rules-engine-api.md").is_file()
+
+    before = _tree_snapshot(tmp_path)
+    assert _spec_gaps(repo, task_line="(rules-engine-api.md §1)") == []
+    assert _spec_gaps(repo, task_line="(rules-engine-api.md §1)") == []
+    # Pure and deterministic on a git-backed tree too: no write, no index churn.
+    assert _tree_snapshot(tmp_path) == before
+
+    # Drop the tracked copy: only the ignored one remains, so git keeps nothing.
+    _run_git(["rm", "-q", "docs/rules-engine-api.md"], tmp_path)
+    assert (tmp_path / "cache" / "rules-engine-api.md").is_file()
+    assert _spec_gaps(repo, task_line="(rules-engine-api.md)") == [
+        f"rules-engine-api.md → no such file under the repository root {tmp_path}"
+    ]
+
+
+def test_g14_the_git_enumeration_keeps_the_pruned_directories_pruned(
+    tmp_path: Path,
+) -> None:
+    """`.git`, `.venv` and `node_modules` stay pruned even for tracked files (req 4).
+
+    Filtering the git list is what makes this hold: gitignore is not consulted for the
+    pruning, so a *tracked* file under a dependency directory cannot become searchable just
+    because the repo commits it.
+    """
+    repo = _git_spec_repo(
+        tmp_path,
+        {
+            "node_modules/vendor.md": "# Vendor\n\n## 1. One\n\nProse.\n",
+            ".venv/lib/dependency.md": "# Dependency\n\n## 2. Two\n\nProse.\n",
+            "docs/real.md": "# Real\n\n## 3. Three\n\nProse.\n",
+        },
+    )
+
+    for token in ("vendor.md", "dependency.md"):
+        assert _spec_gaps(repo, task_line=f"({token} §1)") == [
+            f"{token} → no such file under the repository root {tmp_path}"
+        ]
+    # The same enumeration still finds a file outside the pruned directories, and lists the
+    # tracked `.gitignore` too — the pruning is a directory filter, not a filename one.
+    assert _spec_gaps(repo, task_line="(real.md §3)") == []
+    assert prompt_workflow._git_kept_paths(repo) == [".gitignore", "docs/real.md"]
+
+
+def test_g14_a_present_git_dir_that_cannot_answer_fails_closed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A broken git answer is `[]`, never a walk that re-admits gitignored copies (req 4).
+
+    Only a tree with no git directory at all may fall back to the walk; a working tree whose
+    enumeration fails makes every basename token unlocatable instead.
+    """
+    repo = _git_spec_repo(
+        tmp_path, {"docs/rules-engine-api.md": "# Rules API\n\nProse.\n"}
+    )
+    monkeypatch.setattr(git, "_git_out", lambda *args, **kwargs: (128, "", "boom"))
+
+    assert prompt_workflow._git_kept_paths(repo) == []
+    assert _spec_gaps(repo, task_line="(rules-engine-api.md)") == [
+        f"rules-engine-api.md → no such file under the repository root {tmp_path}"
+    ]
+
+    # A tree with no git directory at all is the one case that walks, with the same pruning.
+    plain_root = tmp_path / "plain"
+    (plain_root / "docs").mkdir(parents=True)
+    (plain_root / "docs" / "a.md").write_text("# A\n\nProse.\n", encoding="utf-8")
+    (plain_root / "node_modules").mkdir()
+    (plain_root / "node_modules" / "pruned.md").write_text(
+        "# Pruned\n", encoding="utf-8"
+    )
+    plain = TargetRepo(
+        root=plain_root, git_dir=plain_root / ".git", common_dir=plain_root / ".git"
+    )
+
+    assert prompt_workflow._git_kept_paths(plain) is None
+    assert _spec_gaps(plain, task_line="(a.md)") == []
+    assert _spec_gaps(plain, task_line="(pruned.md)") == [
+        f"pruned.md → no such file under the repository root {plain_root}"
+    ]
+
+
+def test_g14_the_git_enumeration_is_one_spawn_per_preflight(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The file list is hoisted out of the per-token loop (req 4; AGENTS.md's budget).
+
+    Two document tokens must cost one spawn, not two, and a `Design N`-only entry must cost
+    none at all — the enumeration is skipped when there is no document token, so the
+    unchanged channel pays nothing for this rule.
+    """
+    repo = _git_spec_repo(
+        tmp_path,
+        {"docs/one.md": "# One\n\nProse.\n", "docs/two.md": "# Two\n\nProse.\n"},
+    )
+    real_git_out = git._git_out
+    calls: list[tuple] = []
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return real_git_out(*args, **kwargs)
+
+    monkeypatch.setattr(git, "_git_out", counting)
+
+    assert _spec_gaps(repo, task_line="(one.md two.md)") == []
+    assert len(calls) == 1, calls
+
+    calls.clear()
+    assert _spec_gaps(repo, citations=["Design 9"]) == [
+        "Design 9 → design.md: file not found"
+    ]
+    assert calls == []
+
+
+def test_g14_both_unresolved_causes_refuse_exit_3_before_any_side_effect(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Exit 3 for both causes, named on stderr, with no fetch/run/branch/prompt (req 6).
+
+    The preflight stays pure, local and Pi-free: the refusal happens before any paid stage
+    and before any run directory, so an absent or ambiguous citation still costs seconds.
+    """
+    roadmap = """# Phase 3: Test Phase
+
+## Epic E4: Defensive Combat
+
+- [ ] **E4.1. Target task** (`docs/specs/Missing Thing.md` §2, EXTRACTION.md §3.1)
+  - Done when: the target task is complete.
+"""
+    _make_control_repo(
+        tmp_path,
+        files={
+            "docs/tasks/03 - Test Phase.md": roadmap,
+            "docs/archive/EXTRACTION.md": "# A\n\n## 3.1 Section\n\nProse.\n",
+            "docs/migration/EXTRACTION.md": "# B\n\n## 3.1 Section\n\nProse.\n",
+        },
+    )
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+
+    code = _run_prompt(tmp_path)
+
+    assert code == 3
+    err = capsys.readouterr().err
+    assert (
+        "docs/specs/Missing Thing.md → "
+        f"no such file under the repository root {tmp_path}" in err
+    )
+    assert (
+        "EXTRACTION.md → ambiguous under the repository root "
+        f"{tmp_path}: `docs/archive/EXTRACTION.md`, `docs/migration/EXTRACTION.md`"
+        in err
+    )
+    assert state.list_runs(_runs_root(tmp_path)) == []
+    assert not _task_worktree(tmp_path).exists()
+
+
+#: Pinned seed and run count for the document-citation sweep (AGENTS.md "Tests": pytest
+#: only, no ``hypothesis``, so a reproducible sample is the generator and there is no
+#: shrinking).
+DOC_CITATION_PROPERTY_SEED = 90210
+DOC_CITATION_PROPERTY_RUNS = 24
+
+
+def test_g14_document_citation_resolution_property(tmp_path: Path) -> None:
+    """Seeded property run (seed/runs pinned above): each form resolves independently.
+
+    For each sampled tree the check reports a gap exactly when a cited document is absent or
+    ambiguous — never for a spaced path whose file and section exist, and never for a bare
+    basename that resolves uniquely. The path span always yields exactly one token (no
+    basename tail and no `Design` token), the absent message names the token and the root
+    searched, the ambiguous one names every candidate sorted, and the check is pure and
+    deterministic over the sampled tree.
+    """
+    rng = random.Random(DOC_CITATION_PROPERTY_SEED)
+
+    for case in range(DOC_CITATION_PROPERTY_RUNS):
+        case_root = tmp_path / f"case-{case}"
+        case_root.mkdir(parents=True)
+
+        number = rng.randint(1, 9)
+        spaced = f"docs/specs/Intent Parser Output Contract {number}.md"
+        present = rng.random() < 0.6
+        section_there = rng.random() < 0.5
+        bare_copies = rng.choice((0, 1, 1, 2))
+        files: dict[str, str] = {}
+        if present:
+            heading = f"## {number}.2 Output" if section_there else "## 1. Other"
+            files[spaced] = f"# Spec {number}\n\n{heading}\n\nProse.\n"
+        for index in range(bare_copies):
+            files[f"docs/copies-{index}/SPEC.md"] = (
+                "# Spec\n\n## 3.4 Section\n\nProse.\n"
+            )
+        repo = _spec_repo(case_root, files)
+
+        bare_ref = "SPEC.md §3.4" if rng.random() < 0.5 else "SPEC.md"
+        task_line = f"(`{spaced}` §{number}.2) {bare_ref}"
+        candidates = ", ".join(
+            f"`docs/copies-{index}/SPEC.md`" for index in range(bare_copies)
+        )
+        root = str(case_root)
+
+        expected: list[str] = []
+        if not present:
+            expected.append(f"{spaced} → no such file under the repository root {root}")
+        elif not section_there:
+            expected.append(f"{spaced} → {spaced}: no heading numbered §{number}.2")
+        if bare_copies == 0:
+            expected.append(f"SPEC.md → no such file under the repository root {root}")
+        elif bare_copies > 1:
+            expected.append(
+                f"SPEC.md → ambiguous under the repository root {root}: {candidates}"
+            )
+
+        tokens = prompt_workflow._citation_tokens(task_line)
+        assert [text for _s, _e, kind, text in tokens if kind == "document"] == [
+            spaced,
+            "SPEC.md",
+        ]
+        assert [text for _s, _e, kind, text in tokens if kind == "design"] == []
+
+        before = _tree_snapshot(case_root)
+        gaps = prompt_workflow._spec_feasibility_gaps(repo, _spec_entry(), task_line, "")
+        assert gaps == expected
+        # Pure and deterministic: same answer, no write, no input mutation.
+        assert (
+            prompt_workflow._spec_feasibility_gaps(
+                repo, _spec_entry(), task_line, ""
+            )
+            == gaps
+        )
+        assert _tree_snapshot(case_root) == before
