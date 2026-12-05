@@ -54,10 +54,17 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   exists. A smaller decision the spec leaves to the implementer keeps the `prompt-fixed` label
   the bullet above defines.
 - The sizing rule is part of feasibility, not style: an entry that bundles a temporary-surface
-  retirement, **or** more than two doc/schema/test re-baselines beside its behaviour change, is
-  never authored as one prompt and never rides a `READY` preflight note. Report `blocked: <reason>`
-  naming the split it needs — one entry per deliverable class — because the split is a roadmap
-  edit outside this workflow (design §17 Z13) and only a re-authored entry unblocks a re-run.
+  retirement **with** more than two doc/schema/test re-baselines beside its behaviour change is
+  never authored as one prompt and never rides a `READY` preflight note — a retirement on its own
+  is one deliverable class and is authorable. Count both ways, because the rule is about what is
+  *beside* the change: deleting, or re-baselining, an assertion **about the surface being
+  retired** is part of the retirement and never counts toward the limit (otherwise no retirement
+  could ever be authored as one prompt), while a change to a test, table, drift guard or document
+  that describes **surviving** behaviour is a re-baseline and does count. Enumeration beats a
+  count: the entry names what is deleted and what is re-baselined, so this check re-applies a
+  list rather than a recollection (design §17 Z70). Report `blocked: <reason>` naming the split
+  it needs — one entry per deliverable class — because the split is a roadmap edit outside this
+  workflow (design §17 Z13) and only a re-authored entry unblocks a re-run.
 - IMPORTANT: when you finish writing the task prompt, return exclusively the path to the prompt
   file created — or, when blocked, `blocked: <reason>` — and nothing else.
 

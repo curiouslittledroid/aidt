@@ -1,7 +1,7 @@
 # Chain contract (`aidw run`)
 
 **Status:** design of record for phase 07 (`docs/tasks/07 - Configurable chains.md`). The layer
-this document specifies is built by tasks C2.1–C7.1 of that phase; until C7.1 deletes
+this document specifies is built by tasks C2.1–C7.1b of that phase; until C7.1b deletes
 `aidw/workflows/run.py`, the three historical chains (`task-to-pr`, `review-and-fix`,
 `prompt-to-fix`) remain the compatibility path and are evidence for nothing stated here.
 **Companion documents:** `design.md` §8.6 states the three invariants a chain layer must
