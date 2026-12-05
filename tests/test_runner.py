@@ -351,7 +351,7 @@ def test_postcondition_that_holds_keeps_the_stage_succeeded(
 
 
 def test_unmet_postcondition_fails_the_stage(tmp_path: Path, monkeypatch) -> None:
-    """A zero exit from Pi is not evidence that the stage did its work (design §10)."""
+    """A zero exit from Pi is not evidence that the stage did its work (docs/specs/05-run-state.md §10)."""
 
     record, run, log = _run_with_verify(
         tmp_path, monkeypatch, lambda: "open children still awaiting approval: #5"

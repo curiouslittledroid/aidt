@@ -1,4 +1,4 @@
-"""Git safety helpers (design §13, EXTRACTION.md §3.2).
+"""Git safety helpers (docs/specs/06-configuration.md §13, EXTRACTION.md §3.2).
 
 AIDW enforces a small set of safety rules before it mutates anything: work happens on
 the right branch and unrelated user changes are never overwritten. The read helpers
@@ -61,7 +61,7 @@ _URL_USERINFO = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
 
 
 def _redact_credentials(text: str) -> str:
-    """Strip userinfo from every URL in ``text`` (design §13). Pass-through otherwise."""
+    """Strip userinfo from every URL in ``text`` (docs/specs/06-configuration.md §13). Pass-through otherwise."""
     return _URL_USERINFO.sub(r"\1", text)
 
 
@@ -78,7 +78,7 @@ def fetch(repo: Path, remote: str = "origin", *, timeout: int = 30) -> tuple[boo
     """Fetch ``remote``'s refs non-interactively and report ``(ok, failure reason)``.
 
     Fetching the whole remote (not one refspec) guarantees ``refs/remotes/<remote>/<branch>``
-    is current, which the base-branch preflight depends on (design §8.1). The spawn is
+    is current, which the base-branch preflight depends on (docs/specs/04-workflows.md §8.1). The spawn is
     bounded by ``timeout`` and runs with ``GIT_TERMINAL_PROMPT=0`` so a credential prompt
     fails fast instead of hanging a non-interactive run. A failure returns the remote's
     error kind, never an exception; a timeout counts as a failure.
@@ -121,7 +121,7 @@ def probe_ref(repo: Path, rev: str) -> tuple[bool, str | None]:
     repository) means git could not answer and maps to ``(False, None)``. Without this
     distinction an advisory probe reading :func:`rev_parse` would collapse a failed
     spawn into ``None`` and mistake "git could not answer" for "the ref is absent"
-    (L1.3, design §13 — a blocked run must never blame the run for a branch it did not
+    (L1.3, docs/specs/06-configuration.md §13 — a blocked run must never blame the run for a branch it did not
     create). Never raises: :func:`_git_out` reports spawn failures as exit codes.
     """
     code, out, _ = _git_out(repo, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"])

@@ -1,4 +1,4 @@
-"""Contract tests for the prompt/script inventory (design §7.2, EXTRACTION.md §3.6).
+"""Contract tests for the prompt/script inventory (docs/specs/03-gates-and-prompts.md §7.2, EXTRACTION.md §3.6).
 
 These tests are the executable specification of :mod:`aidw.inventory`'s two halves
 (E7.5):
@@ -152,7 +152,7 @@ def test_required_prompts_include_the_integration_guide_stage() -> None:
 
 
 def test_required_prompts_include_the_fix_commit_stage() -> None:
-    """05-P1.1 (design §17 Z9): the `F5` stage's prompt is a required default.
+    """05-P1.1 (docs/specs/08-decisions.md §17 Z9): the `F5` stage's prompt is a required default.
 
     ``REQUIRED_PROMPTS`` is what makes a rename fail loudly instead of at Pi invocation
     (AGENTS.md "Prompts and agent configs are the product contract"), so the stage the

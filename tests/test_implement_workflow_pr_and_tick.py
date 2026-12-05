@@ -3,8 +3,7 @@
 The I6 PR stage's dispatch and withholding, I7's tick and its pinned no-op, and
 the evidence-green rule that withholds it.
 
-Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 
@@ -80,7 +79,7 @@ def test_full_run_succeeds_and_records_pr(tmp_path: Path, monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Q1.1: an in-scope tester `Fail` withholds I6 and opens no PR (design §8.2 / §17 Z10)
+# Q1.1: an in-scope tester `Fail` withholds I6 and opens no PR (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z10)
 # --------------------------------------------------------------------------- #
 
 

@@ -1,4 +1,4 @@
-"""Human-readable reporting for stages and agent invocations (design §9, §14).
+"""Human-readable reporting for stages and agent invocations (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14).
 
 Workflows print one *stage block* per agent invocation: which stage ran, which model
 answered, how much it cost, and where its output landed. The block is derived from the
@@ -63,7 +63,7 @@ def throughput(record: StageRecord) -> str | None:
 
 
 def timing_line(record: StageRecord) -> str:
-    """``"ai=176.5s tools=183.2s"`` — stage wall time split by activity (design §9.2).
+    """``"ai=176.5s tools=183.2s"`` — stage wall time split by activity (docs/specs/05-run-state.md §9.2).
 
     ``tools`` is ``tool_seconds`` (time Pi spent executing tool calls). ``ai`` is the
     complement of the stage's ``duration_seconds``: model prefill, generation and
@@ -96,7 +96,7 @@ def tool_breakdown_line(breakdown: dict[str, float] | None) -> str:
 
 
 def cost_note(model: str, usage: dict[str, Any] | None) -> str | None:
-    """Warn about token spend with no recorded cost (design §9.2).
+    """Warn about token spend with no recorded cost (docs/specs/05-run-state.md §9.2).
 
     ``None`` when the stage was priced, measured nothing, or runs on a local provider,
     so the note appears only where a zero cost is suspicious rather than true.

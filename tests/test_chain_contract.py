@@ -1,8 +1,8 @@
 """The chain layer's observable contract: messages, exit codes and the dry-run plan (07-C6.2).
 
-These tests are the executable specification of ``docs/chain-contract.md`` **§13 Output**,
+These tests are the executable specification of ``docs/specs/chain-contract.md`` **§13 Output**,
 **§10 Exit codes** and **§11 CLI surface** for the chain engine
-(:mod:`aidw.workflows.chain`) — implementing design §17 **Z66** and recorded by **Z67**.
+(:mod:`aidw.workflows.chain`) — implementing docs/specs/08-decisions.md §17 **Z66** and recorded by **Z67**.
 
 One section per §10 row, in the table's order, each asserting the returned code **and** the
 exact line(s) on the exact stream:
@@ -735,7 +735,7 @@ REST_OF_THE_TABLE: frozenset[str] = frozenset(
 
 def _section_13_cells() -> list[str]:
     """§13's table's line cells, in table order — the contract's placeholder notation."""
-    text = (toolkit_root() / "docs/chain-contract.md").read_text(encoding="utf-8")
+    text = (toolkit_root() / "docs/specs/chain-contract.md").read_text(encoding="utf-8")
     start = text.index("## 13. Output")
     end = text.index("## Related documents", start)
     cells: list[str] = []
@@ -759,7 +759,7 @@ def _cell_pattern(cell: str) -> re.Pattern[str]:
 
     The table is written in placeholder notation — a markdown single-backtick span cannot
     carry backticks — so backticks are stripped from both sides before matching and the
-    literal bytes are :data:`MESSAGES`' own (design §17 Z66).
+    literal bytes are :data:`MESSAGES`' own (docs/specs/08-decisions.md §17 Z66).
     """
     text = re.sub(r"<[^<>]+>", _PLACEHOLDER, cell.replace("`", ""))
     text = text.replace("…", _ELISION)

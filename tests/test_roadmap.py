@@ -1,7 +1,7 @@
-"""Tests for roadmap parsing (``aidw/roadmap.py``, design §11, roadmap-format.md).
+"""Tests for roadmap parsing (``aidw/roadmap.py``, docs/specs/05-run-state.md §11, roadmap-format.md).
 
 The complete roadmap body these tests parse is **not** inline. Since E5.4 the canonical
-example is the fenced block in ``docs/roadmap-format.md`` §9 and it is read from the doc's
+example is the fenced block in ``docs/specs/roadmap-format.md`` §9 and it is read from the doc's
 current bytes on every run through ``tests/conftest.py``'s ``roadmap_example`` fixture, so
 the doc and the parser cannot drift (EXTRACTION.md §3.7). The inline bodies that remain —
 ``OTHER_FIXTURE``, ``PROPERTY_BODY`` and the synthetic filenames — are *selection
@@ -45,7 +45,7 @@ def test_derive_epic() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The canonical example (docs/roadmap-format.md §9), through parse_file
+# The canonical example (docs/specs/roadmap-format.md §9), through parse_file
 # --------------------------------------------------------------------------- #
 
 

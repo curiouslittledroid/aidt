@@ -1,6 +1,6 @@
 """Prompt workflow: run identity, branch/worktree setup, and the worktree lock.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ def test_prompt_workflow_real_run_records_run_identity(
     assert latest.config_schema_version == expected_config_schema_version == 1
     assert latest.config_hash == expected_config_hash
     assert latest.config_hash.startswith("sha256:")
-    # Additive at the same state schema (design §9.2's precedent).
+    # Additive at the same state schema (docs/specs/05-run-state.md §9.2's precedent).
     assert latest.schema_version == state.SCHEMA_VERSION
 # ---------------------------------------------------------------------------
 # Branch setup: EXTRACTION.md §3.2/§3.4 — the worktree is Python-created before P1
@@ -136,7 +136,7 @@ def test_full_run_creates_one_worktree_keeps_control_clean_and_commits_only_prom
     assert fake.repo_roots[1:] and all(root == worktree for root in fake.repo_roots[1:])
     # The control worktree stays on the base branch and clean — the `READY` preflight report
     # is moved out of it into the task worktree (07-C8.2 req 1) — and the one commit is on
-    # the task branch only, touching exactly the two paths this run owns (design §13): the
+    # the task branch only, touching exactly the two paths this run owns (docs/specs/06-configuration.md §13): the
     # reviewed prompt and its preflight report.
     assert git.current_branch(tmp_path) == "main"
     assert git.status_short(tmp_path) == ""

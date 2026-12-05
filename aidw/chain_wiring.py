@@ -1,7 +1,7 @@
-"""The one ``workflows=`` mapping the chain layer injects (07-C3.3, design §17 Z44 (d)).
+"""The one ``workflows=`` mapping the chain layer injects (07-C3.3, docs/specs/08-decisions.md §17 Z44 (d)).
 
 :func:`aidw.chain_registry.load_chains` validates every ``workflow`` step's ``args:`` keys
-against that workflow's real ``run()`` signature (``docs/chain-contract.md`` §4.2), so it
+against that workflow's real ``run()`` signature (``docs/specs/chain-contract.md`` §4.2), so it
 needs a name → module mapping. It cannot build one itself: ``chain_registry`` may import no
 workflow module (the workflows import the config/runner layer, so that direction cycles),
 and its import set is pinned by test. The mapping therefore lives here — one neutral module

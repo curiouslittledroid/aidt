@@ -1,5 +1,5 @@
 """Neutrality and blocked-bash contracts for the shipped agent guidance (E7.4,
-EXTRACTION.md §4.3; 05-O1.1, design §5.5).
+EXTRACTION.md §4.3; 05-O1.1, docs/specs/02-architecture.md §5.5).
 
 Executable half of §6 E7.4: every file in ``agents/*/AGENTS.md`` is agent context shipped to Pi
 for **any** target repo, so none of them may name a product, a package manager, or a product
@@ -38,7 +38,7 @@ guard that must stay quiet.
 5. *Reachability is not content.* ``aidw agents validate --strict`` only proves each config's
    ``agents_md:`` file exists and reads, so the blocked-bash hard-deny guidance a stage needs
    when Pi answers ``Blocked bash command with unapproved operations`` is pinned by its own
-   content sweep over the same glob (05-O1.1, design §5.5).
+   content sweep over the same glob (05-O1.1, docs/specs/02-architecture.md §5.5).
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ STAGE_REFERENCES: dict[str, tuple[str, ...]] = {
 #: either string, so without this tuple the core drop of E7.4 would go untested.
 DROPPED_STAGES = ("/update-traceability", "/update-architecture")
 
-#: 05-O1.1 / design §5.5: Pi's real tool result for an operation the bash allowlist refused.
+#: 05-O1.1 / docs/specs/02-architecture.md §5.5: Pi's real tool result for an operation the bash allowlist refused.
 #: Quoted verbatim from the roadmap entry, because a close reword would not match the block
 #: the agent actually sees.
 BLOCKED_BASH_PHRASE = "Blocked bash command with unapproved operations"
@@ -658,7 +658,7 @@ def test_fixer_guidance_matches_the_bounded_batch_contract() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 05-O1.1: the blocked-bash hard-deny contract (design §5.5)
+# 05-O1.1: the blocked-bash hard-deny contract (docs/specs/02-architecture.md §5.5)
 # --------------------------------------------------------------------------- #
 
 
@@ -671,7 +671,7 @@ def test_the_blocked_bash_property_seed_is_pinned() -> None:
 
 @pytest.mark.parametrize("name", sorted(_iter_agents()))
 def test_every_agents_guidance_teaches_the_blocked_bash_contract(name: str) -> None:
-    """05-O1.1 / design §5.5: every shipped guidance file carries the three behaviours.
+    """05-O1.1 / docs/specs/02-architecture.md §5.5: every shipped guidance file carries the three behaviours.
 
     Pi answers a denied operation with ``Blocked bash command with unapproved operations``;
     a file without the verbatim phrase cannot recognise the block, and one without the

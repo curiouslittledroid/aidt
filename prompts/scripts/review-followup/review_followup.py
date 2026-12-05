@@ -15,7 +15,7 @@ What this script does NOT do: decide whether the code work is done. ``fixed`` an
 ``close`` are separate, explicit calls that a caller makes only after the work has
 met its acceptance checks. Nothing here is ever chained automatically.
 
-Since 05-P1.2 (design §8.4, §17 Z9) ``aidw fix`` does not close an issue while it
+Since 05-P1.2 (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9) ``aidw fix`` does not close an issue while it
 fixes it: ``F5 commit-and-push`` must first push a tree containing the fix, and the
 workflow then runs ``close --issue N --body-file <path>`` for each issue it recorded.
 ``fixed`` keeps its in-stage contract (selection plus the same close tail) for callers
@@ -253,7 +253,7 @@ def cmd_select(args: ParsedArgs) -> int:
     assert_processable(context, args.allow_branch_mismatch)
     parent = find_single_parent(context.repo, context.pr.url)
     children = load_children(context.repo, parent)
-    # 05-B1.1 (design §8.4): the JSON shape keys on the **flag**, never on the value, so an
+    # 05-B1.1 (docs/specs/04-workflows.md §8.4): the JSON shape keys on the **flag**, never on the value, so an
     # explicit `--limit 1` is a one-element array and an absent `--limit` keeps today's
     # single object. The object-to-batch normalisation lives only in this branch, which is
     # why `start`, `fixed` and the approval round keep reading a single object.
@@ -377,7 +377,7 @@ def read_closing_body(args: ParsedArgs) -> str:
 def apply_close(
     context: Context, target: ChildIssue, plan: ClosePlan, body: str, args: ParsedArgs
 ) -> int:
-    """The one close tail shared by ``fixed`` and ``close`` (05-P1.2, design §8.4).
+    """The one close tail shared by ``fixed`` and ``close`` (05-P1.2, docs/specs/04-workflows.md §8.4).
 
     Both commands must answer the same questions exactly once: is this issue safe to
     close, does it still need the exact ``Status: fixed`` marker, and did the write
@@ -473,7 +473,7 @@ def cmd_close(args: ParsedArgs) -> int:
     """Post the exact ``Status: fixed`` comment and close one **named** issue.
 
     This is P1.2's deferred close: ``aidw fix`` runs it only after ``F5
-    commit-and-push`` has verified that the fix reached the PR (design §8.4, §17 Z9), so
+    commit-and-push`` has verified that the fix reached the PR (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9), so
     a closed issue always means "pushed", never "the agent said so".
 
     ``--issue`` is required and is the **only** selector. The just-fixed child is not

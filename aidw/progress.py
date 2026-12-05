@@ -1,4 +1,4 @@
-"""Live progress for a running Pi stage (design §9.3, §14).
+"""Live progress for a running Pi stage (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14).
 
 A stage can run for minutes, and until it finishes AIDW otherwise prints nothing.
 Pi streams its ``--mode json`` events as it works, so AIDW re-uses the transcript it

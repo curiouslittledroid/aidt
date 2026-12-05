@@ -1,4 +1,4 @@
-"""Contract and property tests for the roadmap tick (H3.1, design §8.2).
+"""Contract and property tests for the roadmap tick (H3.1, docs/specs/04-workflows.md §8.2).
 
 The tick is one checkbox in one file, and it is a **completion claim**: a wrong flip
 advances ``aidw tasks --next`` past open work. Three pieces make it honest, and this module
@@ -25,7 +25,7 @@ write-targets, and :func:`...roadmap_tick_evidence` recomputes the tree with
 ``tree_identity``'s **default** base, so the identity matches the one ``aidw gate run``
 recorded.
 
-No Pi model is involved (design §15): the pure helpers are called directly, and the
+No Pi model is involved (docs/specs/07-quality.md §15): the pure helpers are called directly, and the
 workflow's own helpers are driven with a real ``RunState``/``RunLogger`` in a temporary run
 directory. The workflow-level exit codes and stage plan are pinned in
 ``tests/test_implement_workflow.py``.
@@ -191,7 +191,7 @@ def test_verification_fails_when_nothing_flipped() -> None:
 
 
 def test_verification_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No I/O, and neither input is mutated (design §15)."""
+    """No I/O, and neither input is mutated (docs/specs/07-quality.md §15)."""
     before = BEFORE
     after = _flip(BEFORE)
     before_repr, after_repr = repr(before), repr(after)
@@ -552,7 +552,7 @@ def test_outcomes_for_another_tree_are_ignored_in_both_directions() -> None:
 
 
 def test_the_condition_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No I/O, and neither the outcome list nor its rows are mutated (design §15)."""
+    """No I/O, and neither the outcome list nor its rows are mutated (docs/specs/07-quality.md §15)."""
     outcomes = [_outcome("build"), _outcome("suite", status=FAILED)]
     before = [(row.key, row.tree, row.status) for row in outcomes]
 
@@ -773,7 +773,7 @@ def test_property_evidence_seed_and_run_count_are_pinned() -> None:
     assert sum(1 for _, statuses, tree in EVIDENCE_CASES if tree is None) == 1
 
 
-# ── The recorded verdict rule (design §8.2) ─────────────────────────────────────────
+# ── The recorded verdict rule (docs/specs/04-workflows.md §8.2) ─────────────────────────────────────────
 #
 # H3.2 withholds a tick behind a red gate. PR #282 showed the remaining gap: every gate was
 # green and the task's own build-results document concluded its Done-when was unmet, so the

@@ -8,12 +8,12 @@ recording every stage, gate and cost.
 
 The toolkit is installed once from a tag and never vendored into the repository it works on:
 the **toolkit root** and the **target repo root** are two distinct roots, never
-interchangeable (design.md §1.1).
+interchangeable (docs/specs/01-overview.md §1.1).
 
 The repository is `aidt`; the package and CLI are `aidw` — see
 [Repository, naming, and provenance](#repository-naming-and-provenance).
 
-The authoritative design is [`design.md`](./design.md). This README is both the quickstart
+The authoritative design is [`docs/specs/`](./docs/specs/index.md). This README is both the quickstart
 and the operator guide.
 
 > **Not yet implemented.** [`EXPLICIT-RESOURCES.md`](./EXPLICIT-RESOURCES.md) describes the
@@ -184,7 +184,7 @@ approval decisions can be applied on their own.
 | Valid agent configs in the toolkit | `aidw agents validate --strict` |
 
 Run every `aidw` command from the control worktree `main/`: the target repo is auto-detected
-via git from the working directory, and `--repo <path>` overrides it (design.md §1.1, F6).
+via git from the working directory, and `--repo <path>` overrides it (docs/specs/01-overview.md §1.1, F6).
 
 `aidw doctor` exits `0` when nothing **fails** (warnings — e.g. a dirty tree — are fine).
 Fix any `FAIL` before starting a workflow.
@@ -228,7 +228,7 @@ plans the stages from any branch without those preconditions. From there the wor
 
 Every workflow is atomic, resumable where noted, and records state under
 `<state root>/<repo-slug>/runs/<run-id>/` — the state root is outside every worktree, so
-pruning a worktree can never delete a run (design.md §9.1). `<run-id>` is
+pruning a worktree can never delete a run (docs/specs/05-run-state.md §9.1). `<run-id>` is
 `<utc-stamp>-<task-or-pr>-<workflow>` — for example
 `20261022T073150Z-03.1-A2-implement`, so several runs of one task are distinguishable by name
 (`-prompt`, `-implement`, `-review`, `-fix`, `-approve`). All support `--dry-run` (no Pi, no writes; `fix --dry-run` still
@@ -269,7 +269,7 @@ fragment, behind those decisions. A `NEEDS A DECISION FIRST` verdict refuses to 
 naming the report), `BLOCKED` refuses exit 3, and a report AIDT cannot read mechanically refuses
 exit 3 with every defect listed; on `READY` the report moves into the task worktree and is
 committed with the reviewed prompt, and a move that cannot happen blocks the run at exit 3
-rather than commit a prompt without it (design §8.1, §17 Z61). The report stays uncommitted in
+rather than commit a prompt without it (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61). The report stays uncommitted in
 the control worktree on every refusal — it is regenerable, so remove a stale one before
 re-running.
 
@@ -277,7 +277,7 @@ A prompt whose cited sources leave an owner decision open carries a named
 **`Open decisions (blocking)`** section instead of a guess — the decision, its options and a
 recommended default. That section is a contract with `implement`, which refuses to start while
 it is present (exit 2): an unattended run cannot stop and ask, so the answer belongs in
-`Requirements` and the section is then deleted (design §17 Z59). The planning side now settles
+`Requirements` and the section is then deleted (docs/specs/08-decisions.md §17 Z59). The planning side now settles
 those decisions first: the author cites the preflight report's settled decisions into
 `Requirements`, so a prompt that still carries the section is a mistake, not the normal path.
 
@@ -330,7 +330,7 @@ aidw implement docs/task-prompts/03-E4.1-prompt.md --resume --from test
 
 The tester's verdict is the one thing a resume **re-judges**: `I2` records the content tree it
 judged (`state.pr["test_verdict_tree"]`), so a resume whose tree changed since that `Fail` — a
-later stage wrote the `design.md` row the tester was waiting on, or you fixed the finding by
+later stage wrote the `docs/specs/` row the tester was waiting on, or you fixed the finding by
 hand — re-runs `I2` instead of re-stating a verdict whose subject is gone. A `Pass` clears the
 earlier criteria, so `test_verdict` and `test_failing_criteria` in `runs/<id>/state.json` always
 describe the current decision, and a withheld PR prints the reason plus `--from test`.
@@ -351,7 +351,7 @@ Runs the read-only `/code-review` prompt (a reviewer model, fresh session), extr
 findings into a manifest, and — when there are findings — runs
 `/review-findings-to-github` to create the parent + child issues through the bundled
 publisher script. Publishing is **ungated**: the human decision happens on GitHub before
-`aidw fix` (design §6, E2).
+`aidw fix` (docs/specs/03-gates-and-prompts.md §6, E2).
 
 ```bash
 aidw review --pr 42 --dry-run   # plan R1/R2 + print the publisher argv
@@ -366,7 +366,7 @@ verdict, an ambiguous verdict, or a finding that will not parse into a manifest 
 findings are recorded under `<run-id>/artifacts/findings.json`, but nothing is published.
 
 AIDT never calls a mutating `gh` command. GitHub writes only ever go through the bundled
-Python scripts under `prompts/scripts/review-followup/` in the toolkit root (design §13).
+Python scripts under `prompts/scripts/review-followup/` in the toolkit root (docs/specs/06-configuration.md §13).
 
 ### `aidw approve-followups` — approve review follow-up issues
 
@@ -481,9 +481,9 @@ prompt-to-fix
 ```
 
 The vocabulary a chain is written in is the contract's, not this guide's:
-[`docs/chain-contract.md`](./docs/chain-contract.md)
+[`docs/specs/chain-contract.md`](./docs/specs/chain-contract.md)
 §3 for the three step types and §5 for the tokens, and
-[`docs/workflow-stages.md`](./docs/workflow-stages.md#chains-aidw-run) for the reference tables.
+[`docs/specs/workflow-stages.md`](./docs/specs/workflow-stages.md#chains-aidw-run) for the reference tables.
 
 **2. List what is configured.**
 
@@ -528,7 +528,7 @@ prints its line when that step runs:
 chain:  auto-approving `approve-followups` for step `fix` (recorded as `--skip-gates approve-followups`)
 ```
 
-That is the **only** gate a chain may approve by config (design §8.6 I1). The three protected
+That is the **only** gate a chain may approve by config (docs/specs/04-workflows.md §8.6 I1). The three protected
 gates keep their human semantics — `review-and-fix` declares `approve-fix-pr: ask` on purpose —
 and widening that boundary is the repo-wide `allow_unattended_gates: true` line `aidw doctor`
 warns about. On the workflow command, `aidw fix --pr 42 --deny-gates approve-followups` still
@@ -656,7 +656,7 @@ aidw exec --agent code-reviewer --prompt tests/fixtures/noop.md --label smoke
 ```
 
 Run artifacts land under `<state root>/<repo-slug>/runs/<utc-stamp>-<task-or-pr>-<workflow>/`,
-never inside a working tree (design.md §9.1; [Workflows](#workflows) has the run-id shape):
+never inside a working tree (docs/specs/05-run-state.md §9.1; [Workflows](#workflows) has the run-id shape):
 `state.json`, `run.log`,
 `prompts/<stage>.rendered.md`, `stages/<stage>.jsonl` (the raw Pi event stream) with its
 `.out.txt` and `.meta.json` siblings, and `artifacts/`. `state.json` starts with a `totals`
@@ -839,7 +839,7 @@ terminal, not an auto-approval for a script, so `--yes` remains the way through 
 | `verdict: ambiguous` / run `blocked` | The model did not end with a clear verdict. Inspect `stages/<stage>.out.txt`, re-run, or set a stronger reviewer model. |
 | `prompts check` fails | A required prompt/script is missing, or a file references `.pi/prompts`. Fix the file or the inventory in `aidw/inventory.py`. |
 | `gh` errors in review/fix | `gh auth status`; the PR must be **OPEN** and target `main`. |
-| `Unknown JSON field: "subIssues"` in a review/fix stage | A stale or shadowed `gh` is first on `PATH`: the review-followup scripts read native `subIssues`/`parent` fields, and sub-issues need `gh` ≥ 2.94.0. `aidw doctor` **FAILs** this as `gh version` before any stage starts; upgrade `gh`, and run `which -a gh` to find the shadowing binary (design.md §12.4). |
+| `Unknown JSON field: "subIssues"` in a review/fix stage | A stale or shadowed `gh` is first on `PATH`: the review-followup scripts read native `subIssues`/`parent` fields, and sub-issues need `gh` ≥ 2.94.0. `aidw doctor` **FAILs** this as `gh version` before any stage starts; upgrade `gh`, and run `which -a gh` to find the shadowing binary (docs/specs/06-configuration.md §12.4). |
 | `Refusing to run: … is itself a registered worktree` (**`clone-of-a-worktree`**) | `main/` is a plain clone with worktrees hanging off it, so run state would land inside a prunable tree. `aidw/layout.py:check_layout` refuses to run, and `aidw doctor` **FAILs** the `control worktree` check with the re-bootstrap commands. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
 | `'<path>' is a bare repository: it has no working tree` (**the bare directory as the target**) | You are running inside `bare.git`. Run every command from the control worktree `main/`; `aidw doctor` **FAILs** the `target repo` check, and the refusal prints the `git worktree add ../main main` line to run. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
 | `fatal: '<branch>' is already checked out at '<path>'` (**creating the branch on `main`, then moving it**) | git allows one checkout per branch, so a branch checked out in `main/` cannot be checked out in a worktree. Let `aidw prompt` create the task branch and its worktree — no `aidw doctor` check covers this one. See [Supported and rejected layouts](#supported-and-rejected-layouts). |
@@ -854,7 +854,7 @@ terminal, not an auto-approval for a script, so `--yes` remains the way through 
 
 The toolkit repo is self-contained: everything the toolkit needs at runtime is inside the
 installed package plus the three repo-root sibling directories that ship in the wheel, and
-everything else is development-time. [`design.md` §3](./design.md) is the authority for the
+everything else is development-time. [`docs/specs/01-overview.md` §3](./docs/specs/01-overview.md) is the authority for the
 full tree and for the runtime/development split — this is the same tree, annotated for an
 operator:
 
@@ -865,9 +865,10 @@ aidt/                          # toolkit root
 ├── agent-configs/             # default agent configs (a target repo may shadow them)
 ├── agents/                    # default per-agent AGENTS.md / SYSTEM.md fragments
 ├── docs/                      # contract docs, this repo's roadmap, task prompts, results
+│   └── specs/                 # the design of record, split by section (+ its contracts)
+├── design.md                  # pointer to docs/specs/ (kept so old links still land)
 ├── tests/                     # pytest
 ├── fixtures/target-repo/      # a fixture target repo used by the interface tests
-├── design.md                  # design of record
 ├── README.md                  # this operator guide
 ├── pyproject.toml             # uv-managed; hatchling build; `aidw` console script
 ├── uv.lock
@@ -875,20 +876,20 @@ aidt/                          # toolkit root
 ```
 
 Nothing generated is written into the toolkit repo or into a target repo: runs, locks and
-caches live in the state root (design.md §3.3, §9.1). Machine-local content is gitignored and
+caches live in the state root (docs/specs/01-overview.md §3.3, docs/specs/05-run-state.md §9.1). Machine-local content is gitignored and
 never committed — `.venv/`, `.pytest_cache/`, and the `.aidw/` state directory a single
-checkout resolves inside its own tree (design.md §9.1's warned case).
+checkout resolves inside its own tree (docs/specs/05-run-state.md §9.1's warned case).
 
 ### Documentation
 
 Four shipped contracts are the reference for what AIDT reads around a target repo:
 
-- [`docs/target-repo-config.md`](./docs/target-repo-config.md) — the `<target>/aidw/config.yaml`
+- [`docs/specs/target-repo-config.md`](./docs/specs/target-repo-config.md) — the `<target>/aidw/config.yaml`
   contract: every field, its type, its default, its provenance and the worked examples.
-- [`docs/workflow-stages.md`](./docs/workflow-stages.md) — every stage of every workflow: its
+- [`docs/specs/workflow-stages.md`](./docs/specs/workflow-stages.md) — every stage of every workflow: its
   agent, prompt, arguments, conditions and context, the loops, the gates, and how to declare
   stages. Its tables are pinned to `aidw/stage_registry.py` by a test.
-- [`docs/roadmap-format.md`](./docs/roadmap-format.md) — the roadmap format AIDT owns, with the
+- [`docs/specs/roadmap-format.md`](./docs/specs/roadmap-format.md) — the roadmap format AIDT owns, with the
   canonical worked example the parser tests read.
 - [`docs/releasing.md`](./docs/releasing.md) — the tag-based release process, the two install
   forms, and how a target repo pins and upgrades `requires_toolkit`.
@@ -903,7 +904,7 @@ first change.
 
 [`FAQ.md`](./FAQ.md) is the human-only "where do I find that?" index: short answers, the
 document map, and links to the long-form explainers in [`docs/faq/`](./docs/faq/). It is a map,
-not a contract — `design.md` and the documents above win where they disagree.
+not a contract — `docs/specs/` and the documents above win where they disagree.
 
 ## Development
 
@@ -922,7 +923,7 @@ uv run aidw prompts check
 If `uv` is not on your `PATH`, invoke it by full path (e.g. `~/.local/bin/uv`), or run the
 console script from the managed environment: `.venv/bin/aidw doctor`.
 
-`pytest` is the only verification (design.md §15), and this repository has its own CI:
+`pytest` is the only verification (docs/specs/07-quality.md §15), and this repository has its own CI:
 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs `uv sync --frozen`, then
 `uv run --frozen pytest` and `uv run aidw doctor` on every push and PR. CI installs Pi first.
 `uv.lock` is committed and CI is frozen, so adding a dependency means editing

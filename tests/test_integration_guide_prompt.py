@@ -1,4 +1,4 @@
-"""Contract tests for the `I9` integration-test-guide prompt (X1.2; design §§8.2, 17 Z6).
+"""Contract tests for the `I9` integration-test-guide prompt (X1.2; docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z6).
 
 ``prompts/write-integration-test-guide.md`` is the executable specification of the human-run
 integration-test stage: it owns exactly one artifact, derives every scenario from the build

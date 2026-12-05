@@ -40,7 +40,7 @@ def test_release_doc_describes_the_pin_refusal_and_deliberate_upgrade() -> None:
     assert "refuses to run" in text
     assert 'requires_toolkit: ">=99.0.0"' in text
     assert "schema_version" in text
-    assert "docs/target-repo-config.md" in text
+    assert "docs/specs/target-repo-config.md" in text
     assert "Upgrade deliberately" in text
     assert "Only after they pass, bump" in text
     assert "`requires_toolkit` to the release you just verified" in text

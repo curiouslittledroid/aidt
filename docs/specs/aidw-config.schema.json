@@ -16,12 +16,12 @@
     },
     "max_revisions": {
       "type": "integer",
-      "description": "Revision budget for the prompt workflow (design.md §12). The toolkit's default is applied by E3.2."
+      "description": "Revision budget for the prompt workflow (docs/specs/06-configuration.md §12). The toolkit's default is applied by E3.2."
     },
     "gates_heading": {
       "type": "string",
       "minLength": 1,
-      "description": "C1.2 (design §7.3 step 4): the extra heading line that introduces the target's gate commands in AGENTS.md or aidw/conventions.md, in addition to `## Gates` and `## Gate commands`. The value is the full heading line including its `## ` prefix, matched verbatim by prefix — for example `## Verification gates`. Optional and unset by default; an empty string is an error."
+      "description": "C1.2 (docs/specs/03-gates-and-prompts.md §7.3 step 4): the extra heading line that introduces the target's gate commands in AGENTS.md or aidw/conventions.md, in addition to `## Gates` and `## Gate commands`. The value is the full heading line including its `## ` prefix, matched verbatim by prefix — for example `## Verification gates`. Optional and unset by default; an empty string is an error."
     },
     "repo": {
       "type": "object",
@@ -66,12 +66,12 @@
     },
     "chains": {
       "type": "object",
-      "description": "C3.1 (design §17 Z38/Z40, docs/chain-contract.md §3): configured `aidw run` chains, keyed by chain name, so the map itself stays repo-defined while every object below it is fixed. Requires schema_version 2 (C2.2). The shape is `aidw/chain_registry.py`'s: `chain`/`chainInput` and the three per-type step objects below are the rules C3.1 enforces, and a violation is one load-time `Issue` on the value's dotted path.",
+      "description": "C3.1 (docs/specs/08-decisions.md §17 Z38/Z40, docs/specs/chain-contract.md §3): configured `aidw run` chains, keyed by chain name, so the map itself stays repo-defined while every object below it is fixed. Requires schema_version 2 (C2.2). The shape is `aidw/chain_registry.py`'s: `chain`/`chainInput` and the three per-type step objects below are the rules C3.1 enforces, and a violation is one load-time `Issue` on the value's dotted path.",
       "additionalProperties": { "$ref": "#/$defs/chain" }
     },
     "allow_unattended_gates": {
       "type": "boolean",
-      "description": "C3.4 (design §17 Z34/Z47, docs/chain-contract.md §7.3): the repo-wide lever that licenses a chain step's `gates:` policy to set `approve` on the three protected gates (`approve-task-prompt`, `approve-implementation-pr`, `approve-fix-pr`); `approve-followups` never needs it. Requires schema_version 2, like `chains:`. Declared-only: absent means the default is not to license them, it is never resolved, and it does not appear in `aidw config show` or `config_hash`. A non-boolean value is a load error naming the field. `aidw doctor` reports one WARN per approving (chain, gate) and C5.3 refuses such an approval at load when this is not `true`."
+      "description": "C3.4 (docs/specs/08-decisions.md §17 Z34/Z47, docs/specs/chain-contract.md §7.3): the repo-wide lever that licenses a chain step's `gates:` policy to set `approve` on the three protected gates (`approve-task-prompt`, `approve-implementation-pr`, `approve-fix-pr`); `approve-followups` never needs it. Requires schema_version 2, like `chains:`. Declared-only: absent means the default is not to license them, it is never resolved, and it does not appear in `aidw config show` or `config_hash`. A non-boolean value is a load error naming the field. `aidw doctor` reports one WARN per approving (chain, gate) and C5.3 refuses such an approval at load when this is not `true`."
     },
     "github": {
       "type": "object",
@@ -229,7 +229,7 @@
         "cwd": {
           "type": "string",
           "enum": ["control_worktree", "task_worktree", "pr_worktree"],
-          "description": "Required (design §17 Z58): the worktree the process runs in and the base its `artifacts` resolve under. An undeclared `cwd` is an exit-2 issue on `chains.<chain>.steps[i].cwd`, never a default."
+          "description": "Required (docs/specs/08-decisions.md §17 Z58): the worktree the process runs in and the base its `artifacts` resolve under. An undeclared `cwd` is an exit-2 issue on `chains.<chain>.steps[i].cwd`, never a default."
         },
         "env": {
           "type": "object",
@@ -248,7 +248,7 @@
         },
         "artifacts": {
           "type": "object",
-          "description": "Declared `{<name>: <relpath>}` artifacts, resolved against the step's `cwd` and exposed to later steps as typed `path` `<step>.output.<name>` tokens (contract §3.3). Each value is a non-empty relative path **inside** `cwd`: an absolute value or one with a `..` component is an exit-2 issue on `chains.<chain>.steps[i].script.artifacts.<name>` (design §17 Z57 (b)). Each name must be name-shaped, because it is the key of a `<step>.output.<name>` token (§3.3, §5.2; design §17 Z58).",
+          "description": "Declared `{<name>: <relpath>}` artifacts, resolved against the step's `cwd` and exposed to later steps as typed `path` `<step>.output.<name>` tokens (contract §3.3). Each value is a non-empty relative path **inside** `cwd`: an absolute value or one with a `..` component is an exit-2 issue on `chains.<chain>.steps[i].script.artifacts.<name>` (docs/specs/08-decisions.md §17 Z57 (b)). Each name must be name-shaped, because it is the key of a `<step>.output.<name>` token (§3.3, §5.2; docs/specs/08-decisions.md §17 Z58).",
           "propertyNames": {
             "pattern": "^[^$<>|(){}+*,\"'` \\t]+$"
           },
@@ -318,7 +318,7 @@
         "thinking": {
           "type": "string",
           "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-          "description": "Per-stage thinking level (design §5.1), applied for this stage only (E4.6)."
+          "description": "Per-stage thinking level (docs/specs/02-architecture.md §5.1), applied for this stage only (E4.6)."
         },
         "timeout_seconds": {
           "type": "integer",
@@ -330,7 +330,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Repo-relative path prefixes a when=paths-changed stage must touch to run (S1.1, design §12.2). Optional; absent or empty means unconditional."
+          "description": "Repo-relative path prefixes a when=paths-changed stage must touch to run (S1.1, docs/specs/06-configuration.md §12.2). Optional; absent or empty means unconditional."
         }
       }
     },

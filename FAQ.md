@@ -5,7 +5,7 @@
 > **not** a spec, not a convention, and not part of the documentation stack below.
 >
 > **Rules of engagement.**
-> - If this file disagrees with `design.md`, `AGENTS.md`, or a shipped contract under `docs/`,
+> - If this file disagrees with `docs/specs/`, `AGENTS.md`, or a shipped contract under `docs/`,
 >   **they win** — and then fix this file.
 > - Agents should not read this as task input. It is a map for the human, not a source of
 >   truth. Stage prompts come from `prompts/`, never from here.
@@ -29,12 +29,12 @@
 
 | If you want to… | Read |
 |---|---|
-| Understand what this project *is* | [`README.md`](README.md) §top, then [`design.md`](design.md) §1 |
+| Understand what this project *is* | [`README.md`](README.md) §top, then [`docs/specs/`](docs/specs/) §1 |
 | Change the toolkit | [`AGENTS.md`](AGENTS.md) — conventions, gates, style, "never do" list |
-| Know the authoritative design of a behaviour | [`design.md`](design.md) — and its §17 resolved-decisions log for *why* |
+| Know the authoritative design of a behaviour | [`docs/specs/`](docs/specs/) — and its §17 resolved-decisions log for *why* |
 | Get oriented in the codebase | [`docs/onboarding-overview.md`](docs/onboarding-overview.md) |
-| Know what a stage actually does | [`docs/workflow-stages.md`](docs/workflow-stages.md) — pinned to `aidw/stage_registry.py` |
-| Configure a target repo | [`docs/target-repo-config.md`](docs/target-repo-config.md) |
+| Know what a stage actually does | [`docs/specs/workflow-stages.md`](docs/specs/workflow-stages.md) — pinned to `aidw/stage_registry.py` |
+| Configure a target repo | [`docs/specs/target-repo-config.md`](docs/specs/target-repo-config.md) |
 | Cut a release / pin a version | [`docs/releasing.md`](docs/releasing.md) |
 | Know which prompt or prompt-class a file is in | [`docs/migration/prompt-classification.md`](docs/migration/prompt-classification.md) |
 | Know what a past task actually built | [`docs/implementation-results/`](docs/implementation-results/) — per task id |
@@ -45,7 +45,7 @@
 
 | Folder / file | What it is | When I go there |
 |---|---|---|
-| `design.md` | **Authoritative** design. §17 is the resolved-decisions log (`D2`, `Z15`, …) | Any "how is this supposed to work / why is it like this" question |
+| `docs/specs/` | **Authoritative** design. §17 is the resolved-decisions log (`D2`, `Z15`, …) | Any "how is this supposed to work / why is it like this" question |
 | `README.md` | Operator guide: install, workspace bootstrap, workflow walkthroughs, troubleshooting | Running `aidw` against a repo |
 | `AGENTS.md` | How to develop *this* toolkit: gates, tests, style, non-negotiables | Before opening a PR here |
 | `EXPLICIT-RESOURCES.md` | **Planned, not implemented** future state for skills/extensions/tools/MCP | Only to see where explicit resources are going — do not implement from it |
@@ -53,12 +53,12 @@
 | `agent-configs/` + `agents/<id>/AGENTS.md` | Agent YAMLs and the agents' shipped hard-rule context files | Changing an agent's model, tools or rules |
 | `aidw/` | The toolkit's Python code (CLI, runner, workflows, gates) | Changing the toolkit |
 | `scripts/` | Release tooling (`release.py`) | Cutting a tag |
-| `docs/workflow-stages.md` | Every stage of every workflow: agent, prompt, variables, conditions, loops, gates | Tracing one run |
-| `docs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract, field by field | Writing a target repo's config |
-| `docs/schema/aidw-config.schema.json` | The machine-readable form of that contract | Validating an editor setup |
-| `docs/roadmap-format.md` | The roadmap format AIDT owns, with the canonical example | Writing or parsing a roadmap |
+| `docs/specs/workflow-stages.md` | Every stage of every workflow: agent, prompt, variables, conditions, loops, gates | Tracing one run |
+| `docs/specs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract, field by field | Writing a target repo's config |
+| `docs/specs/aidw-config.schema.json` | The machine-readable form of that contract | Validating an editor setup |
+| `docs/specs/roadmap-format.md` | The roadmap format AIDT owns, with the canonical example | Writing or parsing a roadmap |
 | `docs/releasing.md` | Tag-based release process and the two install forms | Shipping a version |
-| `docs/prompt-to-fix-stage-gating.md` | **Historical** (pre-07-C7.1b): what each stage of the retired hardcoded `prompt → … → fix` chain checked; `docs/chain-contract.md` is the live contract | Understanding a run from before the chain layer |
+| `docs/prompt-to-fix-stage-gating.md` | **Historical** (pre-07-C7.1b): what each stage of the retired hardcoded `prompt → … → fix` chain checked; `docs/specs/chain-contract.md` is the live contract | Understanding a run from before the chain layer |
 | `docs/onboarding-overview.md` | Generated architecture tour (knowledge graph) | First week on the repo |
 | `docs/migration/` | The extraction plan of record (historical) and prompt classification | Provenance questions; "which bucket is this prompt" |
 | `docs/implementation-results/` | Per-task `build-results.md` written by the record stage (`TEMPLATE.md` is required) | Proving a task's gates really ran |
@@ -77,10 +77,10 @@
 | Question | Answer |
 |---|---|
 | Repository or package? | Repository is **`aidt`**, package and CLI are **`aidw`**. Both names are deliberate — don't normalise them. |
-| What are the "two roots"? | **Toolkit root** = this checkout (code, `prompts/`, `agent-configs/`). **Target repo root** = the working tree a workflow operates on (`--repo`, else git from the cwd). Never resolve one from the other's assumption (design.md §1.1). |
+| What are the "two roots"? | **Toolkit root** = this checkout (code, `prompts/`, `agent-configs/`). **Target repo root** = the working tree a workflow operates on (`--repo`, else git from the cwd). Never resolve one from the other's assumption (docs/specs/01-overview.md §1.1). |
 | Why does `aidw/` mean two things? | Here it is Python code. Inside a *target* repo, `aidw/` is **configuration** (`config.yaml`, optional `conventions.md`, optional prompt overrides). |
 | What is `agents/<id>/AGENTS.md`? | An **agent context file** shipped to Pi for target-repo work (`agents_md:` in `agent-configs/<id>.yaml`). It is not `AGENTS.md` at the root and not about developing `aidt`. |
-| Where does run state live? | The state root, never a working tree — `runs/`, locks and caches. `state.json` records every stage, gate, skip and cost (design.md §9, §3.3). |
+| Where does run state live? | The state root, never a working tree — `runs/`, locks and caches. `state.json` records every stage, gate, skip and cost (docs/specs/05-run-state.md §9, docs/specs/01-overview.md §3.3). |
 
 ---
 
@@ -98,12 +98,12 @@ Full story, including the order of the appends and the `append_agents_md` marker
 |---|---|
 | An agent ignores a repo rule | Is the rule in the root `AGENTS.md`/`aidw/conventions.md` (Pi/injection channel) or does it need to be an agent hard rule in `agents/<id>/AGENTS.md`? — see the deep dive |
 | `AGENTS.md` seems missing from a prompt | `no_context_files: true` on that agent turns off Pi's discovery |
-| Gate commands look absent | `aidw doctor` → `gates heading` warning; then `docs/target-repo-config.md`'s `gates_heading` |
-| A prompt edit had no effect | Is the repo shadowing it at `<target>/aidw/prompts/`? Resolution precedence is design.md §3.6 |
+| Gate commands look absent | `aidw doctor` → `gates heading` warning; then `docs/specs/target-repo-config.md`'s `gates_heading` |
+| A prompt edit had no effect | Is the repo shadowing it at `<target>/aidw/prompts/`? Resolution precedence is docs/specs/06-configuration.md §12.3 |
 | An agent used a tool its `tools:` list never granted | MCP tools are **not** gated by `tools:` — see the MCP deep dive. `codemode` can be added by Pi itself |
 | `mcp_config:` set but the stage died with `Unknown option: --mcp-config` | That flag belongs to a Pi extension (e.g. `pi-mcp-adapter`), not stock Pi — see the MCP deep dive |
-| A stage ran that had nothing to do | Check the stage's `when=`/`when_paths` in `docs/workflow-stages.md` |
-| A dry run created no run directory | By design — `--dry-run` creates no run state at all (design.md §17 Z14) |
+| A stage ran that had nothing to do | Check the stage's `when=`/`when_paths` in `docs/specs/workflow-stages.md` |
+| A dry run created no run directory | By design — `--dry-run` creates no run state at all (docs/specs/08-decisions.md §17 Z14) |
 
 ---
 
@@ -178,6 +178,6 @@ re-syncing `uv.lock` in the same commit.
 - An answer that needs the whole story → a new file under `docs/faq/`, carrying a
   `**Written:** … · **Code as of commit:** …` stamp, then one bullet in §5 and a pointer from
   the relevant root doc.
-- Cite what you verified: `design.md` §N, a decision id in §17, a file path and line. Never
+- Cite what you verified: `docs/specs/<file>.md` §N, a decision id in §17, a file path and line. Never
   cite this file as authority — it is a map.
 - If a doc moves, fix the links here in the same change; a stale map is worse than no map.

@@ -59,7 +59,7 @@ from aidw.doctor import (
     run_doctor,
 )
 from aidw.paths import TargetRepo, WorkspacePaths
-# M1.1 (design §4, §17 Z23): the shared filename rule, imported from the non-workflow module
+# M1.1 (docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23): the shared filename rule, imported from the non-workflow module
 # the doctor now shares with the prompt workflow — never from ``aidw.workflows.prompt``.
 from aidw.specs import spec_document_number
 from aidw.target_config import (
@@ -1028,7 +1028,7 @@ def test_missing_target_config_reports_defaults(
     # Review follow-up #78 kept, re-baselined once by 07-C2.1: the OK detail renders the
     # sentinel exactly once — the schema-version suffix is dropped when the resolved schema
     # version is unset, instead of doubling it ("absent — schema version absent"). The
-    # sentinel is now the `absent` provenance token (design §17 Z35), alone, with no path,
+    # sentinel is now the `absent` provenance token (docs/specs/08-decisions.md §17 Z35), alone, with no path,
     # because §3.4's config-less repo has no file to name.
     assert check.detail == NO_TARGET_CONFIG == "absent"
     assert check.detail.count("absent") == 1
@@ -1310,7 +1310,7 @@ def test_c22_v3_fails_compat_status_while_target_config_stays_ok(
 
 # ---------------------------------------------------------------------------
 # 07-C3.4: the `chains` check — shape FAILs and the protected-gate WARN
-# (design §17 Z34/Z47, docs/chain-contract.md §7.3)
+# (docs/specs/08-decisions.md §17 Z34/Z47, docs/specs/chain-contract.md §7.3)
 # ---------------------------------------------------------------------------
 #
 # One line named `chains`, separate from `target config`/`compat status`: it validates the
@@ -1464,7 +1464,7 @@ def test_c53_an_unlicensed_protected_gate_approval_fails_the_chains_line(
 ) -> None:
     """C5.3/§7.3: without the lever the loader refuses, so the line is a **FAIL**, not a WARN.
 
-    Gate impact (`docs/chain-contract.md` §7.3, design §17 Z34/Z48): the `chains` line
+    Gate impact (`docs/specs/chain-contract.md` §7.3, docs/specs/08-decisions.md §17 Z34/Z48): the `chains` line
     consumes `load_chains`, so after C5.3 an unlicensed protected-gate `approve` is a
     refusal naming the dotted seat, the gate and the lever, and `run_doctor` exits non-zero.
     """
@@ -1903,7 +1903,7 @@ def test_target_config_docstring_keeps_the_version_source_on_compat() -> None:
 
 
 # ---------------------------------------------------------------------------
-# G1.3 — the advisory ``specs dir`` WARN (design §8.1/§12.1, §17 Z22)
+# G1.3 — the advisory ``specs dir`` WARN (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z22)
 # ---------------------------------------------------------------------------
 
 _SPECS_CONFIG = "schema_version: 1\npaths:\n  specs_dir: docs/specs\n"
@@ -1942,7 +1942,7 @@ def test_g13_a_declared_specs_dir_that_is_a_file_is_a_warn(tmp_path: Path) -> No
 
 
 def test_m11_the_specs_dir_check_reads_the_shared_predicate_not_a_workflow() -> None:
-    """M1.1 (design §4, §17 Z23): a CLI inspection no longer reaches into a workflow.
+    """M1.1 (docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23): a CLI inspection no longer reaches into a workflow.
 
     The identity assertion is the proof: ``doctor``'s name and the imported one are one
     object, sourced from the non-workflow ``aidw.specs``. The docstring pin keeps the stale
@@ -2032,7 +2032,7 @@ def test_g13_specs_dir_warn_never_fails_the_doctor(
 
 
 # ---------------------------------------------------------------------------
-# 04-X3.1 — the advisory ``path-scoped trigger`` WARN (design §8.2, §17 Z26)
+# 04-X3.1 — the advisory ``path-scoped trigger`` WARN (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z26)
 #
 # A `when=paths-changed` stage whose every declared prefix lies inside the directory it
 # writes is self-defeating: the trigger can only fire after the stage has already written
@@ -2174,7 +2174,7 @@ def test_the_path_scope_check_degrades_on_a_broken_config(tmp_path: Path) -> Non
 
 # ---------------------------------------------------------------------------
 # 07-C2.1: config discovery through the `aidw_dir` pointer, and the provenance line
-# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1)
 # ---------------------------------------------------------------------------
 
 
@@ -2410,7 +2410,7 @@ def test_c21_a_missing_pointer_default_agent_configs_dir_fails_the_read_path_che
     """Doctor agrees with `aidw prompt`'s preflight: the pointer default must exist.
 
     With a pointer, `paths.agent_configs_dir` resolves `source == "default"` to
-    `<aidw_dir>/agent-configs/` (design §17 Z35 / N1's split), so its absence is the
+    `<aidw_dir>/agent-configs/` (docs/specs/08-decisions.md §17 Z35 / N1's split), so its absence is the
     ordinary read-path failure — not the no-pointer "unset, never checked" case.
     """
     _bare, control = _pointer_target(tmp_path)
@@ -2435,7 +2435,7 @@ def test_c72_this_repos_target_config_is_the_relocated_pointer_config() -> None:
     """The repo's own `target config` line is OK, naming `docs/aidw/config.yaml (pointer)`.
 
     Two things only the checkout can prove: the tracked `docs/aidw/config.yaml` is the file
-    both target-side lines read (the root `aidw.config.yaml` pointer, design §12.1/§17
+    both target-side lines read (the root `aidw.config.yaml` pointer, docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17
     Z73), and the tracked `docs/aidw/agent-configs/` placeholder satisfies the
     pointer-default **set** read-path — without it this check is an ordinary read-path
     FAIL, which would redden CI's `aidw doctor` gate.

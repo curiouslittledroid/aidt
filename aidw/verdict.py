@@ -1,4 +1,4 @@
-"""Deterministic parsing of review verdicts (design §18).
+"""Deterministic parsing of review verdicts (docs/specs/09-risks-and-acceptance.md §18).
 
 Review prompts end with exactly one of ``Approve``, ``Request changes`` or ``Blocked``.
 AIDW parses that verdict deterministically. Naive "last mention wins" is not enough:
@@ -10,7 +10,7 @@ therefore looks, in order, for:
 2. a line that begins with a verdict token (the conclusion is often its own bold line);
 3. the last bare mention, as a final fallback.
 
-Every pass reads **prose only** (M1, design §17). A review that lists the workflow
+Every pass reads **prose only** (M1, docs/specs/08-decisions.md §17). A review that lists the workflow
 modules it read writes paths such as ``implement/review/approve/fix/prompt``, and a
 review that discusses a consumer site writes a code span such as `` `approve`'s `(spec,)
 = `` ``. Before M1 the third pass accepted those as a bare mention and returned

@@ -2,7 +2,7 @@
 
 Base branch and origin fetch, incomplete prerequisites, compatibility and
 read-path refusals, the author's blocked report, and the stage-config checks.
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def test_prompt_workflow_requires_clean_tree(tmp_path: Path, monkeypatch) -> Non
 
 
 # ---------------------------------------------------------------------------
-# L1.1 — fetch and require the base branch to be current (design §8.1, §13)
+# L1.1 — fetch and require the base branch to be current (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §13)
 # ---------------------------------------------------------------------------
 
 
@@ -408,7 +408,7 @@ def test_dry_run_never_fetches_with_an_unreachable_origin(
 
 # ---------------------------------------------------------------------------
 # L1.2 — refuse to author when earlier tasks in the same phase file are unticked
-#        (design §8.1, §11)
+#        (docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §11)
 # ---------------------------------------------------------------------------
 
 #: Target ``E4.1`` has an earlier unticked ``E3.1`` in the same phase file.
@@ -732,7 +732,7 @@ def test_l12_wrong_branch_refusal_precedes_the_prerequisite_check(
 
 
 # ---------------------------------------------------------------------------
-# L1.3 — the author's blocked channel (design §8.1, §10, §13; EXTRACTION.md §3.8)
+# L1.3 — the author's blocked channel (docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §10, docs/specs/06-configuration.md §13; EXTRACTION.md §3.8)
 # ---------------------------------------------------------------------------
 
 
@@ -1212,7 +1212,7 @@ def test_e37_complete_repo_passes_the_path_preflight(
     assert code == 0
     assert [name for name, _, _ in seen][0] == "task-prompt"
 # ---------------------------------------------------------------------------
-# L6.1 — pin the E1.6 shape: an unticked predecessor plus a stale base (design §15)
+# L6.1 — pin the E1.6 shape: an unticked predecessor plus a stale base (docs/specs/07-quality.md §15)
 # ---------------------------------------------------------------------------
 
 
@@ -1222,7 +1222,7 @@ def _e16_stale_base_with_unticked_predecessor(
     """The E1.6 shape: a base provably behind ``origin`` *and* an unticked predecessor.
 
     E1.6 was authored on a stale local ``main`` while its predecessor was still unticked
-    (phase 02 evidence, design §8.1). Each condition alone already refuses (L1.1, L1.2);
+    (phase 02 evidence, docs/specs/04-workflows.md §8.1). Each condition alone already refuses (L1.1, L1.2);
     this named fixture puts both live at once so the refusal *precedence* is pinned: the
     purely local ordering refusal must win before the network fetch is spent. Returns the
     bare ``origin``, the clone, and the sha ``origin/main`` was advanced to.

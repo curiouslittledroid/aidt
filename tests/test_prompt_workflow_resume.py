@@ -1,7 +1,7 @@
 """Prompt workflow: resumability — ``--resume``, ``--from``, ``--from-prompt``,
 blocked-run continuation, its dry-run plans, and the CLI/grammar properties.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from prompt_workflow_harness import (
 
 
 # --------------------------------------------------------------------------- #
-# Resumability (H1.2, design §8.1/§9.3/§9.4/§14)
+# Resumability (H1.2, docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §§9.3, 9.4, docs/specs/06-configuration.md §14)
 # --------------------------------------------------------------------------- #
 
 #: Run label for a *seeded* record. ``new_run_id`` stamps whole seconds, so seeding a run
@@ -314,7 +314,7 @@ def test_a_fresh_rerun_refuses_a_dirty_reused_worktree(
     assert branch_command in err
     assert "aidw worktree remove 03-E4.1 --force" in err
     assert "branch -D 03-E4.1" in err
-    # No second run, and nothing was discarded (design §13).
+    # No second run, and nothing was discarded (docs/specs/06-configuration.md §13).
     assert len(state.list_runs(_runs_root(tmp_path))) == 1
     assert worktree.is_dir()
     assert git.status_short(worktree) == dirty
@@ -892,7 +892,7 @@ def test_dry_run_from_prompt_with_a_missing_file_is_a_usage_error(
 
 
 # --------------------------------------------------------------------------- #
-# Blocked-run continuation (H1.3, design §8.1/§9.2/§9.3/§9.4)
+# Blocked-run continuation (H1.3, docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §§9.2, 9.3, 9.4)
 # --------------------------------------------------------------------------- #
 
 #: The canonical prompt path inside the task worktree (what the author writes, the route
@@ -935,7 +935,7 @@ def _clear_prompt_path(tmp_path: Path) -> Path:
     """Clear a blocked run's own uncommitted prompt file, as an operator would.
 
     The blocked run never commits (a block records no commit), so the file the author wrote
-    is untracked and dirty; `--from-prompt` refuses to copy over it (design §13), which is
+    is untracked and dirty; `--from-prompt` refuses to copy over it (docs/specs/06-configuration.md §13), which is
     why the "clean path" leg starts here.
     """
     prompt = _blocked_prompt_path(tmp_path)
@@ -1257,7 +1257,7 @@ def test_from_prompt_applies_control_preflights_but_skips_run_scoped_preflights(
     _patch_prompt_repo(tmp_path, monkeypatch, roadmap=roadmap)
     _seen1, fake1 = _fake_stages(TASK_REVIEW_CHANGES, approve_review=None)
     # The blocking baseline must be faked too: without this the first run reaches real Pi
-    # (design §15 — no test may invoke a model), and CI has no model credential, so it
+    # (docs/specs/07-quality.md §15 — no test may invoke a model), and CI has no model credential, so it
     # would exit 1 at the author. G1.2's `READ_PATH_FILES` now commits a `design.md` whose
     # `## 9` section satisfies this fixture's `Design 09` citation, so the cited-spec
     # preflight passes and the run really would reach the author.

@@ -26,7 +26,7 @@ stages immediately after `I5` that turn the recorded evidence into fixed, human-
 a narrative summary (`X1.1`) and a runbook for exercising the change by hand (`X1.2`). Neither
 re-runs anything `I5` recorded.
 
-- [x] **X1.1. Summarise each task's build results in a human-readable summary.md**
+- [x] **X1.1. Summarise each task's build results in a human-readable summary document**
   Add a `summarize-implementation-results` stage (new retained id `I8`) to the `implement`
   chain, immediately after `record-implementation-results` (`I5`) and before the roadmap tick
   (`I7`) / `pr` (`I6`). It is owned by the `recorder` agent, reads the just-written
@@ -34,18 +34,19 @@ re-runs anything `I5` recorded.
   `<implementation_results_dir>/<branch>/summary.md` in a fixed narrative structure — the
   problem it was solving, the core idea, what was built piece by piece, what it deliberately
   did not do, and verification (honest about failures and unverified gates). It re-runs no
-  gates and records nothing it did not read from the build results. This reverses design §1.3's
+  gates and records nothing it did not read from the build results. This reverses docs/specs/01-overview.md §1.3's
   "optional summary prompts … not as a workflow stage" non-goal, scoped to exactly this one
   summary; the reversal is recorded as decision `Z3`.
   - Deliverable: `prompts/summarize-implementation-results.md`; the `I8` stage in
     `aidw/stage_registry.py` (core — `STAGE_IDS` gains `I8`, `REPO_OPTIONAL_IDS` stays
     `{I3, I4}`); a new `agents/recorder/AGENTS.md` section; `REQUIRED_PROMPTS` in
-    `aidw/inventory.py`; the design.md updates (§1.3, §2, §5.4, §8.2, §17 row `Z3`); and the
+    `aidw/inventory.py`; the docs/specs/ updates (§1.3, §2, §5.4, §8.2, §17 row `Z3`); and the
     tests below.
   - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw agents validate
     --strict` and `uv run aidw prompts check` are green; `aidw implement <prompt> --dry-run`
     plans `I8 summarize-implementation-results` between `I5` and `I7` on the `recorder` agent;
-    the summary prompt names `<implementation_results_dir>/<branch>/summary.md` as its only
+    the summary prompt names the branch's summary document under `implementation_results_dir`
+    as its only
     owned artifact and never instructs re-running a gate.
 - [x] **X1.2. Write a human-run integration test guide beside the build results**
   Add a `write-integration-test-guide` stage (new retained id `I9`) to the `implement` chain,
@@ -64,7 +65,7 @@ re-runs anything `I5` recorded.
   or endpoints, and a command it cannot confirm against the tree is reported as unconfirmed
   rather than guessed. It is an **instruction** document, never an execution: the stage runs no
   integration test, no gate, and no command that touches a cloud account, browser or deployed
-  stack, so design §1.3's "deployed integration tests" non-goal still holds — AIDT writes the
+  stack, so docs/specs/01-overview.md §1.3's "deployed integration tests" non-goal still holds — AIDT writes the
   recipe, a human runs it. The stage is core and unconditional (like `I8`): no new `when=`
   token. The prompt file is `prompts/write-integration-test-guide.md` — deliberately *not*
   `integration-tests.md`, which is a product prompt MF owns
@@ -77,19 +78,19 @@ re-runs anything `I5` recorded.
     `{I3, I4}`, `_IMPLEMENT.stages` gains `I9` between `I8` and `I7`, never in a
     `parallel_group`); a fourth `## Stage` section in `agents/recorder/AGENTS.md`;
     `REQUIRED_PROMPTS` in `aidw/inventory.py`; the `aidw/workflows/implement.py` chain
-    documentation; design.md (§1.3, §2, §5.4, §8.2, §12.2, §17 row `Z6`); the drift-checked
-    tables in `docs/workflow-stages.md`; the `aidw implement` block in `README.md`;
+    documentation; docs/specs/ (§1.3, §2, §5.4, §8.2, §12.2, §17 row `Z6`); the drift-checked
+    tables in `docs/specs/workflow-stages.md`; the `aidw implement` block in `README.md`;
     `docs/migration/prompt-classification.md` (class (iv), 16 → 17); the fixture's declared
     implement list; and the tests below.
   - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw agents validate
     --strict` and `uv run aidw prompts check` are green; `aidw implement
     docs/task-prompts/04-X1.2-prompt.md --dry-run` plans `I9 write-integration-test-guide` on
     the `recorder` agent between `I8` and `I7` and ends `dry-run complete; Pi not invoked`;
-    the prompt names `<implementation_results_dir>/<branch>/integration-test-guide.md` as its
+    the prompt names the branch's integration-test guide under `implementation_results_dir` as its
     only owned artifact, requires the per-scenario fields and the two closing sections above,
     and forbids executing any test, gate, cloud call or browser flow (allowing only read-only
     `git` and file inspection); and no new agent id, `paths.*` key, template or
-    `parallel_groups` member exists, while design §1.3 still forbids *running* deployed
+    `parallel_groups` member exists, while docs/specs/01-overview.md §1.3 still forbids *running* deployed
     integration tests and now names `I9` as writing the guide and running nothing.
   - Tests: `tests/test_integration_guide_prompt.py` (new); re-baselined
     `tests/test_stage_registry.py` (including its unknown-id probe, which currently uses `I9`),
@@ -136,7 +137,7 @@ whose verdict lines did not parse say so instead of stopping a run in silence.
     `resolution`: `resolution` is a plausible prose or section label and would match lines
     that are not verdicts, and `verdict` is not a per-finding label at all — it is the
     whole-review **declaration** line (`Verdict: Approve` / `Verdict: Request changes` /
-    `Verdict: Blocked`, M3, design §18) that `aidw.verdict.parse_verdict` reads from the
+    `Verdict: Blocked`, M3, docs/specs/09-risks-and-acceptance.md §18) that `aidw.verdict.parse_verdict` reads from the
     **same** `review_text` `parse_review_findings` is given (`aidw/workflows/prompt.py`
     parses the verdict and the findings from one string). `_collect_blocks` opens a new
     block only on `Priority:` and keeps `current` on the last finding across the blank
@@ -179,7 +180,7 @@ whose verdict lines did not parse say so instead of stopping a run in silence.
     `aidw/stage_registry.py` (`DELTA_BRIEF_INSTRUCTION`'s literal sentence);
     `prompts/task-review.md` (the "Keep the labels plain" paragraph);
     `aidw/workflows/prompt.py` (the two M2 messages and the recorded review outcome);
-    `design.md` (§8.1's delta/verdict contract and §17 row `Z23`); and the tests below.
+    `docs/specs/` (§8.1's delta/verdict contract and §17 row `Z23`); and the tests below.
   - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw prompts check`
     and `uv run aidw agents validate --strict` are green; a new workflow-level test
     reproduces the reported review — two previous findings restated under `Resolution
@@ -232,7 +233,7 @@ consecutive runs blocked on the same verdict.
     the `I4` trigger stating what it can and cannot fire on); `aidw/doctor.py` (a new WARN when a
     stage's effective `when_paths` set is *inside* its own write-target list — the general
     self-defeating shape, which also catches a repo that declares `when_paths: ["docs/architecture"]`
-    for `I4` itself); `design.md` (§8.2's path-gate rule, §17's row for it); and the tests below.
+    for `I4` itself); `docs/specs/` (§8.2's path-gate rule, §17's row for it); and the tests below.
   - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw prompts check` and
     `uv run aidw agents validate --strict` are green; `aidw implement <prompt> --resume --from
     update-architecture` runs `I4` on a change set that does not touch `docs/architecture`;
@@ -269,7 +270,7 @@ consecutive runs blocked on the same verdict.
     in the message (2), `_resolve_prompt_argument`-style worktree-first resolution for
     `--from-prompt` (3), a `[planned]` status in `exec --dry-run` (4), and a `--resume` line
     naming the run it adopted and the selection rule, plus the run-id grammar in `aidw runs --help`
-    (5); `design.md` (§13's `--from-prompt` contract, the CLI section that describes run ids and
+    (5); `docs/specs/` (§13's `--from-prompt` contract, the CLI section that describes run ids and
     resume selection).
   - Done when: each of the five commands above either works or fails with a message that names the
     correct form; every `aidw <cmd> --help` output contains a "Global options" block; `aidw exec

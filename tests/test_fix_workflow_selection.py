@@ -3,8 +3,7 @@
 The dry-run's child listing, the empty selection, the batch width and its
 `select --limit` argv, the iteration directory, and the select-shape refusals.
 
-Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 
@@ -88,7 +87,7 @@ def test_no_available_child_is_success(tmp_path: Path, monkeypatch) -> None:
     assert code == 0
     assert stages.names == ["round1-approve-review-followups"]
     assert stages.repo_roots == [worktree]
-    # The approve step must not succeed on the agent's exit code alone (design §10).
+    # The approve step must not succeed on the agent's exit code alone (docs/specs/05-run-state.md §10).
     assert callable(stages.specs[0].verify)
 
 

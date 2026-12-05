@@ -1,4 +1,4 @@
-"""Cost sanity checks for recorded stage usage (design §9.2, §10).
+"""Cost sanity checks for recorded stage usage (docs/specs/05-run-state.md §§9.2, 10).
 
 Pi attaches a dollar cost to every assistant message, computed from the resolved model's
 price table. A model with no price — a ``models.json`` ``models`` entry that shadows a

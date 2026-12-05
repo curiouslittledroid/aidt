@@ -45,9 +45,9 @@ repo-specific parser. A second dialect defeats the point of the toolkit owning t
 Where the roadmap is read:
 
 - `aidw tasks` — lists entries, `--todo`, `--phase`, `--epic`, `--show`, `--next`, `--validate`
-  (design §11).
+  (docs/specs/05-run-state.md §11).
 - `aidw prompt` — resolves `<phase> <epic> <task>` to an entry; a missing entry exits `2`
-  ("roadmap task not found"), and the entry feeds the stage evidence bundle (design §8.1,
+  ("roadmap task not found"), and the entry feeds the stage evidence bundle (docs/specs/04-workflows.md §8.1,
   L2.4). The prompt stage re-reads the entry's own file for the full `Done when` block and the
   citations, so the file layout in this document matters twice.
 - `aidw implement` does **not** read the roadmap: it derives `(phase, task, branch)` from the
@@ -328,7 +328,7 @@ and the first physical `Done when` line. Matches are collected into a set and so
 `aidw tasks --show` prints them as `Specs:     Design 8.1`; the stage evidence bundle
 renders each as `Design 8.1 → design.md §8.1`.
 
-**Where `N` resolves** is configuration (G1.3, design §8.1). With no `paths.specs_dir`
+**Where `N` resolves** is configuration (G1.3, docs/specs/04-workflows.md §8.1). With no `paths.specs_dir`
 declared, the document is a root `design.md` and the citation's own number is the section
 checked inside it. With `paths.specs_dir` declared, `Design N` names a **document**, not a
 section: the channel resolves it to the one file sitting directly in that directory whose
@@ -420,7 +420,7 @@ What the shipped parser produces from it (`aidw tasks --phase 07`):
 `find_task(tasks, "07", "E5", "E5.2")` is the second entry. `_done_when_block` for `E5.1`
 returns both of its lines and stops at the `Tests:` bullet, so the evidence bundle shows the
 whole check without the field bullet; `_render_cited_specs` renders
-`- Design 11 → design.md §11` and `- EXTRACTION.md → docs/migration/EXTRACTION.md §3.7`.
+`- Design 11 → docs/specs/05-run-state.md §11` and `- EXTRACTION.md → docs/migration/EXTRACTION.md §3.7`.
 
 Note the three deliberate details: `E5.2` uses the bare `Done when:` form to show it is
 tolerated (the bulleted form is canonical), `E6.1` carries only a doc ref, and every id carries
@@ -453,7 +453,7 @@ Deliberately out of scope, so a format problem is not mistaken for a parser bug:
   filters `--todo`/`--phase`/`--epic` never narrow what is validated. A malformed roadmap exits
   non-zero. `parse_file`/`load_tasks` and their other callers are unchanged.
 - **No dependency graph.** `--next` is the first unchecked entry in file order, and
-  prerequisite ordering is the operator's responsibility (design §11).
+  prerequisite ordering is the operator's responsibility (docs/specs/05-run-state.md §11).
 - **No field storage.** `Tests:`/`Deliverable:`/`Notes:` are not parsed into fields (§7).
 - **No cross-entry state.** A heading applies from where it appears until the next one; the
   parser never goes back and re-titles earlier entries.

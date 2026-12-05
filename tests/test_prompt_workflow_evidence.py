@@ -1,6 +1,6 @@
 """Prompt workflow: the evidence bundle and the per-fix-stage prompt snapshots.
 
-Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (design §15,
+Split out of ``tests/test_prompt_workflow.py`` by area in 06-M1.2 (docs/specs/07-quality.md §15,
 Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from prompt_workflow_harness import (
 
 
 # ---------------------------------------------------------------------------
-# L2.4 — hand the agents an evidence bundle (design §8.1; EXTRACTION.md §3.8 / D16)
+# L2.4 — hand the agents an evidence bundle (docs/specs/04-workflows.md §8.1; EXTRACTION.md §3.8 / D16)
 # ---------------------------------------------------------------------------
 
 
@@ -353,7 +353,7 @@ def test_l24_missing_gate_source_notes_the_section_unavailable(
     assert "docs/task-prompts/03-E4.1-prompt.md" in bundle
     assert "design.md §8.1" in bundle
 # ---------------------------------------------------------------------------
-# L3.3 — snapshot the prompt at every fix stage (design §9.1)
+# L3.3 — snapshot the prompt at every fix stage (docs/specs/05-run-state.md §9.1)
 # ---------------------------------------------------------------------------
 
 

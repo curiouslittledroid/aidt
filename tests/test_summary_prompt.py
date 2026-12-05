@@ -1,4 +1,4 @@
-"""Contract tests for the `I8` summary prompt (X1.1; design §§8.2, 17 Z3).
+"""Contract tests for the `I8` summary prompt (X1.1; docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z3).
 
 ``prompts/summarize-implementation-results.md`` is the executable specification of the
 narrative summary stage: it owns exactly one artifact, reads the build results as its only

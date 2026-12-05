@@ -1,9 +1,9 @@
-"""Contract and property tests for ``chains.example.yaml`` (07-C7.1a; design §§3, 8.6).
+"""Contract and property tests for ``chains.example.yaml`` (07-C7.1a; docs/specs/01-overview.md §3, docs/specs/04-workflows.md §8.6).
 
 The shipped file is **copy-paste reference, not behaviour**: nothing in ``aidw/`` reads it,
 so no other suite would notice it drifting from the chain contract. This module is that
 notice. It loads the file through the **real** loader pair —
-:func:`aidw.target_config.load_target_config` (so ``docs/chain-contract.md`` §2.2's
+:func:`aidw.target_config.load_target_config` (so ``docs/specs/chain-contract.md`` §2.2's
 ``chains:``-requires-``schema_version: 2`` gate actually runs) and
 :func:`aidw.chain_registry.load_chains` with the real :data:`aidw.chain_wiring.WORKFLOWS`
 mapping — and asserts the whole composition against **one enumerated table**
@@ -27,7 +27,7 @@ Dispatchability is pinned separately (:func:`test_the_shipped_ids_are_dispatchab
 the table asserts what the file *means*, and that test asserts an operator can reach it —
 copy the file to a target's ``aidw/config.yaml``, name a chain, get the plan. It exists because
 the 07-C7.1a integration run found the three ids shadowed by the legacy positional dispatch
-even though ``--list`` showed them (design §17 Z69).
+even though ``--list`` showed them (docs/specs/08-decisions.md §17 Z69).
 
 Two gate policies and only two, and they are the point (§7.2, §7.3, decision I1):
 ``review-and-fix`` keeps the human path (``approve-fix-pr: ask`` and no
@@ -69,7 +69,7 @@ EXAMPLE = toolkit_root() / "chains.example.yaml"
 EXPECTED_ORDER = ("task-to-pr", "review-and-fix", "prompt-to-fix")
 
 #: One hand-calculated table, transcribed from the task's Requirements 2–4 and from
-#: ``docs/chain-contract.md`` §3/§4.1/§5.4 — never derived from the file under test.
+#: ``docs/specs/chain-contract.md`` §3/§4.1/§5.4 — never derived from the file under test.
 #: Each step is ``(id, type, workflow, args, gates, requires)`` with ``requires`` a tuple
 #: of ``(token, on_unmet)``; each chain is ``(name, inputs, steps)`` with ``inputs`` a
 #: tuple of ``(name, type, required)``.
@@ -232,7 +232,7 @@ def test_the_shipped_ids_are_dispatchable_by_name(tmp_path: Path) -> None:
     """Requirement 1 as an operator exercises it: copy the file, name a chain, get a plan.
 
     `load_chains` green is not runnable green (module docstring), and `--list` green is not
-    dispatchable either: before design §17 Z69 the three ids were shadowed by the legacy
+    dispatchable either: before docs/specs/08-decisions.md §17 Z69 the three ids were shadowed by the legacy
     positional chains, so `aidw run task-to-pr --set …` was refused while `--list` showed
     it. This is the whole copy-paste story the file ships for, asserted through the real
     CLI with the real engine — `--dry-run` spawns nothing and writes no record.
@@ -299,7 +299,7 @@ def test_exactly_two_gate_policies_and_never_a_protected_approval() -> None:
     `review-and-fix` declares `approve-fix-pr: ask` and no `approve-followups` policy,
     `prompt-to-fix` declares `approve-followups: approve` and no `approve-fix-pr` policy,
     and `task-to-pr` declares none. Swapping the two would reproduce decision I1 in the
-    wrong chain (design §8.6).
+    wrong chain (docs/specs/04-workflows.md §8.6).
     """
     _, chains = _load_example()
 

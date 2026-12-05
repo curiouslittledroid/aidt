@@ -4,7 +4,7 @@
 > it receives, when it runs, and what it changes.
 >
 > Three sources, deliberately layered: `aidw/stage_registry.py` holds the **chains** as data,
-> `prompts/<stage>.md` holds each stage's **behaviour**, and `design.md` §8 holds the **contract**
+> `prompts/<stage>.md` holds each stage's **behaviour**, and `docs/specs/04-workflows.md` §8 holds the **contract**
 > around them (gates, postconditions, exit codes). This document is the reader's index into all
 > three, so it states the defaults those sources ship.
 >
@@ -95,7 +95,7 @@ shape there (static ids first, post-loop ids last, in that order).
 | `blocking` | One stage per blocking (`must-fix`/`should-fix`) finding of the preceding review. | `expand()`, from the parsed findings. |
 | `could-fix` | One **combined** stage carrying every non-blocking `could-fix` finding. | `expand()`, from the parsed findings. |
 | `unparseable` | One fallback stage carrying the whole review verbatim, used when the review did not parse into findings (or a block was malformed). | `expand()`, from the parse result. |
-| `paths-changed` | The stage runs only when the run's **change set touches one of the stage's declared paths** (S1.1/S1.2). The paths are the repo's declaration — the optional per-stage `when_paths` list of repo-relative prefixes (`docs/target-repo-config.md`) — plus an optional product-neutral registry default: `I3` has none, `I4` defaults to the literal `docs/architecture`. A repo-declared list **replaces** the default, never merges with it; an **absent** declaration keeps the default, and an **empty** effective set means the stage is unconditional. Like `evidence-green` the token is *carried*, never expanded away: `plan_stages`, `build_plan` and `--dry-run` plan the stage in position and the workflow decides before `run_stage`. A withheld stage is recorded `skipped` with the declared prefixes named, and the run still succeeds; a change set that cannot be computed (an unresolvable base) **runs** the stage rather than skipping it, because dropping a stage that may be needed is not fail-closed. | The workflow, from the run's change set (`git.changed_paths` against `BASE_DEFAULT` plus untracked paths, the run's state root excluded) — see `I3`/`I4` in [implement](#aidw-implement--implement-a-task-prompt-and-open-the-pr). |
+| `paths-changed` | The stage runs only when the run's **change set touches one of the stage's declared paths** (S1.1/S1.2). The paths are the repo's declaration — the optional per-stage `when_paths` list of repo-relative prefixes (`docs/specs/target-repo-config.md`) — plus an optional product-neutral registry default: `I3` has none, `I4` defaults to the literal `docs/architecture`. A repo-declared list **replaces** the default, never merges with it; an **absent** declaration keeps the default, and an **empty** effective set means the stage is unconditional. Like `evidence-green` the token is *carried*, never expanded away: `plan_stages`, `build_plan` and `--dry-run` plan the stage in position and the workflow decides before `run_stage`. A withheld stage is recorded `skipped` with the declared prefixes named, and the run still succeeds; a change set that cannot be computed (an unresolvable base) **runs** the stage rather than skipping it, because dropping a stage that may be needed is not fail-closed. | The workflow, from the run's change set (`git.changed_paths` against `BASE_DEFAULT` plus untracked paths, the run's state root excluded) — see `I3`/`I4` in [implement](#aidw-implement--implement-a-task-prompt-and-open-the-pr). |
 | `evidence-green` | The stage runs only when **the workflow's own evidence** says so. The token is *carried*, never expanded away: `plan_stages`, `build_plan` and `--dry-run` plan the stage in its position, and the workflow decides before `run_stage`, so no agent can ever run a stage this condition withheld. A withheld stage is recorded as `skipped` with its reason, and the run still succeeds. | The workflow, from state no expansion can see (see `I7` in [implement](#aidw-implement--implement-a-task-prompt-and-open-the-pr) and [fix](#aidw-fix--fix-approved-review-follow-ups)). |
 
 ### Context blocks
@@ -191,11 +191,11 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
   evidence bundle (`stages/<stage>.evidence.md`: prompt path, roadmap entry, cited headings,
   prerequisite tick state, gate commands, base revisions). Parsed verdict is `Approve`,
   `Request changes` or `Blocked`; an unparseable verdict fails closed. Every finding carries a
-  required bare `Kind: spec-gap | prompt-gap` (design §8.1, G1.1): a `spec-gap` is a defect
+  required bare `Kind: spec-gap | prompt-gap` (docs/specs/04-workflows.md §8.1, G1.1): a `spec-gap` is a defect
   only the cited spec or roadmap can close, a `prompt-gap` is fixable by editing the prompt,
   and a missing, empty or unrecognised kind fails closed before any fix stage. Rounds after
   the first also resolve each previous finding under one literal label — `Verdict on this
-  finding: resolved | not resolved | newly contradicted` (design §8.1, X2.1): the delta brief
+  finding: resolved | not resolved | newly contradicted` (docs/specs/04-workflows.md §8.1, X2.1): the delta brief
   asks for that line, the review prompt requires it on any round after the first, and only
   `resolved` clears a finding. The parser accepts a **closed** alias list (`Resolution
   verdict`, `Finding verdict`) and no bare `Verdict:`, which stays the whole-review
@@ -301,8 +301,7 @@ makes `I4` unconditional and makes `aidw doctor` warn about it.
   commands or steps, the expected observable result, how to tell pass from fail, and any
   cost/permission/destructive warning) and the two closing sections (teardown, and what could
   not be exercised in this environment). It is an instruction document, never an execution: it
-  runs no integration test, no gate and no cloud/browser/deployed-stack command, so design
-  §1.3's non-goal still holds. Core and unconditional like `I8`, and serial between `I8` and
+  runs no integration test, no gate and no cloud/browser/deployed-stack command, so docs/specs/01-overview.md §1.3's non-goal still holds. Core and unconditional like `I8`, and serial between `I8` and
   `I7`.
 - **`I7` update-roadmap** — the roadmap tick: flips exactly one checkbox and changes nothing
   else. AIDT resolves the entry itself and refuses (exit 2, before the stage) unless exactly one
@@ -315,7 +314,7 @@ makes `I4` unconditional and makes `aidw doctor` warn about it.
   `passed`. Anything else records a `skipped` stage naming the failing gates and leaves the
   roadmap byte-identical. "No evidence" is never green.
 - **`I6` pr** — commits the accumulated uncommitted change set, pushes, and opens the PR. This is
-  the **single owner of the commit** (design §13); no earlier stage of `implement` commits. After
+  the **single owner of the commit** (docs/specs/06-configuration.md §13); no earlier stage of `implement` commits. After
   the PR exists it replaces the build results' `not yet opened` pull-request line with the number
   it printed and commits that one line, so the delivered document names its own PR.
 
@@ -394,7 +393,7 @@ loop's head and body.
 
 The close in the flow block is **not a stage**: it has no id, no agent and no prompt, because
 Python runs the bundled `review_followup.py close` for each issue this run recorded, only after
-`F5`'s push is verified (design §8.4, §17 Z9). It therefore never appears in `state.json`'s
+`F5`'s push is verified (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9). It therefore never appears in `state.json`'s
 stage list or in a dry-run plan.
 
 ### What each stage does
@@ -452,7 +451,7 @@ stage list or in a dry-run plan.
   succeed.
 
 `F5` is the only stage of `fix` that commits, and it commits everything the run accumulated —
-the fix and tick edits reach the PR instead of staying in the worktree (design §8.4, §13, §17
+the fix and tick edits reach the PR instead of staying in the worktree (docs/specs/04-workflows.md §8.4, docs/specs/06-configuration.md §13, docs/specs/08-decisions.md §17
 Z9). A stopped loop still commits nothing: every stop path records both post-loop stages as
 skipped with the stop as the reason.
 
@@ -612,9 +611,8 @@ its `aidw/config.yaml` (or in the relocated `<dir>/config.yaml` an `aidw.config.
 names) and nothing in `aidw/` ships one. The layer orders whole runs — a
 `workflow` step is one workflow run, keeping its own preflight, gates, state, `--resume` and
 worktree lock — so the chain holds no worktree lock, and a non-zero step exit stops the chain
-and is returned unchanged. `chains.example.yaml` is the copy-paste reference config (design
-§8.6); the two tables below are the vocabulary a chain is written in, and the reference for
-it is [`docs/chain-contract.md`](./chain-contract.md).
+and is returned unchanged. `chains.example.yaml` is the copy-paste reference config (docs/specs/04-workflows.md §8.6); the two tables below are the vocabulary a chain is written in, and the reference for
+it is [`docs/specs/chain-contract.md`](./chain-contract.md).
 
 ### Step types
 
@@ -625,9 +623,9 @@ type is the contract's own — §3.1, §3.2 and §3.3 — and is never reprinted
 
 | Step type | Execution model | Load-time refusals |
 |---|---|---|
-| `workflow` | Runs one of the five registered workflows **in-process** in declared order; `args:` supplies that workflow's keyword arguments, validated against its `run()` signature, and the step is exactly one workflow run with its own gates and state. | [`docs/chain-contract.md` §3.1 `workflow` step's load-time refusals](./chain-contract.md#31-workflow-step), plus §4.2's `args:` rule and §7.2/§7.3's gate-policy refusals |
-| `gate` | A standalone human approval checkpoint: calls `gates.decide` in-process with a free-form `gate:` name and pauses; a denial stops the chain at exit 3. | [`docs/chain-contract.md` §3.2 `gate` step's load-time refusals](./chain-contract.md#32-gate-step) |
-| `script` | Runs a repo-owned **argv list** out-of-process (never a shell) in one of the three declared `cwd` worktrees, with an allowlisted environment and captured output; its declared `artifacts` become typed `path` tokens for later steps. | [`docs/chain-contract.md` §3.3 `script` step's load-time refusals](./chain-contract.md#33-script-step) |
+| `workflow` | Runs one of the five registered workflows **in-process** in declared order; `args:` supplies that workflow's keyword arguments, validated against its `run()` signature, and the step is exactly one workflow run with its own gates and state. | [`docs/specs/chain-contract.md` §3.1 `workflow` step's load-time refusals](./chain-contract.md#31-workflow-step), plus §4.2's `args:` rule and §7.2/§7.3's gate-policy refusals |
+| `gate` | A standalone human approval checkpoint: calls `gates.decide` in-process with a free-form `gate:` name and pauses; a denial stops the chain at exit 3. | [`docs/specs/chain-contract.md` §3.2 `gate` step's load-time refusals](./chain-contract.md#32-gate-step) |
+| `script` | Runs a repo-owned **argv list** out-of-process (never a shell) in one of the three declared `cwd` worktrees, with an allowlisted environment and captured output; its declared `artifacts` become typed `path` tokens for later steps. | [`docs/specs/chain-contract.md` §3.3 `script` step's load-time refusals](./chain-contract.md#33-script-step) |
 
 ### Token families
 
@@ -639,7 +637,7 @@ its shape, type and resolution rules are contract §5's.
 | Token family | Form | Resolved from |
 |---|---|---|
 | `input` | `$input.<name>` | A chain input declared under `inputs:` (§4.1), at the input's declared type. |
-| `builtin` | bare name: `task_worktree`, `pr_worktree`, `pr_number`, `task_prompt`, `review_followups` | Repo state and earlier chain steps, never a step the chain declares. Each token's `Unmet when` is [`docs/chain-contract.md` §5.4](./chain-contract.md#54-built-in-tokens)'s own row — one per token, never one rule for the family. |
+| `builtin` | bare name: `task_worktree`, `pr_worktree`, `pr_number`, `task_prompt`, `review_followups` | Repo state and earlier chain steps, never a step the chain declares. Each token's `Unmet when` is [`docs/specs/chain-contract.md` §5.4](./chain-contract.md#54-built-in-tokens)'s own row — one per token, never one rule for the family. |
 | `step` | `<step>.output.<key>` | A named output of an **earlier** step (§5.3); a `script` step's declared artifact, resolved under its `cwd`, is the `path`-typed case. |
 
 The five built-ins are `aidw.chain_registry.BUILTIN_TOKENS`; a chain that declares neither
@@ -661,8 +659,7 @@ mention any of it.
 ### `assess` — planned stage inventory (not implemented)
 
 `aidw assess --pr <n> [--json] [--dry-run] [--no-explain]` — merge readiness: may this PR merge
-without a human looking at it? Contract: [`merge-readiness.md`](./merge-readiness.md); design
-§8.7 and §17 Z39. It consumes a completed `review` and never replaces it, and it never merges.
+without a human looking at it? Contract: [`merge-readiness.md`](./merge-readiness.md); docs/specs/04-workflows.md §8.7, docs/specs/08-decisions.md §17 Z39. It consumes a completed `review` and never replaces it, and it never merges.
 
 ```text
 preflight (PR exists and targets the base branch, PR head worktree located,
@@ -688,7 +685,7 @@ The prompt file and the `merge-assessor` agent config ship with MR5.1, not befor
 their names are the only ones in this document that `inventory.REQUIRED_PROMPTS` does not carry;
 the guard never reads this section, and MR4.2/MR5.1 add both to the inventory when they land.
 
-Two properties of the ordering are contract, not implementation detail (design §8.7 A2/A3):
+Two properties of the ordering are contract, not implementation detail (docs/specs/04-workflows.md §8.7 A2/A3):
 `decide` runs **before** `V1`, so the narrative can never change a recorded outcome, and the
 whole assessment is keyed to the `verification` tree identity, so a re-push invalidates it
 rather than inheriting it. There is no assessment cache and no `--resume`.
@@ -740,8 +737,8 @@ registry.
   every key, default and provenance, including `workflows.<name>.stages`.
 - [`roadmap-format.md`](./roadmap-format.md) — the roadmap the `I7` tick edits and `aidw prompt`
   reads for its predecessor check.
-- [`../design.md`](../design.md) §8 — the authoritative workflow specifications (flow, gates,
+- [`../design.md`](./index.md) §8 — the authoritative workflow specifications (flow, gates,
   postconditions, artifacts), §5.4 the stage→agent role table, §17 the decision log (`I7`/`Z1`,
   `fix`'s tick/`Z2`, `I8`/`Z3`, `I9`/`Z6`, this document/`Z4`).
-- [`../README.md`](../README.md) — the operator guide: how to run each workflow, and what a run
+- [`../README.md`](../../README.md) — the operator guide: how to run each workflow, and what a run
   prints.

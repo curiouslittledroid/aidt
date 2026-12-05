@@ -4,7 +4,7 @@
 model-sensitive stages of the AIDW workflows against immutable fixtures, sweeps a model matrix
 across them, and reports per-model, per-task scores for correctness, cost and latency. It is
 **planned, not implemented**: nothing here exists in the tree yet, and this document has no
-drift guard (there is no code to assert it against). It is cited from `design.md` §15.1 and the
+drift guard (there is no code to assert it against). It is cited from `docs/specs/07-quality.md` §15.1 and the
 decision row §17 Z45; the work is ordered in `docs/tasks/09 - Model evals.md`.
 
 | Activity | Owner |
@@ -15,7 +15,7 @@ decision row §17 Z45; the work is ordered in `docs/tasks/09 - Model evals.md`.
 | Model sweep, reporting, leaderboard | Phase 09, epic ME5 (planned) |
 
 **The code wins.** When the harness ships, its modules are normative and this document is
-re-baselined against them (the `docs/workflow-stages.md` / `docs/target-repo-config.md`
+re-baselined against them (the `docs/specs/workflow-stages.md` / `docs/specs/target-repo-config.md`
 precedent). Until then the document is the contract the tasks build against.
 
 ---
@@ -64,8 +64,7 @@ evaluating the wrong stage.
 ### 2.1 Model seam
 
 AIDW sets the model **per agent** in the config YAML; there is no CLI model selector
-(`--force-model` is a boolean that bypasses the reviewer≠author independence check, `design.md`
-§5.4). The harness therefore applies the model override the same way the runner applies a
+(`--force-model` is a boolean that bypasses the reviewer≠author independence check, `docs/specs/02-architecture.md` §5.4). The harness therefore applies the model override the same way the runner applies a
 per-stage `model:` override: `dataclasses.replace(load_agent(id), model=model)` at load time
 (`aidw/runner.py:_effective_agent`). No YAML is edited, and `provider`/`thinking`/`tools` stay
 as the agent config declares them unless a sweep entry overrides them.
@@ -222,7 +221,7 @@ the source of truth; the leaderboard is a rendering.
 ## 7. Non-goals and constraints
 
 - **Never in pytest, never in CI.** Real-model evals are a separate command; the pytest suite
-  keeps its `--dry-run`/fake-argv seam (`AGENTS.md`, `design.md` §15).
+  keeps its `--dry-run`/fake-argv seam (`AGENTS.md`, `docs/specs/07-quality.md` §15).
 - **Reuse, don't reimplement** the Pi subprocess, parsers, config load and recording.
 - **Single stages, not full workflows**, for the core matrix; a full `prompt→implement→review→fix`
   integration tier is a later, optional addition.
@@ -309,7 +308,7 @@ invoked, and the run is hard-capped by `--budget`.
 
 ## Related documents
 
-- `design.md` §15.1 (pointer), §15 (testing strategy), §5.1/§5.4 (agent model and independence),
+- `docs/specs/07-quality.md` §15.1 (pointer), §15 (testing strategy), §5.1/§5.4 (agent model and independence),
   §17 Z45 (decision).
 - `docs/tasks/09 - Model evals.md` — the work, ordered into epics and tasks.
-- `docs/workflow-stages.md` — the stage/agent/prompt mapping this document's §2 asserts.
+- `docs/specs/workflow-stages.md` — the stage/agent/prompt mapping this document's §2 asserts.

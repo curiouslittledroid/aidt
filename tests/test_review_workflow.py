@@ -1,4 +1,4 @@
-"""Tests for the ``aidw review`` workflow (design §8.3, Phase 5, decision K1).
+"""Tests for the ``aidw review`` workflow (docs/specs/04-workflows.md §8.3, Phase 5, decision K1).
 
 Since K1 the PR head is authoritative and its **worktree** is located. The real-run tests
 therefore build the §3.2 layout from the shared ``worktree_repo`` fixture (E2.9): a control
@@ -72,7 +72,7 @@ class _FakeStages:
     """Fake ``run_stage`` that writes stage outputs instead of invoking Pi.
 
     ``honour_verify`` mirrors :func:`aidw.runner.run_stage`'s postcondition contract
-    (design §10): a stage can exit 0, have its declared ``verify`` re-read external state,
+    (docs/specs/05-run-state.md §10): a stage can exit 0, have its declared ``verify`` re-read external state,
     and still fail. Tests that assert on the postcondition need that, since the default
     fake replaces ``run_stage`` wholesale and the check would never run.
     """
@@ -426,7 +426,7 @@ def test_a_config_error_in_the_worktree_is_a_usage_error(
 
 
 # --------------------------------------------------------------------------- #
-# Stages, verdicts and publication (design §8.3)
+# Stages, verdicts and publication (docs/specs/04-workflows.md §8.3)
 # --------------------------------------------------------------------------- #
 
 

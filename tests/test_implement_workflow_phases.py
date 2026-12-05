@@ -1,4 +1,4 @@
-"""Structural contract for the 06-M1.7 phase decomposition of ``implement`` (design §17 Z23(a)).
+"""Structural contract for the 06-M1.7 phase decomposition of ``implement`` (docs/specs/08-decisions.md §17 Z23(a)).
 
 ``aidw/workflows/implement.py:run`` is a short driver that sequences named module-level
 phases, each carrying its own docstring and a line budget. Nothing about the workflow's
@@ -46,7 +46,7 @@ from aidw.workflows import implement as implement_workflow
 from implement_workflow_harness import _make_bare_with_control, _make_task_worktree
 
 # --------------------------------------------------------------------------- #
-# The pinned phase pipeline (design §17 Z23(a); prompt-fixed names)
+# The pinned phase pipeline (docs/specs/08-decisions.md §17 Z23(a); prompt-fixed names)
 # --------------------------------------------------------------------------- #
 
 #: The phases ``run`` itself sequences, in order. The five sections the roadmap names are
@@ -274,7 +274,7 @@ def test_from_index_fails_closed_for_a_stage_the_declared_list_dropped() -> None
     assert implement_workflow._from_index(plan, "update-architecture", NullLogger()) is None
 
 
-#: Pinned property-sweep parameters (``hypothesis`` is not a dependency — design §15,
+#: Pinned property-sweep parameters (``hypothesis`` is not a dependency — docs/specs/07-quality.md §15,
 #: AGENTS.md — so the sweep is a fixed seed and an explicit run count).
 FROM_INDEX_PROPERTY_SEED = 6_707
 FROM_INDEX_PROPERTY_NUM_RUNS = 80

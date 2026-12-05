@@ -1,6 +1,6 @@
-"""Repo-state discovery for the chain layer's built-in tokens (07-C4.3; design §8.6).
+"""Repo-state discovery for the chain layer's built-in tokens (07-C4.3; docs/specs/04-workflows.md §8.6).
 
-``docs/chain-contract.md`` §5.4's five built-in tokens are values the toolkit resolves from
+``docs/specs/chain-contract.md`` §5.4's five built-in tokens are values the toolkit resolves from
 repo state — the task branch's worktree, a PR head's local worktree, the PR number an
 earlier ``implement`` run recorded, the task prompt read **inside** the task worktree, and
 decision I2's follow-up predicate. This module is that discovery, deliberately beside
@@ -22,7 +22,7 @@ Three rules shape it:
   engine and the reason survives into its message. A ``KeyError`` over a chain that
   declares no ``phase``/``task`` input (§4.1: legal) would be a traceback outside §10's
   closed exit-code set.
-* **Read-only.** ``gh`` is called exactly once, only by :func:`pr_worktree` (design §13:
+* **Read-only.** ``gh`` is called exactly once, only by :func:`pr_worktree` (docs/specs/06-configuration.md §13:
   read-only, structured JSON), and every helper here never writes repo state — the chain
   record is :mod:`aidw.state`'s.
 
@@ -53,7 +53,7 @@ TASK_PROMPTS_SUBDIR: tuple[str, ...] = ("docs", "task-prompts")
 PHASE_INPUT = "phase"
 TASK_INPUT = "task"
 
-#: The workflow and state keys the PR/follow-up discovery reads (design §9.2).
+#: The workflow and state keys the PR/follow-up discovery reads (docs/specs/05-run-state.md §9.2).
 IMPLEMENT_WORKFLOW = "implement"
 REVIEW_WORKFLOW = "review"
 PR_NUMBER_KEY = "number"

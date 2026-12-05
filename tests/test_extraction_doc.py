@@ -17,7 +17,7 @@ file read from the toolkit root:
 - no live-status claim survives anywhere in the file — the two replaced front-matter lines are
   *replaced*, never appended to ("HISTORICAL" above "not yet started" is a self-contradicting
   header, which is exactly what E9.3 exists to remove);
-- the decision trail design.md §17 cites by identifier is intact: §2 (D1–D24), §6 (every
+- the decision trail docs/specs/08-decisions.md §17 cites by identifier is intact: §2 (D1–D24), §6 (every
   E0.1–E9.4 entry, with the checkbox tally the historical record was written with — E9.3 must
   not tick anything) and §10 (R1–R18), each row still carrying content. Blanking or renumbering
   one drops the trail §17 exists to keep.
@@ -70,7 +70,7 @@ _LIVE_STATUS_CLAIMS = (
     "source of truth today",
 )
 
-_LIVE_ARTIFACTS = ("design.md", "docs/tasks/00 - Extraction.md")
+_LIVE_ARTIFACTS = ("docs/specs/", "docs/tasks/00 - Extraction.md")
 
 
 def _extraction_md() -> str:
@@ -184,10 +184,10 @@ def _trail_violations(doc: str) -> list[str]:
 
 
 def test_document_stays_at_the_historical_path() -> None:
-    """E9.3 is an in-place header edit; a relocation breaks the design.md §3 cross-reference.
+    """E9.3 is an in-place header edit; a relocation breaks the docs/specs/01-overview.md §3 cross-reference.
 
     The plan's "move to history" is its historical-status step, not a `git mv`: §3.12,
-    design.md §3 and ``test_design_doc.py``'s path pin all keep the file at
+    docs/specs/01-overview.md §3 and ``test_design_doc.py``'s path pin all keep the file at
     ``docs/migration/EXTRACTION.md`` ("kept as history").
     """
     path = toolkit_root() / _RELATIVE_PATH
@@ -208,7 +208,7 @@ def test_no_live_status_claim_survives_the_header() -> None:
 
 
 def test_decision_trail_survives_the_historical_header() -> None:
-    """design.md §17 cites D1–D24/R1–R18 here; "historical" must not mean "emptied"."""
+    """docs/specs/08-decisions.md §17 cites D1–D24/R1–R18 here; "historical" must not mean "emptied"."""
     violations = _trail_violations(_extraction_md())
     assert not violations, "\n".join(violations)
 
@@ -238,9 +238,9 @@ def test_the_checks_are_not_vacuous() -> None:
     assert dropped_pointer != doc
     assert _header_violations(dropped_pointer), "a dropped roadmap pointer must be caught"
 
-    dropped_design = doc.replace("`design.md` — the design of record", "")
+    dropped_design = doc.replace("`docs/specs/` — the design of record", "")
     assert dropped_design != doc
-    assert _header_violations(dropped_design), "a dropped design.md pointer must be caught"
+    assert _header_violations(dropped_design), "a dropped design-of-record pointer must be caught"
 
     blanked_row = re.sub(r"^\| D5 \|.*$", "| D5 | ", doc, count=1, flags=re.MULTILINE)
     assert blanked_row != doc
@@ -257,7 +257,7 @@ def test_the_checks_are_not_vacuous() -> None:
     compliant_header = (
         "# AIDT Extraction Plan\n\n"
         "**Status: historical — the extraction is complete.** Not a live source of truth.\n"
-        "**Read instead:** `design.md` and `docs/tasks/00 - Extraction.md`, which supersedes\n"
+        "**Read instead:** `docs/specs/` and `docs/tasks/00 - Extraction.md`, which supersedes\n"
         "§6's task list.\n\n"
         "## 0. How to use this document\n"
     )

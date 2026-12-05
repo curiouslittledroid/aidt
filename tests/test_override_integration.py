@@ -2,8 +2,7 @@
 
 ``fixtures/target-repo/`` is a committed **target repo** (EXTRACTION.md §3.12), and this
 module is the executable proof of the six override behaviours the config surface promises
-(EXTRACTION.md §2 D4/D12/D13/D14, §3.4, §3.5, §3.6; design §17 N1) at the two seams design
-§15 names: :func:`aidw.runner.plan_stages` (prompt paths + agents) and
+(EXTRACTION.md §2 D4/D12/D13/D14, §3.4, §3.5, §3.6; docs/specs/08-decisions.md §17 N1) at the two seams docs/specs/07-quality.md §15 names: :func:`aidw.runner.plan_stages` (prompt paths + agents) and
 :func:`aidw.runner.run_stage` under ``dry_run=True`` (the argv Pi would receive). Nothing
 here invokes a real Pi model, ``git`` or ``gh``, and nothing runs a workflow preflight: the
 fixture deliberately lacks Mythical Forge's default read-paths (``docs/tasks``,
@@ -32,7 +31,7 @@ override                     by id (never a wholesale replacement)
 Regression sensitivity is structural, not incidental: each behaviour has its own check, and
 the ``test_perturbing_*`` / ``test_dropping_*`` tests change **exactly one** fixture input in
 a temporary copy and assert the behaviour disappears — so no check can pass because a second
-mechanism covers for the removed one. ``hypothesis`` is not a dependency (design §15, no new
+mechanism covers for the removed one. ``hypothesis`` is not a dependency (docs/specs/07-quality.md §15, no new
 deps), so the perturbation set is the pinned, enumerated list of those tests: its "seed" is
 that list and its "numRuns" is its length, the convention ``tests/test_stage_registry.py``
 and ``tests/test_plan_stages.py`` already use.
@@ -82,7 +81,7 @@ LINT_MARKER = "E4.7 FIXTURE REPO-ADDED LINT"
 
 #: The fixture implementer's model as the config declares it, and as it reaches an argv:
 #: ``qualified_model`` keeps the provider, ``--model`` drops the agent's own prefix only
-#: (design §5.1, ``aidw/agents.py:model_name``).
+#: (docs/specs/02-architecture.md §5.1, ``aidw/agents.py:model_name``).
 OVERRIDE_MODEL = "openrouter/fixture/e4-override-implementer"
 OVERRIDE_MODEL_SLUG = "fixture/e4-override-implementer"
 
@@ -117,7 +116,7 @@ def _resolved(target: Path = FIXTURE) -> ResolvedConfig:
 def _plan(
     config: ResolvedConfig | None = None, *, target: Path = FIXTURE
 ) -> list[StageSpec]:
-    """``plan_stages`` for the fixture's ``implement`` chain (design §15's first seam)."""
+    """``plan_stages`` for the fixture's ``implement`` chain (docs/specs/07-quality.md §15's first seam)."""
     return plan_stages(
         WORKFLOW,
         config=config if config is not None else _resolved(target),
@@ -190,7 +189,7 @@ def _dry_run(
 
     ``build_argv`` is wrapped only to *capture* the argv ``run_stage`` actually hands Pi
     (the ``tests/test_prompt_resolution.py`` seam), and ``run_stage(dry_run=True)`` spawns
-    no ``pi``, ``git`` or ``gh`` (design §15). The ``agents`` mapping must be the
+    no ``pi``, ``git`` or ``gh`` (docs/specs/07-quality.md §15). The ``agents`` mapping must be the
     override-applied one: a two-argument ``load_all`` silently drops the global override.
     """
     runs_root = tmp_path / "runs"
@@ -428,7 +427,7 @@ def test_dry_run_argv_shows_the_override_on_implementer_stages_only(
     )
 
     assert _flag(implementer_argv, "--provider") == "openrouter"
-    # ``--model`` strips only the agent's own provider prefix (design §5.1), while the
+    # ``--model`` strips only the agent's own provider prefix (docs/specs/02-architecture.md §5.1), while the
     # recorded model is the qualified one — assert both, never the raw override string.
     assert _flag(implementer_argv, "--model") == OVERRIDE_MODEL_SLUG
     assert implementer_record.model == OVERRIDE_MODEL
@@ -442,7 +441,7 @@ def test_dry_run_argv_shows_the_override_on_implementer_stages_only(
 
 
 # --------------------------------------------------------------------------- #
-# The rendered body at the dry-run seam (design §7.3: frontmatter stripped)
+# The rendered body at the dry-run seam (docs/specs/03-gates-and-prompts.md §7.3: frontmatter stripped)
 # --------------------------------------------------------------------------- #
 
 
@@ -457,7 +456,7 @@ def _rendered_body(
 
     The two differ only by the stage's ``extra`` (I2 carries the test context), so
     comparing them is what proves the *prompt file* — not a second renderer — supplied
-    the message, with the frontmatter stripped (design §7.3).
+    the message, with the frontmatter stripped (docs/specs/03-gates-and-prompts.md §7.3).
     """
     spec = _by_id(_plan(_resolved()))[stage_id]
     _argv, rendered, _record = _dry_run(
@@ -537,7 +536,7 @@ def test_dry_run_invokes_no_real_pi_git_or_gh(
     spec = _by_id(_plan(_resolved()))["I1"]
 
     def _forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("a dry run must not spawn a process (design §15)")
+        raise AssertionError("a dry run must not spawn a process (docs/specs/07-quality.md §15)")
 
     monkeypatch.setattr(subprocess, "run", _forbidden)
     monkeypatch.setattr(subprocess, "Popen", _forbidden)

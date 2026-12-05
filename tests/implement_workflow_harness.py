@@ -1,6 +1,6 @@
 """Shared helpers and constants for the split implement-workflow test modules.
 
-06-M1.3 (design §15, Z23(c)) relocated these out of the monolithic
+06-M1.3 (docs/specs/07-quality.md §15, Z23(c)) relocated these out of the monolithic
 ``tests/test_implement_workflow.py`` once instead of copying them per area: they are
 plain functions and classes imported by name — not pytest fixtures (this file defines
 none), because they take per-test runtime arguments (``tmp_path``, ``monkeypatch``) and
@@ -452,7 +452,7 @@ DEFAULT_ORDER = [
 
 
 # --------------------------------------------------------------------------- #
-# Q1.1: the I2 verdict parser (`_parse_test_verdict`, design §8.2 / §17 Z10)
+# Q1.1: the I2 verdict parser (`_parse_test_verdict`, docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z10)
 # --------------------------------------------------------------------------- #
 
 
@@ -679,7 +679,7 @@ def _patch_with_agents(monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# I7 update-roadmap: the tick stage (H3.1, design §8.2)
+# I7 update-roadmap: the tick stage (H3.1, docs/specs/04-workflows.md §8.2)
 # --------------------------------------------------------------------------- #
 
 

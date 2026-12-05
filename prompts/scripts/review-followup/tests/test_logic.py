@@ -164,7 +164,7 @@ def test_handles_an_empty_child_list() -> None:
     assert selection.skipped == []
 
 
-# ── selectAvailable (05-B1.1, design §8.4) ─────────────────────────────────
+# ── selectAvailable (05-B1.1, docs/specs/04-workflows.md §8.4) ─────────────────────────────────
 
 
 def test_select_available_returns_the_first_n_available_in_native_order() -> None:
@@ -463,7 +463,7 @@ def test_close_plan_does_not_re_post_an_existing_exact_marker() -> None:
 
 
 def test_close_plan_treats_a_prose_mention_as_a_missing_marker() -> None:
-    """Strict equality (design §7.2): only the exact body counts."""
+    """Strict equality (docs/specs/03-gates-and-prompts.md §7.2): only the exact body counts."""
     plan = close_plan(child(comment_bodies=["Status: fixed was recorded"]))
     assert plan.status_comment is True
 
@@ -600,7 +600,7 @@ def test_is_approved_requires_open_approve_fix_no_pending_and_the_exact_comment(
     )
 
 
-# ── cmd_select: the flag-keyed JSON shape (05-B1.1, design §8.4) ──────────
+# ── cmd_select: the flag-keyed JSON shape (05-B1.1, docs/specs/04-workflows.md §8.4) ──────────
 #
 # The load-bearing contract is the *shape*: an explicit `--limit` (even `--limit 1`) makes
 # `selected` an array, while an absent flag keeps today's single object. `start`, `fixed`

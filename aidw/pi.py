@@ -1,4 +1,4 @@
-"""Pi subprocess invocation and JSON event parsing (design §4, §9).
+"""Pi subprocess invocation and JSON event parsing (docs/specs/02-architecture.md §4, docs/specs/05-run-state.md §9).
 
 Runs ``pi`` non-interactively (``-p``), pipes the rendered prompt on stdin, captures
 stdout (JSONL in ``--mode json``) to a stage log, and parses the final assistant message
@@ -120,7 +120,7 @@ class PiResult:
 
     @property
     def output_tokens_per_second(self) -> float | None:
-        """Generated output tokens per second of generation time (design §9.2).
+        """Generated output tokens per second of generation time (docs/specs/05-run-state.md §9.2).
 
         ``None`` when Pi generated no output or the stream carried no measurable
         generation window, so a caller never divides by a missing or zero denominator.
@@ -423,7 +423,7 @@ def retry_on_empty_final_message(
     """True when a clean attempt produced no final text and may be retried once (H1.1).
 
     One predicate, deliberately gated on ``provider_error``: a 402 is exit 0 with empty
-    final text, and design §10 says a provider error fails rather than retries. Empty
+    final text, and docs/specs/05-run-state.md §10 says a provider error fails rather than retries. Empty
     means what ``parse_events`` reports (it strips assistant text), so this shares the
     out-file gate and the workflows' ``not text.strip()`` notion of empty.
     """
@@ -565,7 +565,7 @@ def execute(
     ``max_attempts = 2 if retry_transient else 1`` — so neither can add a third attempt
     and ``--no-retry-transient`` disables both. Usage and timing counters are summed over
     the attempts that ran, so the stage record's cost and ``out-tok/s`` stay truthful
-    (design §9.2/§9.3); the last attempt's transcript overwrites the stage JSONL and each
+    (docs/specs/05-run-state.md §§9.2, 9.3); the last attempt's transcript overwrites the stage JSONL and each
     attempt's own numbers survive in ``attempts_detail``.
     """
     stage_dir.mkdir(parents=True, exist_ok=True)

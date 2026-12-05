@@ -13,7 +13,7 @@ neutralised**, because the default registry invokes them — ``task-prompt.md`` 
 the ``prompt`` workflow, and ``update-traceability.md`` / ``update-architecture.md`` are stages
 ``I3`` / ``I4`` of the default ``implement`` chain. Deleting those three would make a target repo
 with no ``aidw/`` folder unable to run at all, which is §8.3's acceptance criterion, so MF.2's
-"none remains in the toolkit" is deviated from deliberately (`design.md` §17, M4).
+"none remains in the toolkit" is deviated from deliberately (`docs/specs/08-decisions.md` §17, M4).
 
 **Membership stays spec-fixed, never grepped.** §4.2 deliberately kept ``git-update.md`` and
 ``review-findings-to-github.md`` in (i) despite their frozen marker strings, and ``task-prompt.md``
@@ -22,10 +22,10 @@ bidirectional in both directions that matter now: a file present here with no ro
 §4.2 assigns that is neither present nor listed as moved fails.
 
 **Deliberate exceptions were carved out after the cutover (class (v)).** C1.3 inlines the
-repo's resolved gate commands into the five gate-recording prompts (design §7.3 step 5);
+repo's resolved gate commands into the five gate-recording prompts (docs/specs/03-gates-and-prompts.md §7.3 step 5);
 ``code-review.md`` is one of them, so its review-order step 6 gained gate-command guidance. G1.1
 adds the required ``Kind:`` classification line and the full-re-read rule to ``task-review.md``
-(design §8.1, §17 Z18). A byte-frozen file nobody may edit cannot stay frozen once it is edited:
+(docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). A byte-frozen file nobody may edit cannot stay frozen once it is edited:
 both are re-classified ``(v)`` in the doc and removed from :data:`BYTE_FROZEN`, while every other
 bucket (i) file stays byte-frozen. The spec's own bucket (i) list is still §4.2's six — the
 exceptions are asserted explicitly rather than silently narrowing the spec's membership.
@@ -73,7 +73,7 @@ BUCKET_MIXED = (
 )
 
 #: The three §4.2 bucket (iii) files that stayed: the default registry invokes them, so the
-#: toolkit needs a product-free default for each (MF.2 retention, `design.md` §17 M4).
+#: toolkit needs a product-free default for each (MF.2 retention, `docs/specs/08-decisions.md` §17 M4).
 BUCKET_RETAINED = (
     "task-prompt.md",
     "update-architecture.md",
@@ -118,7 +118,7 @@ POST_CUTOVER = (
     "summarize-implementation-results.md",
     "write-integration-test-guide.md",
     "fix-commit.md",
-    # 07-C8.2's core `P0` preflight stage (design §8.1, §17 Z61). A post-cutover addition like
+    # 07-C8.2's core `P0` preflight stage (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61). A post-cutover addition like
     # the three above — never back-dated into one of §4.2's buckets.
     "preflight.md",
 )
@@ -127,7 +127,7 @@ POST_CUTOVER = (
 #: later task had to edit, so it can no longer honestly be called "ship as-is".
 #: ``code-review.md`` is C1.3's file — its review-order step 6 gained the resolved-gate-commands
 #: guidance — and ``task-review.md`` is G1.1's, whose finding block gained the required ``Kind:``
-#: line plus the full-re-read rule (design §8.1, §17 Z18). Neither is deliberately folded into
+#: line plus the full-re-read rule (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). Neither is deliberately folded into
 #: bucket (ii) (whose five files are fixed by §4.2 as product-neutralised) or bucket (iv) (which
 #: means "added after the cutover"). Every other bucket-(i) file stays byte-frozen.
 RECLASSIFIED_AFTER_CUTOVER = ("code-review.md", "task-review.md")

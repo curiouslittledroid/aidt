@@ -2,8 +2,8 @@
 
 > **Written:** 2026-11-28 · **Code as of commit:** `f0acfcf` (`main`)
 > **Basis:** implemented code (`aidw/agents.py`, `aidw/prompts.py`, `aidw/runner.py`,
-> `aidw/config.py`) checked against design.md §5.5, §7.3 and §17 Z15/Z17.
-> Human-only explainer: where this file and the design disagree, **design.md wins** — then
+> `aidw/config.py`) checked against docs/specs/02-architecture.md §5.5, docs/specs/03-gates-and-prompts.md §7.3, docs/specs/08-decisions.md §17 Z15/Z17.
+> Human-only explainer: where this file and the design disagree, **docs/specs/ wins** — then
 > fix this file.
 
 ## Short answer
@@ -64,7 +64,7 @@ if agent.agents_md_content:
 
 Four consequences that are easy to get wrong:
 
-- **Contents, not a path.** AIDW never relies on Pi's path-vs-literal detection (design §5.5;
+- **Contents, not a path.** AIDW never relies on Pi's path-vs-literal detection (docs/specs/02-architecture.md §5.5;
   verified against Pi 0.85.x, the floor `aidw doctor` enforces). Multi-line text is fine.
 - **Always appended.** `system_prompt.mode: override` replaces *Pi's* default prompt; the
   agent's `agents_md` is still appended afterwards, in `override`, `append` and `none` alike.
@@ -74,7 +74,7 @@ Four consequences that are easy to get wrong:
   `aidw agents validate --strict` catches a broken path before any run pays for a Pi call.
 
 The shipped `agents/*/AGENTS.md` files are the agents' *hard rules* — that is why a prompt
-alone is not treated as enough to change agent behaviour (design §17 Z9/Z20). When a rule must
+alone is not treated as enough to change agent behaviour (docs/specs/08-decisions.md §17 Z9/Z20). When a rule must
 hold for an agent, it goes in `agents/<id>/AGENTS.md`, not in the stage prompt.
 
 ---
@@ -103,7 +103,7 @@ result: PiResult = execute(
 ```
 
 With repository context files enabled (Pi's default), Pi discovers the target's `AGENTS.md` at
-that `cwd` and puts it in the agent's context itself (design §5.5). Therefore:
+that `cwd` and puts it in the agent's context itself (docs/specs/02-architecture.md §5.5). Therefore:
 
 - The target repo's `AGENTS.md` **loads** even though no AIDW code passes it — there is
   nothing to find in `aidw/` for it, which is exactly why people suspect it is being dropped.
@@ -138,9 +138,9 @@ if not dry_run:
 ```
 
 That string is then both **written** to `<run dir>/prompts/<stage>.rendered.md` and **piped on
-stdin** to `pi -p` (design §7.3; `pi -p` treats a piped stdin as the prompt). The two are
+stdin** to `pi -p` (docs/specs/03-gates-and-prompts.md §7.3; `pi -p` treats a piped stdin as the prompt). The two are
 byte-identical on purpose, so the `.rendered.md` file is an honest record of what the agent
-was told. A `--dry-run` writes no `.rendered.md` at all (design §17 Z14), so a plan shows the
+was told. A `--dry-run` writes no `.rendered.md` at all (docs/specs/08-decisions.md §17 Z14), so a plan shows the
 stage list, never the injected text.
 
 ### 3.1 The assembly order (this order is the contract)
@@ -190,7 +190,7 @@ one-line header naming the file, then the file **verbatim and whole**:
 ```
 
 By default the **only** source is `<target>/aidw/conventions.md`. The root `AGENTS.md` is
-**not** appended (design §17 Z15): Pi already delivers it as project context (§2 above), so
+**not** appended (docs/specs/08-decisions.md §17 Z15): Pi already delivers it as project context (§2 above), so
 appending it too put the same file in the prompt twice — measured at 16.9KB of a 28.5KB
 rendered `impliment-task` prompt. The escape hatch is a frontmatter marker on the **resolved**
 prompt file:
@@ -301,7 +301,7 @@ Everything above the stdin prompt arrives through argv or Pi's own discovery; ev
 | The `append_agents_md` marker | `aidw/prompts.py:appends_target_agents_md`, `AGENTS_MD_MARKER` |
 | Gate-section recognition | `aidw/prompts.py`: `GATES_HEADINGS`, `is_recognised_gates_heading`, `gates_section` |
 | Rendered-prompt evidence | `<state root>/<repo-slug>/runs/<run-id>/prompts/<stage>.rendered.md` |
-| Prompts and agent configs as product contract | `AGENTS.md`, `design.md` §§5.5, 7.3, 17 |
+| Prompts and agent configs as product contract | `AGENTS.md`, `docs/specs/02-architecture.md` §5.5, `docs/specs/03-gates-and-prompts.md` §7.3, `docs/specs/08-decisions.md` §17 |
 
 ---
 
@@ -341,9 +341,9 @@ produce one (§3, Z14).
 
 ## See also
 
-- [`design.md`](../../design.md) §5.5 (system prompt and context files), §7.3 (prompt rendering
+- [`docs/specs/`](../../docs/specs/) §5.5 (system prompt and context files), §7.3 (prompt rendering
   and injection), §17 Z15 (conventions-only append + marker), Z17 (gate-command inlining).
-- [`docs/target-repo-config.md`](../target-repo-config.md) — `gates_heading` and the rest of
+- [`docs/specs/target-repo-config.md`](../specs/target-repo-config.md) — `gates_heading` and the rest of
   `<target>/aidw/config.yaml`.
-- [`docs/workflow-stages.md`](../workflow-stages.md) — per-stage agents, prompts and context.
+- [`docs/specs/workflow-stages.md`](../specs/workflow-stages.md) — per-stage agents, prompts and context.
 - [`FAQ.md`](../../FAQ.md) — the root index this document is listed from.

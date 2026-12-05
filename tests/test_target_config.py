@@ -10,7 +10,7 @@ These tests are the executable specification of :mod:`aidw.target_config`:
   missing required keys each fail with the offending field path;
 - YAML → dataclass → dict → YAML is lossless (the declared config is reproduced, no
   defaults injected) and pure (no file writes, no input mutation, no shared containers);
-- ``docs/schema/aidw-config.schema.json`` agrees field-for-field with the dataclasses.
+- ``docs/specs/aidw-config.schema.json`` agrees field-for-field with the dataclasses.
 
 E3.2 adds the second half of the module — layered resolution with provenance:
 :func:`aidw.target_config.resolve_config` merges the toolkit defaults under a declared
@@ -221,9 +221,9 @@ TOP_LEVEL_CONFIG_KEYS = {
     "paths",
     "workflows",
     "github",
-    # C2.2 (design §17 Z36): a recognised top-level key, carried verbatim.
+    # C2.2 (docs/specs/08-decisions.md §17 Z36): a recognised top-level key, carried verbatim.
     "chains",
-    # 07-C3.4 (design §17 Z47): the declared-only protected-gate lever, a real
+    # 07-C3.4 (docs/specs/08-decisions.md §17 Z47): the declared-only protected-gate lever, a real
     # `TargetConfig` field so the schema-agreement case below stays truthful.
     "allow_unattended_gates",
 }
@@ -231,7 +231,7 @@ TOP_LEVEL_CONFIG_KEYS = {
 #: Fields ``TargetConfig`` carries for provenance/validation, not as config keys.
 NON_SCHEMA_TARGET_FIELDS = {"source_path", "issues"}
 
-SCHEMA_PATH = toolkit_root() / "docs" / "schema" / "aidw-config.schema.json"
+SCHEMA_PATH = toolkit_root() / "docs" / "specs" / "aidw-config.schema.json"
 
 
 def _write_config(tmp_path: Path, config: dict[str, Any]) -> Path:
@@ -1269,7 +1269,7 @@ def test_dataclass_field_names_are_the_fixed_section_3_4_names(
 
 
 # ---------------------------------------------------------------------------
-# Layered resolution with provenance (E3.2, EXTRACTION.md §3.3/§3.4, design §12/H8)
+# Layered resolution with provenance (E3.2, EXTRACTION.md §3.3/§3.4, docs/specs/06-configuration.md §12/H8)
 # ---------------------------------------------------------------------------
 
 #: Pinned seed and run count for the seeded property test below. This repo's dev
@@ -1483,7 +1483,7 @@ def test_the_two_repo_defaults_match_the_target_repo_dataclass() -> None:
     07-C2.1 re-baselines the import half of this pin **deliberately**: the module now takes
     exactly one leaf from ``aidw.paths``, ``resolve_aidw_dir``, because
     ``resolve_config_path`` must compose ``<aidw_dir>/config.yaml`` from the same pointer
-    decision every other consumer reads (design §17 Z35) and a second copy of that
+    decision every other consumer reads (docs/specs/08-decisions.md §17 Z35) and a second copy of that
     resolution would let doctor and the workflows disagree. ``aidw.paths`` imports no
     ``aidw`` module, so the direction is still a leaf. The rule this test exists for is
     unchanged and is now pinned more precisely: no default value comes from ``aidw.paths``.
@@ -1597,7 +1597,7 @@ def test_declared_max_revisions_beats_the_default(tmp_path: Path) -> None:
 
 
 def test_override_beats_declared_and_default(tmp_path: Path) -> None:
-    """The only override surface today is ``--max-revisions`` (design §12/H8)."""
+    """The only override surface today is ``--max-revisions`` (docs/specs/06-configuration.md §12/H8)."""
     resolved = _resolve_loaded(
         tmp_path,
         {"schema_version": 1, "max_revisions": 5},
@@ -1979,7 +1979,7 @@ def _imported_modules(source: str) -> set[str]:
 def test_default_max_revisions_has_a_single_home() -> None:
     """Requirement 2: ``aidw/target_config.py`` defines it; ``prompt.py`` imports it.
 
-    A second definition would let design §12's "default stays 3" drift, and the reverse
+    A second definition would let docs/specs/06-configuration.md §12's "default stays 3" drift, and the reverse
     import (``target_config -> workflows.prompt``) would be a cycle back into this module.
     """
     from aidw import target_config
@@ -2419,7 +2419,7 @@ def test_compatibility_refusal_property() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# C2.2: schema version 2 and the `chains:` gate (design §17 Z36, contract §2.2)
+# C2.2: schema version 2 and the `chains:` gate (docs/specs/08-decisions.md §17 Z36, contract §2.2)
 # --------------------------------------------------------------------------- #
 #
 # The gate has three edges, each pinned below by a hand-calculated vector: below the
@@ -2717,7 +2717,7 @@ def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
     assert "properties" not in node
     # C3.1's own handover is stated in the node, with the contract it implements.
     assert "C3.1" in node["description"]
-    assert "docs/chain-contract.md" in node["description"]
+    assert "docs/specs/chain-contract.md" in node["description"]
     # The top-level fixed object is unchanged by the tightening.
     assert top["additionalProperties"] is False
 
@@ -2802,7 +2802,7 @@ def test_json_schema_chains_property_is_permissive_until_c3_1() -> None:
 
 # --------------------------------------------------------------------------- #
 # 07-C3.4: `allow_unattended_gates`, the second v2-only top-level key
-# (design §17 Z47, docs/chain-contract.md §7.3)
+# (docs/specs/08-decisions.md §17 Z47, docs/specs/chain-contract.md §7.3)
 # --------------------------------------------------------------------------- #
 #
 # The same three gate edges as C2.2's `chains:` — below / at / above
@@ -3766,7 +3766,7 @@ def test_unset_schema_leaf_yields_none_even_in_a_resolved_config(
 
 # ---------------------------------------------------------------------------
 # 07-C2.1: config discovery through the optional `aidw_dir` pointer
-# (design §12.1/§17 Z35, docs/chain-contract.md §2.1)
+# (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, docs/specs/chain-contract.md §2.1)
 # ---------------------------------------------------------------------------
 
 #: Pinned seed/numRuns for the seeded property sweep at the end of this section.
@@ -4146,7 +4146,7 @@ def test_config_discovery_property(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # 07-C7.2: this repository's own config, behind the `aidw_dir` pointer
-# (design §§3, 12.1; §17 Z35/Z73)
+# (docs/specs/01-overview.md §3, docs/specs/06-configuration.md §12.1; §17 Z35/Z73)
 # ---------------------------------------------------------------------------
 
 #: The target root this repo's own pointer is read from. The suite runs from the checkout,
@@ -4162,7 +4162,7 @@ def test_this_repos_config_loads_through_the_pointer_with_zero_issues() -> None:
 
     Dogfooding C2.1: the repo's tracked config is a real target config, not a fixture. It
     declares no ``paths:`` block, so ``paths.agent_configs_dir`` resolves to the pointer
-    default — a **set** read-path (design §12.1/§17 Z73) the tracked placeholder must
+    default — a **set** read-path (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z73) the tracked placeholder must
     satisfy. Loading is pure: neither file is rewritten.
     """
     pointer = REPO_ROOT / "aidw.config.yaml"

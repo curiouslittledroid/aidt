@@ -1,4 +1,4 @@
-"""GitHub access for AIDW (design §8.3, §13).
+"""GitHub access for AIDW (docs/specs/04-workflows.md §8.3, docs/specs/06-configuration.md §13).
 
 Safety rule: AIDT **reads** GitHub only through ``gh`` (read-only, structured JSON) and
 **writes** only through AIDT's bundled Python scripts under
@@ -291,7 +291,7 @@ def select_followups(
     ``github.markers``/``github.labels`` so the search uses the same parent marker the
     publisher writes (E6.1); ``None`` means "do not set the handoff" (toolkit defaults).
 
-    ``limit`` is the batch width (05-B1.1, design §8.4): it becomes ``--limit <n>``, which
+    ``limit`` is the batch width (05-B1.1, docs/specs/04-workflows.md §8.4): it becomes ``--limit <n>``, which
     makes ``selected`` a JSON **array** of up to ``n`` children. ``None`` omits the flag
     entirely, so the script keeps its single-object contract — the shape keys on the flag,
     never on the value. ``aidw fix``'s loop and its dry-run preview always pass a limit; the
@@ -314,7 +314,7 @@ def verify_approvals(
 
     A zero exit from the approver agent is not evidence that the GitHub writes
     happened — it can stop and report a problem in its final message and still exit 0
-    (design §10). This re-reads the state through ``approve --dry-run``, which performs
+    (docs/specs/05-run-state.md §10). This re-reads the state through ``approve --dry-run``, which performs
     no writes, and reports an error when any open child would still be changed.
 
     Returns ``None`` when the postcondition holds, otherwise a human-readable error.
@@ -354,7 +354,7 @@ def verify_published(
     """Read-only postcondition for the publisher stage: the parent issue now exists.
 
     A zero exit from the publisher agent is not evidence that the GitHub writes happened
-    — it can stop, report a blocker in its final message and still exit 0 (design §10),
+    — it can stop, report a blocker in its final message and still exit 0 (docs/specs/05-run-state.md §10),
     which is exactly how a review that created nothing was recorded as
     ``followups_published`` and then failed ``aidw fix``'s approval stage one workflow
     later. This re-runs the publisher with ``--dry-run`` (no writes) and requires it to

@@ -1,4 +1,4 @@
-"""Stage runner: the primitive that executes one agent stage (design §4, §8).
+"""Stage runner: the primitive that executes one agent stage (docs/specs/02-architecture.md §4, docs/specs/04-workflows.md §8).
 
 A stage is one Pi invocation with one prompt and one agent. Workflows orchestrate
 stages; this module performs the mechanics: resolve the prompt, render variables,
@@ -77,7 +77,7 @@ class StageSpec:
     #: error when that state is wrong (``None`` when the stage's contract holds). A
     #: zero exit from the agent is not evidence that the work happened: an agent can
     #: stop and report a problem in its final message while still exiting 0, so the
-    #: stage is marked ``failed`` whenever the check does not pass (design §10).
+    #: stage is marked ``failed`` whenever the check does not pass (docs/specs/05-run-state.md §10).
     verify: Callable[[], str | None] | None = None
     #: The retained §3.5 stage id (``"I1"``, ``"R2"``, ``"A1"``…). ``id`` and ``name`` are
     #: different fields on purpose: run state and the run artifacts key on ``name``, while
@@ -89,7 +89,7 @@ class StageSpec:
     #: ``None`` when the stage declared none. :func:`run_stage` applies them to the
     #: resolved :class:`~aidw.config.AgentConfig` **once**, before every consumer (argv,
     #: timeout, run state, cost), so they cannot disagree about the effective model.
-    #: ``model`` keeps ``provider/model`` semantics (design §5.1): it replaces only
+    #: ``model`` keeps ``provider/model`` semantics (docs/specs/02-architecture.md §5.1): it replaces only
     #: ``model`` — ``provider`` is not a stage field — so a provider change goes through
     #: ``agent:`` or the global ``paths.agent_configs_dir`` override, never a per-stage
     #: ``model``.
@@ -105,11 +105,11 @@ class StageSpec:
     #: workflow builds itself (``aidw exec``) keeps today's unconditional behaviour.
     when: str = ""
     #: The repo-relative path prefixes a ``when=paths-changed`` stage is evaluated against
-    #: (S1.1/S1.2, design §12.2), canonicalised by the loader. A declared list **replaces**
+    #: (S1.1/S1.2, docs/specs/06-configuration.md §12.2), canonicalised by the loader. A declared list **replaces**
     #: the registry's default (:attr:`aidw.stage_registry.StageDefinition.when_paths`) — the
     #: two are never merged — so an explicit ``when_paths: []`` stays empty. Empty is
     #: **unconditional**: either the repo deliberately cleared the set or the stage has no
-    #: default, never because a toolkit-hardcoded path set was dropped in (design §7.1, §17
+    #: default, never because a toolkit-hardcoded path set was dropped in (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/08-decisions.md §17
     #: S1). A tuple so a caller cannot mutate the declaration through a result.
     when_paths: tuple[str, ...] = ()
 
@@ -118,7 +118,7 @@ class StageSpec:
 #: --no-retry-transient`` flips this for the whole process.
 DEFAULT_RETRY_TRANSIENT = True
 
-#: Show ``.`` progress while Pi works (design §9.3). ``None`` means auto: on only when
+#: Show ``.`` progress while Pi works (docs/specs/05-run-state.md §9.3). ``None`` means auto: on only when
 #: stderr is an interactive terminal. ``aidw --progress`` / ``--no-progress`` overrides it
 #: for the whole process.
 DEFAULT_PROGRESS: bool | None = None
@@ -167,7 +167,7 @@ def resolve_prompt(
        the target root when relative (``aidw/prompts/update-traceability.md`` is the
        §3.4 example) and used as-is when absolute;
     2. a same-named file in ``<aidw_dir>/prompts/`` — filename shadowing (D14). Since
-       07-C2.1 the shadow directory is the resolved aidw directory (design §17 Z35): the
+       07-C2.1 the shadow directory is the resolved aidw directory (docs/specs/08-decisions.md §17 Z35): the
        caller passes it as ``aidw_dir``, and the default ``None`` keeps the pre-pointer
        ``<target>/aidw/`` location for every call site that has no pointer to thread;
     3. the toolkit default ``<toolkit>/prompts/`` (D4);
@@ -817,14 +817,14 @@ def run_stage(
     # Z13's fifth). Since C1.1 the appended block is ``aidw/conventions.md`` only, because
     # Pi already delivers the root ``AGENTS.md`` as project context (§5.5); a prompt whose
     # resolved file declares ``append_agents_md: true`` in its frontmatter opts back in
-    # (design §17 Z15). Applied last — after ``spec.extra`` — so the agent
+    # (docs/specs/08-decisions.md §17 Z15). Applied last — after ``spec.extra`` — so the agent
     # reads prompt body → stage extra → repo conventions, and both the written
     # ``.rendered.md`` below and the stdin payload to Pi carry the same text. A repo with
     # no conventions and a prompt outside the five both return the text unchanged, so this
     # never adds noise or fails a stage. ``repo_root`` is the target root: reading
     # ``toolkit_root()`` would pass every self-hosted test and break only after extraction.
     rendered = inject_repo_conventions(rendered, spec.prompt, repo_root)
-    # C1.3 (design §7.3 step 5): the five gate-recording prompts receive the target's
+    # C1.3 (docs/specs/03-gates-and-prompts.md §7.3 step 5): the five gate-recording prompts receive the target's
     # **resolved** gate commands, appended verbatim under a source-labelled header, so the
     # agent reads the repo's actual commands instead of re-deriving them from prose. Applied
     # after the conventions block so the same text reaches both the written
@@ -979,7 +979,7 @@ def run_stage(
     record.log = f"stages/{spec.name}.jsonl"
     record.artifacts["out"] = result.out_path
     # A zero cost for real token spend is a pricing gap, not a free run: surface it in
-    # run.log so it is caught during the run rather than in a later audit (design §9.2).
+    # run.log so it is caught during the run rather than in a later audit (docs/specs/05-run-state.md §9.2).
     unpriced = cost_note(record.model, record.usage)
     over_budget = (
         agent.max_cost_usd is not None
@@ -988,7 +988,7 @@ def run_stage(
     # Pi exiting 0 only means the agent finished, not that it did the work: it can
     # report a problem in its final message and still exit 0. When the stage declares a
     # postcondition, re-read the external state and fail the stage if it does not hold
-    # (design §10). A check that raises fails the stage rather than crashing the run.
+    # (docs/specs/05-run-state.md §10). A check that raises fails the stage rather than crashing the run.
     verification_error: str | None = None
     if not result.failed and not over_budget and spec.verify is not None:
         try:
@@ -1066,7 +1066,7 @@ def record_skipped(
     not create the run it would have written to. The returned record is unchanged.
 
     ``status`` is :data:`aidw.state.SKIPPED` and ``error`` stays **unset**: ``error``
-    renders as a failure (design §9.3) and a skip is not one. The reason travels in
+    renders as a failure (docs/specs/05-run-state.md §9.3) and a skip is not one. The reason travels in
     ``artifacts[SKIP_REASON_KEY]``, which the stage block prints and ``runs show``/a
     reader of ``state.json`` can cite without a transcript. ``model`` is
     :func:`stage_agent`'s ``qualified_model`` — the same agent resolution
@@ -1098,7 +1098,7 @@ def _effective_agent(agent: AgentConfig, spec: StageSpec) -> AgentConfig:
     ``model`` replaces only ``model``, never ``provider``: D12's override surface is
     agent/model/timeout/thinking and the §3.4 stage entry has no ``provider`` key, so a
     per-stage ``model`` is a model-only override riding the base agent's provider. The
-    ``provider/model`` split that follows is design §5.1's and already lives in
+    ``provider/model`` split that follows is docs/specs/02-architecture.md §5.1's and already lives in
     :meth:`~aidw.config.AgentConfig.qualified_model` and
     :func:`aidw.agents.model_name`: a value carrying the agent's **own** ``provider/``
     prefix is qualified as-is (and stripped once for ``--model``), while any other
@@ -1107,7 +1107,7 @@ def _effective_agent(agent: AgentConfig, spec: StageSpec) -> AgentConfig:
     ``<provider>/<value>``. That is why the override is applied to ``model`` and never
     split here.
 
-    ``thinking`` and ``timeout_seconds`` are design §5.1's fields verbatim. Pure: the
+    ``thinking`` and ``timeout_seconds`` are docs/specs/02-architecture.md §5.1's fields verbatim. Pure: the
     input config is not mutated (``replace`` copies), and a spec with no overrides returns
     the very same object so nothing downstream changes for an un-overridden stage.
     """

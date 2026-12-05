@@ -1,7 +1,7 @@
 """The deferred close: ``review_followup.py close`` and its shared tail (05-P1.2).
 
 P1.2 moves *when* a follow-up issue is closed — ``aidw fix`` closes it only after ``F5
-commit-and-push`` has pushed a tree containing the fix (design §8.4, §17 Z9) — without moving
+commit-and-push`` has pushed a tree containing the fix (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z9) — without moving
 *what* closing does. So ``close`` must post the same frozen exact-match ``Status: fixed``
 comment (§7.2), refuse the same things ``fixed`` refuses, and prove the write afterwards. The
 shared rule is ``logic.close_plan`` and the shared write is
@@ -408,7 +408,7 @@ def test_a_closed_issue_without_the_marker_is_never_reopened(
 def test_a_close_that_did_not_survive_the_re_read_fails_verification(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    """An exit-0 ``gh`` call is not evidence: the re-read decides (design §10)."""
+    """An exit-0 ``gh`` call is not evidence: the re-read decides (docs/specs/05-run-state.md §10)."""
     fake = FakeGithub(issue(), survive=False)
     patch_github(monkeypatch, fake)
 

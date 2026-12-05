@@ -10,7 +10,7 @@ Diagnose one roadmap task **before** `aidw prompt` authors its prompt. This answ
 stand today, and is the roadmap entry still true?*
 
 `aidw prompt` already refuses on unticked predecessors (exit 4), a stale base (exit 4) and a
-cited spec section that is missing, unlocatable or empty (exit 3) — design §8.1. Those checks
+cited spec section that is missing, unlocatable or empty (exit 3) — docs/specs/04-workflows.md §8.1. Those checks
 prove the *entry is legible to AIDW*, never that it is *correct*. This pass verifies the entry's
 factual claims against the tree, and its Done-when against the roadmap position.
 
@@ -47,7 +47,7 @@ for human-run diagnostics, and this file is the second kind. It must never be ad
 - `$1` — the phase: `07`, `7`, or `Phase 7`. Normalise to the zero-padded two-digit form the
   roadmap filename and `aidw prompt` require (`07`). Missing ⇒ stop and ask; do not pick a phase.
 - `$2` — the task id: `C2.1`, `E5.4`, `E2`. Missing ⇒ stop and ask. The epic is derived from the
-  id (`C2.1` → `C2`, `E2` → `E`) per `docs/roadmap-format.md` §5 (`derive_epic`); do not ask for
+  id (`C2.1` → `C2`, `E2` → `E`) per `docs/specs/roadmap-format.md` §5 (`derive_epic`); do not ask for
   a third positional.
 - `$3`+ — optional focus: a specific worry to chase (`"the pointer's fallback"`), or `--deep` to
   run the code-premise pass exhaustively rather than only where the task text makes a claim.
@@ -97,7 +97,7 @@ citation traps and prompt-fixed decisions the Done-when assumes. Record:
   `docs/implementation-results/<phase>-<task>/` and `docs/task-prompts/<phase>-<task>-prompt.md`
   exist before concluding the tick is stale;
 - its epic intro prose and any "Depends on …" the entry or its epic names. There is **no
-  dependency graph** (design §11, decision F4): the only enforced ordering is "every earlier
+  dependency graph** (docs/specs/05-run-state.md §11, decision F4): the only enforced ordering is "every earlier
   entry in the same phase file is ticked", and every other prerequisite is prose. Verify each
   named prerequisite's checkbox yourself — a prerequisite listed as satisfied but still `[ ]`
   is a **Blocker**;
@@ -107,7 +107,7 @@ citation traps and prompt-fixed decisions the Done-when assumes. Record:
 ## 2. Let AIDW's own preflight answer its half
 
 Run the real prompt workflow as a plan — the dry run evaluates the same predecessor and
-cited-spec checks a real run refuses on, creates no run state (design §17 Z14) and never invokes
+cited-spec checks a real run refuses on, creates no run state (docs/specs/08-decisions.md §17 Z14) and never invokes
 Pi:
 
 ```bash
@@ -131,13 +131,13 @@ Then do the part it cannot do: §3–§6.
 
 ## 3. Read every cited spec section in full
 
-The entry cites through **two independent channels** (`docs/roadmap-format.md` §8) and both must
+The entry cites through **two independent channels** (`docs/specs/roadmap-format.md` §8) and both must
 be checked:
 
 - `Design N` / `Design N.M` in the entry's detail or first `Done when:` line →
-  `design.md` §N (no `paths.specs_dir` here, so this is a *section*, not a document);
+  `docs/specs/<file>.md` §N (no `paths.specs_dir` here, so this is a *section*, not a document);
 - a `<NAME>.md` filename token plus a trailing `§M` or `D<nn>` → the resolved file and section,
-  e.g. `EXTRACTION.md §3.4`, `docs/workflow-stages.md`, `docs/chain-contract.md`.
+  e.g. `EXTRACTION.md §3.4`, `docs/specs/workflow-stages.md`, `docs/specs/chain-contract.md`.
 
 Open each one and read the cited section — not the spec's title, not your memory of it. For each
 citation produce one row:
@@ -148,7 +148,7 @@ citation produce one row:
 Four failures to look for, all of which have happened here:
 
 1. **The citation is wrong or has moved** — the section number no longer holds that rule, or the
-   number belongs to another document (`Design 3.4`/`3.5`/`3.11` do not exist: `design.md` §3
+   number belongs to another document (`Design 3.4`/`3.5`/`3.11` do not exist: `docs/specs/01-overview.md` §3
    stops at 3.3, and those numbers are `EXTRACTION.md`'s).
 2. **The citation exists but is silent** on the thing the task needs — a section number with no
    schema, no key name, no algorithm. That is finding class *Owner decision* (§5), never a
@@ -161,28 +161,28 @@ Four failures to look for, all of which have happened here:
 4. **The citation cannot resolve uniquely** — `_locate_doc` matches by basename and prunes only
    `.git`, `.venv` and `node_modules`, so several `AGENTS.md` files (root plus `agents/*/`) and
    any stray `README.md` (a copy under `.pytest_cache/` counts) make a doc ref unavailable. Cite
-   `design.md` sections or `EXTRACTION.md §N` instead.
+   `docs/specs/` sections or `EXTRACTION.md §N` instead.
 
 ## 4. Decision rows, contracts and drift
 
 For every cited section and every `Notes:` claim about a decision:
 
-- **`design.md` §17 is the resolved-decisions log.** Rows D1–D24, R1–R18, A/B/C/E/F/G/H/I/J/K/M/
+- **`docs/specs/08-decisions.md` §17 is the resolved-decisions log.** Rows D1–D24, R1–R18, A/B/C/E/F/G/H/I/J/K/M/
   S and `Z<n>` are settled and kept; a new decision is **appended as a new row**, never folded
   into, renumbered or reused (`aidw/conventions.md`). A task that records a decision claims the
   **next free `Z` number** — never hardcode a future number in the roadmap (C1.1's Notes), and
   never trust an entry's literal `Z<n>`: `Z13`, `Z14` and `Z20` each record a roadmap entry
-  pointing at the wrong row. Grep `design.md` for the id and say what the row *now* means.
+  pointing at the wrong row. Grep `docs/specs/` for the id and say what the row *now* means.
 - `tests/test_design_doc.py` pins rows **by task id, never by `Z` number**. If the task must add
   or amend one, check what that file already asserts — it will fail before any agent notices.
-- Check the live contract documents for the rule the task builds on: `docs/chain-contract.md`
-  (C1.1's new contract), `docs/workflow-stages.md`, `docs/target-repo-config.md`,
-  `docs/roadmap-format.md`. `design.md` §8.6 is being reduced to a pointer plus I1/I2/H3.3 — an
+- Check the live contract documents for the rule the task builds on: `docs/specs/chain-contract.md`
+  (C1.1's new contract), `docs/specs/workflow-stages.md`, `docs/specs/target-repo-config.md`,
+  `docs/specs/roadmap-format.md`. `docs/specs/04-workflows.md` §8.6 is being reduced to a pointer plus I1/I2/H3.3 — an
   entry citing the old §8.6 body after C1.1 is **stale task text**.
 - Check `docs/migration/prompt-classification.md` when the task edits a prompt: the byte-frozen
   buckets and class-(v) reclassifications carry `tests/test_prompt_classification.py` pins that a
   task silently breaks (C1.3 and G1.1 both did).
-- Check `design.md` §18's open items and `EXPLICIT-RESOURCES.md` — the latter is **planned
+- Check `docs/specs/09-risks-and-acceptance.md` §18's open items and `EXPLICIT-RESOURCES.md` — the latter is **planned
   future state, not implemented**, so a task that cites it as current behaviour is stale.
 - Check the task's own text for retired ids and superseded wording: a pointer to a `Z`/`R`/`D`
   row, a function or a document that no longer exists is finding class *Stale task text*.
@@ -204,7 +204,7 @@ Done-when make about this repository, then check each one. Typical claim shapes 
   trusting prose.
 - *infrastructure and config*: a key's real home — stage fields live in `aidw/target_config.py`
   (`STAGE_KEYS`/`StageConfig`), **not** `aidw/config.py` (agent config) — plus its mirror in
-  `docs/schema/aidw-config.schema.json` and `docs/target-repo-config.md`;
+  `docs/specs/aidw-config.schema.json` and `docs/specs/target-repo-config.md`;
 - *counts and inventories*: "five gates green" means exactly the five commands in `AGENTS.md`;
   adding one changes `AGENTS.md`, the count in every Done-when, and CI. A new prompt or script
   also owes a `REQUIRED_PROMPTS`/`REQUIRED_SCRIPTS` entry;
@@ -232,13 +232,13 @@ Not every row applies; check the ones the task's scope touches and say which you
 - **The five gates, exactly** (`AGENTS.md` "Gates — run exactly these, and only these"):
   `uv sync --frozen`, `uv run --frozen pytest`, `uv run aidw doctor`,
   `uv run aidw agents validate --strict`, `uv run aidw prompts check`. No linter, formatter or
-  type-checker exists and none may be added inside an unrelated task (design §15). Record a gate
+  type-checker exists and none may be added inside an unrelated task (docs/specs/07-quality.md §15). Record a gate
   through the run instead of paying twice: `uv run aidw gate run suite -- uv run --frozen pytest`
   (`--ignore` only for a path the command genuinely cannot read — a document another stage
   writes — never for source, tests, config or lockfiles).
 - **A stale lockfile is a build failure.** A new dependency means editing `pyproject.toml` **and**
   re-syncing `uv.lock` in the same change, because CI runs `--frozen`.
-- **Tests** (design §15): `pytest` is the only verification; **no test may invoke a real Pi
+- **Tests** (docs/specs/07-quality.md §15): `pytest` is the only verification; **no test may invoke a real Pi
   model** — fake the argv/plan and assert it; `--dry-run` is the primary integration seam;
   `GIT_IDENTITY` from `tests/conftest.py` instead of per-repo `git config`; do not leave
   `*-pytest-*` state under `runs/`.
@@ -261,13 +261,13 @@ Not every row applies; check the ones the task's scope touches and say which you
   prompts (`aidw/prompts.py:CONVENTIONS_PROMPTS`) and declares the traceability artefacts and
   the roadmap-ownership rule. A task that changes that artefact list must update it.
 - **Terminology.** Phase 07's vocabulary is settled: C1.1 writes it into
-  `docs/chain-contract.md`, and a later task that needs to change a term amends that document in
+  `docs/specs/chain-contract.md`, and a later task that needs to change a term amends that document in
   the same PR rather than inventing a synonym. A task text introducing a second name for
   `step`/`chain`/`token`/`precondition` is a finding.
 - **Existing prompt.** `ls docs/task-prompts/ | grep -i "<phase>-${2}"`. A prompt is a derived
   artifact: if one exists and the entry changed, say whether it is reusable or must be
   regenerated — never edit it here.
-- **Layering.** `design.md` is authoritative, `README.md` is the operator guide (some sections
+- **Layering.** `docs/specs/` is authoritative, `README.md` is the operator guide (some sections
   still read pre-extraction), `EXPLICIT-RESOURCES.md` is planned, `docs/migration/EXTRACTION.md`
   is the plan of record, `docs/schema/` is a placeholder owned by later tasks.
 
@@ -278,7 +278,7 @@ One of four, stated in the first line of the report:
 - **READY** — no Blocker, no Owner decision; the entry is accurate and its citations hold.
 - **READY WITH NOTES** — buildable now; stale text or traps to carry into the prompt.
 - **NEEDS A DECISION FIRST** — the specs do not fix a decision the implementation needs. Name
-  the decision, the section of `design.md` (or of `docs/chain-contract.md`) that must state it,
+  the decision, the section of `docs/specs/` (or of `docs/specs/chain-contract.md`) that must state it,
   and the §17 row — next free `Z` — that must record it. Do not settle it here — §10 asks the
   owner and records their answer.
 - **BLOCKED** — a prerequisite is unticked, a cited section is missing, or a premise is false in
@@ -300,7 +300,7 @@ the task's implementation-results folder, and §10 asks the decisions the pass c
    a byte-exact single checkbox flip (Z13). Name the route instead — `aidw run`'s update-roadmap
    stage, or the owner's own edit.
 6. **Proposed amendment text** — when a spec or decision row is wrong, the literal replacement and
-   where it lands (`design.md` §N, a new §17 row, `docs/chain-contract.md`). Offer, do not apply.
+   where it lands (`docs/specs/` §N, a new §17 row, `docs/specs/chain-contract.md`). Offer, do not apply.
 7. **What the prompt must carry** — the traps, prompt-fixed decisions and non-goals this
    preflight discovered, phrased so they can be pasted into the task prompt's own sections.
 8. **What I did not check** — the honest list: anything needing a real Pi invocation, a live

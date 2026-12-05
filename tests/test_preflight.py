@@ -1,4 +1,4 @@
-"""The shared workflow preflight ladder (design §8, §12.1; 06-M1.4, §17 Z23(b)).
+"""The shared workflow preflight ladder (docs/specs/04-workflows.md §8, docs/specs/06-configuration.md §12.1; 06-M1.4, §17 Z23(b)).
 
 The executable specification of :mod:`aidw.workflows.preflight`: its four refusal rungs
 and their code order, the refusal contract the caller owns (exit 2 + already-formatted
@@ -124,7 +124,7 @@ def _tree(root: Path) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
-# One hand-calculated example per behaviour path (design §8, §12.1)
+# One hand-calculated example per behaviour path (docs/specs/04-workflows.md §8, docs/specs/06-configuration.md §12.1)
 # --------------------------------------------------------------------------- #
 
 
@@ -265,7 +265,7 @@ def test_the_warnings_hook_sees_the_loaded_agents_and_can_keep_a_warning(
 
 
 # --------------------------------------------------------------------------- #
-# Refusal order: the earliest failing rung wins, never a later one (design §8)
+# Refusal order: the earliest failing rung wins, never a later one (docs/specs/04-workflows.md §8)
 # --------------------------------------------------------------------------- #
 
 

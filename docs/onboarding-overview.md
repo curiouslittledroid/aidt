@@ -31,7 +31,7 @@
 
 ## Key Concepts
 
-- **Workflow → Stage → Gate.** A workflow is an ordered set of *stages* (agent + prompt + conditions). Stages pause at *human decision gates* (approve/deny/skip). `aidw/stage_registry.py` is the canonical definition source; `docs/workflow-stages.md` mirrors it and is drift-checked.
+- **Workflow → Stage → Gate.** A workflow is an ordered set of *stages* (agent + prompt + conditions). Stages pause at *human decision gates* (approve/deny/skip). `aidw/stage_registry.py` is the canonical definition source; `docs/specs/workflow-stages.md` mirrors it and is drift-checked.
 - **Prompts & agent-configs are the product contract.** Editing a prompt or `agent-configs/*.yaml` is a behaviour change, not copy-editing. `aidw/inventory.py` keeps a `REQUIRED_PROMPTS`/`REQUIRED_SCRIPTS` inventory so a rename fails loudly.
 - **Tool allowlists are deny-by-default.** `task-reviewer` and `code-reviewer` are read-only (`READ_ONLY_AGENTS`) — never grant them write tools.
 - **Never merge.** AIDT never merges, force-pushes, resets, or discards user changes — that's the delivery pipeline's job. GitHub writes go through the bundled scripts only.
@@ -45,8 +45,8 @@
 2. **The Authoritative Design** → `design.md` — §17 is the resolved-decisions log.
 3. **CLI & Entry Points** → `aidw/cli.py` (every `aidw` subcommand).
 4. **The Two-Roots Model** → `aidw/paths.py`, `aidw/layout.py`.
-5. **Target-Repo Config Contract** → `aidw/target_config.py` + `docs/target-repo-config.md`.
-6. **Workflow & Stage Registry** → `aidw/stage_registry.py` + `docs/workflow-stages.md`.
+5. **Target-Repo Config Contract** → `aidw/target_config.py` + `docs/specs/target-repo-config.md`.
+6. **Workflow & Stage Registry** → `aidw/stage_registry.py` + `docs/specs/workflow-stages.md`.
 7. **Planning & Running Stages** → `aidw/runner.py` (plan → resolve prompt → dispatch).
 8. **Executing Pi Agents** → `aidw/pi.py` (event parsing, usage/token accounting, retry).
 9. **Run State & Decision Gates** → `aidw/state.py`, `aidw/gates.py`.
@@ -130,7 +130,7 @@ Pass `--ignore <prefix>` only for paths the command genuinely cannot read, never
 
 - `from __future__ import annotations` in every module except package `__init__.py`.
 - Module docstrings state the module's job and the `design.md` section it implements.
-- Cite sources in comments and commits: `design.md` §N, decision IDs (`D2`, `F5`), task IDs (`E1.4`).
+- Cite sources in comments and commits: `docs/specs/<file>.md` §N, decision IDs (`D2`, `F5`), task IDs (`E1.4`).
 
 ### Delivering a change
 
@@ -147,6 +147,6 @@ Pass `--ignore <prefix>` only for paths the command genuinely cannot read, never
 | `README.md` | Operator guide. |
 | `EXPLICIT-RESOURCES.md` | Planned future state (not implemented). |
 | `docs/migration/EXTRACTION.md` | Plan of record for the extraction. |
-| `docs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract (drift-checked). |
-| `docs/workflow-stages.md` | Every stage of every workflow (drift-checked). |
+| `docs/specs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract (drift-checked). |
+| `docs/specs/workflow-stages.md` | Every stage of every workflow (drift-checked). |
 | `docs/schema/` | Placeholder owned by later tasks. |

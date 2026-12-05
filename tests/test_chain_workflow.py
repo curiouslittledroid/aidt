@@ -1,4 +1,4 @@
-"""Contract tests for the chain engine (07-C4.2; design §8.6, §14; contract §3.1/§5.2/§8/§10).
+"""Contract tests for the chain engine (07-C4.2; docs/specs/04-workflows.md §8.6, docs/specs/06-configuration.md §14; contract §3.1/§5.2/§8/§10).
 
 These tests are the executable specification of :mod:`aidw.workflows.chain`, one section per
 requirement the task states:
@@ -19,7 +19,7 @@ requirement the task states:
   ``succeeded``/``failed`` with its exit code, resolved args and observed ``run_id`` (§8);
 - **``--dry-run``** — the ordered plan, printed, with no record and no directory (§11);
 - **the lock property** — through the seams a fake can expose: strict serial dispatch and the
-  engine never calling :func:`aidw.lock.acquire` (design §8.6), never a bare "no two locks"
+  engine never calling :func:`aidw.lock.acquire` (docs/specs/04-workflows.md §8.6), never a bare "no two locks"
   assertion (a faked workflow never reaches a real ``lock.acquire`` — that lives inside each
   workflow's own ``run()``).
 
@@ -336,7 +336,7 @@ def test_steps_are_dispatched_strictly_one_at_a_time(tmp_path: Path) -> None:
 def test_a_nonzero_step_exit_is_returned_unchanged(code: int, tmp_path: Path) -> None:
     """Req 1/§10: the first non-zero step exit is the chain's own, unrewritten.
 
-    ``1``/``2``/``3``/``4`` keep design §14's meaning and an arbitrary code stays arbitrary:
+    ``1``/``2``/``3``/``4`` keep docs/specs/06-configuration.md §14's meaning and an arbitrary code stays arbitrary:
     the chain layer never maps a step's code onto one of its own, and never continues.
     """
     paths = _paths(tmp_path)
@@ -858,7 +858,7 @@ def test_the_dry_run_prints_the_ordered_plan_and_writes_nothing(
 
     The whole state tree is byte-identical afterwards: the chains root does not exist, no run
     directory is created and no dispatch happens — a dry run can never become a ``--resume``
-    target (design §9.4).
+    target (docs/specs/05-run-state.md §9.4).
     """
     paths = _paths(tmp_path)
     prompt = tmp_path / "prompt.md"
@@ -911,7 +911,7 @@ def test_the_dry_run_renders_an_unregistered_token_as_unknown(
 
 
 # --------------------------------------------------------------------------- #
-# Req 8: the chain holds no worktree lock (design §8.6)
+# Req 8: the chain holds no worktree lock (docs/specs/04-workflows.md §8.6)
 # --------------------------------------------------------------------------- #
 
 

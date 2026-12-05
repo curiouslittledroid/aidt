@@ -1,8 +1,8 @@
-"""``aidw review`` — independent code review and findings publication (design §8.3).
+"""``aidw review`` — independent code review and findings publication (docs/specs/04-workflows.md §8.3).
 
 ```
 preflight (PR exists, targets main, the PR head's worktree is located)
-  → … stages declared before R1  (repo-added; design §8.3 order, E4.5b)
+  → … stages declared before R1  (repo-added; docs/specs/04-workflows.md §8.3 order, E4.5b)
   → R1 code-review                 agent code-reviewer  (fresh, read-only)
   if findings:
     → … stages declared between R1 and R2 (repo-added)
@@ -12,7 +12,7 @@ preflight (PR exists, targets main, the PR head's worktree is located)
 ```
 
 Publishing is deliberately **ungated**: the human decision happens on GitHub before
-``aidw fix`` runs (design §6, E2). A ``Blocked`` verdict, an ambiguous verdict, or a
+``aidw fix`` runs (docs/specs/03-gates-and-prompts.md §6, E2). A ``Blocked`` verdict, an ambiguous verdict, or a
 finding that cannot be parsed into a manifest stops the workflow before publication.
 
 The run state records ``pr.followups_published`` on both successful exits (decision I2),
@@ -24,7 +24,7 @@ immediately before ``create_run`` and released on every exit path. The preflight
 current-branch-equals-PR-head refusal is what makes ``repo.root`` reliably the task
 worktree, so its key is the same key ``implement``/``fix`` use for that tree.
 
-The body is the 06-M1.6 phase pipeline (design §17 Z23(a)), copying the 06-M1.5 pilot's
+The body is the 06-M1.6 phase pipeline (docs/specs/08-decisions.md §17 Z23(a)), copying the 06-M1.5 pilot's
 shape: :func:`run` sequences six module-level phases — preflight, lock, plan, dry-run,
 review, publish — each carrying its own refusals, its own output and its own docstring,
 and the driver owns only the early-exit decision and the lock's ``finally``. The
@@ -149,7 +149,7 @@ class _Stop:
 
     Z23(a)'s "small result or an early-exit marker": the phase decides *why* it stopped and
     performs the writes that exit owns (a ``BLOCKED``/``FAILED`` status, the approved
-    ``pr`` record); the driver only decides to return. ``code`` is the design §8.3 exit
+    ``pr`` record); the driver only decides to return. ``code`` is the docs/specs/04-workflows.md §8.3 exit
     code.
     """
 
@@ -158,7 +158,7 @@ class _Stop:
 
 @dataclass(frozen=True)
 class _Preflight:
-    """What the preflight phase resolved for the rest of the run (design §8.3, K1)."""
+    """What the preflight phase resolved for the rest of the run (docs/specs/04-workflows.md §8.3, K1)."""
 
     config: ResolvedConfig
     agents: Mapping[str, AgentConfig]
@@ -221,7 +221,7 @@ def run(
     """Review the PR — the §8.3 phase pipeline, sequenced.
 
     The driver owns two things only: sequencing the phases and acting on an early-exit
-    marker (design §17 Z23(a), 06-M1.6). Every refusal's text and code, the verdict
+    marker (docs/specs/08-decisions.md §17 Z23(a), 06-M1.6). Every refusal's text and code, the verdict
     ladder, the artifacts and all output live in the phase that owns them. ``approve_all``
     is accepted for the shared CLI surface and is deliberately unused: publishing is
     ungated (§6, E2).
@@ -277,7 +277,7 @@ def _phase_preflight(
     dry_run: bool,
     force_model: bool,
 ) -> _Preflight | _Stop:
-    """Resolve the config, the agents, the PR and the PR-head worktree (design §8.3, K1).
+    """Resolve the config, the agents, the PR and the PR-head worktree (docs/specs/04-workflows.md §8.3, K1).
 
     The shared preflight ladder (06-M1.4, Z23(b)) runs `aidw prompt`'s fail-closed refusals
     in their fixed order — config ERRORs and `check_compatibility`, a declared
@@ -367,7 +367,7 @@ def _locate_worktree(
     invokes us from is on `main` while the PR head is checked out in a sibling directory: a
     ``git.current_branch(repo.root) == headRefName`` test could never pass for a chain
     running this workflow right after its ``implement`` step. A known head with no
-    local worktree is a preflight refusal (exit 4, design §14) with the same
+    local worktree is a preflight refusal (exit 4, docs/specs/06-configuration.md §14) with the same
     copy-pasteable command ``implement``/``fix`` print; a dry run prints it as planned
     output and keeps planning against ``repo.root``.
 

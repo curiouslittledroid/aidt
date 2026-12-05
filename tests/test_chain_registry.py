@@ -1,8 +1,8 @@
 """Contract tests for the chain vocabulary and its fail-closed validator (07-C3.1/C3.2).
 
 These tests are the executable specification of :mod:`aidw.chain_registry`, one test per
-rule the task prompt's requirements 2–9 state, against ``docs/chain-contract.md``
-§§3–7.2 and design §17 Z38/Z40/Z41:
+rule the task prompt's requirements 2–9 state, against ``docs/specs/chain-contract.md``
+§§3–7.2 and docs/specs/08-decisions.md §17 Z38/Z40/Z41:
 
 - unknown keys are refused at **every** level — chain, ``inputs.<name>``, step (with a
   per-step-type allowlist), a ``requires[j]`` entry and a ``script`` step's inner mapping
@@ -24,7 +24,7 @@ rule the task prompt's requirements 2–9 state, against ``docs/chain-contract.m
 - every violation is **one** ``Issue(ERROR, …)`` on the value's dotted path, the chain
   set is ``None`` when anything is wrong, and the validator is pure.
 
-C3.2's rule (§4.2, design §17 Z42) is pinned by the ``§4.2`` section below: every ``args:``
+C3.2's rule (§4.2, docs/specs/08-decisions.md §17 Z42) is pinned by the ``§4.2`` section below: every ``args:``
 key must be a keyword parameter of that workflow's real ``run()` minus ``ENGINE_SUPPLIED``;
 the accepted sets are **hand-calculated literals** (:data:`ACCEPTED_BY_WORKFLOW`) so a
 signature that grows a caller-supplied parameter fails loudly instead of being exposed to
@@ -883,7 +883,7 @@ def test_requires_entries_are_token_plus_optional_on_unmet() -> None:
 
 
 def test_script_cwd_is_required_and_one_of_three_and_only_a_script_declares_it() -> None:
-    """§3/§3.3, design §17 Z58: ``cwd`` is required and drawn from the three worktrees."""
+    """§3/§3.3, docs/specs/08-decisions.md §17 Z58: ``cwd`` is required and drawn from the three worktrees."""
     assert list(SCRIPT_CWDS) == ["control_worktree", "task_worktree", "pr_worktree"]
     for cwd in SCRIPT_CWDS:
         chains = _declared()
@@ -920,7 +920,7 @@ def test_script_env_is_an_allowlisted_map_of_literal_strings() -> None:
     """§3.3, Z40/Z58: strings only, no reserved ``AIDW_*`` name, and never a token value."""
     # The four **names** are a literal tuple in this module (no `paths` import: the AST
     # import set is pinned, Z51 (b)/Z52). The four constants live in `aidw.paths`, so the
-    # equality is pinned test-side and the two spellings cannot drift (design §17 Z58 (3)).
+    # equality is pinned test-side and the two spellings cannot drift (docs/specs/08-decisions.md §17 Z58 (3)).
     assert list(SCRIPT_ENV_RESERVED) == [
         "AIDW_REPO_ROOT",
         "AIDW_STATE_DIR",
@@ -1008,7 +1008,7 @@ def test_script_artifacts_are_relative_non_empty_paths_and_are_carried() -> None
 
 
 def test_the_documented_merge_readiness_example_loads() -> None:
-    """The contract's worked shape (``docs/merge-readiness.md`` §10) is expressible.
+    """The contract's worked shape (``docs/specs/merge-readiness.md`` §10) is expressible.
 
     Hand-copied from the document, with the two *planned* pieces replaced by their
     today-spellings: ``workflow: assess`` has no entry point yet, and §5.3 refuses a
@@ -1087,12 +1087,12 @@ def test_gates_names_only_the_four_workflow_gates() -> None:
 
 # --------------------------------------------------------------------------- #
 # 07-C5.3 — the `gates:` values and the protected-gate rule at load
-# (contract §7.2 per-step policy, §7.3 the protected-gate rule; design §17 Z34/Z48)
+# (contract §7.2 per-step policy, §7.3 the protected-gate rule; docs/specs/08-decisions.md §17 Z34/Z48)
 # --------------------------------------------------------------------------- #
 #
 # Two new refusal kinds, both one `Issue(ERROR, …)` per offending gate on the **bare**
 # `chains.<chain>.steps[i].gates` seat — the seat `_parse_gates` already issues its name
-# refusals on — with messages told apart by a fragment `docs/chain-contract.md` §3.1's rows
+# refusals on — with messages told apart by a fragment `docs/specs/chain-contract.md` §3.1's rows
 # quote. `load_chains` is the one pre-engine validation point, so a refused chain never
 # reaches `run_chain` and never writes a chain record (contract §10).
 
@@ -1138,7 +1138,7 @@ def test_a_gates_value_outside_the_three_policies_is_refused(gate: str) -> None:
 def test_the_two_gates_refusal_kinds_share_the_seat_but_never_the_message() -> None:
     """Req 1/2: both new rows sit on the `gates` seat, so their fragments must differ.
 
-    ``docs/chain-contract.md`` §3.1 keys a row by seat **plus** a verbatim fragment, so two
+    ``docs/specs/chain-contract.md`` §3.1 keys a row by seat **plus** a verbatim fragment, so two
     refusals on one seat with one message would be indistinguishable. This pins the two
     fragments the table quotes and proves a config that trips both yields two issues, one
     per offending gate, never one message naming two.
@@ -1287,7 +1287,7 @@ def test_the_four_gate_names_are_pinned_against_the_workflows_own_constants() ->
 
 # --------------------------------------------------------------------------- #
 # 07-C3.2 — `args:` keys against the real workflow signatures
-# (§4.2, design §17 Z42)
+# (§4.2, docs/specs/08-decisions.md §17 Z42)
 # --------------------------------------------------------------------------- #
 
 
@@ -2135,7 +2135,7 @@ def test_load_chains_property() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# C3.3: `--set` input coercion (docs/chain-contract.md §4.1, requirement 5)
+# C3.3: `--set` input coercion (docs/specs/chain-contract.md §4.1, requirement 5)
 # --------------------------------------------------------------------------- #
 #
 # The hand-calculated vectors below are the executable form of §4.1's four types, and the
@@ -2384,8 +2384,8 @@ def test_int_coercion_is_metamorphic_under_int_spelling_changes() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 07-C3.4: the protected-gate predicate (docs/chain-contract.md §7.3,
-# design §17 Z34/Z47)
+# 07-C3.4: the protected-gate predicate (docs/specs/chain-contract.md §7.3,
+# docs/specs/08-decisions.md §17 Z34/Z47)
 # --------------------------------------------------------------------------- #
 #
 # One function, two consumers: `aidw doctor` warns with it and C5.3's load-time refusal

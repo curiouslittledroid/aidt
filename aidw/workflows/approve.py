@@ -10,14 +10,14 @@ preflight (PR exists; `gh` available)
 This extracts the approval step that ``aidw fix`` performs at its entry, so a human can
 apply the GitHub decision without starting the whole fix loop. The prompt itself is
 ``prompts/approve-review-followups.md``; all GitHub writes are performed by the
-bundled ``review_followup.py`` script the prompt invokes (design §13).
+bundled ``review_followup.py`` script the prompt invokes (docs/specs/06-configuration.md §13).
 
 The run lock (``aidw.lock``, EXTRACTION.md §3.2/§3.10) is keyed on ``repo.root``. Unlike
 ``implement``/``fix`` this workflow resolves no worktree, so its key is the invocation
 worktree by design: two concurrent approvals started in the same tree refuse (exit 4,
 before any run state), while approvals started in different worktrees both proceed.
 
-The body is the 06-M1.5 phase pipeline (design §17 Z23(a)): :func:`run` sequences five
+The body is the 06-M1.5 phase pipeline (docs/specs/08-decisions.md §17 Z23(a)): :func:`run` sequences five
 module-level phases — preflight, lock, plan, execute, record — each carrying its own
 refusals, its own output and its own docstring, and the driver owns only the early-exit
 decision and the lock's ``finally``. The decomposition is behaviour-preserving: every exit
@@ -128,7 +128,7 @@ class _Stop:
 
     Z23(a)'s "small result or an early-exit marker": the phase decides *why* it stopped and
     performs the writes that exit owns (a gate record, a ``BLOCKED``/``FAILED`` status); the
-    driver only decides to return. ``code`` is the design §8.5 exit code.
+    driver only decides to return. ``code`` is the docs/specs/04-workflows.md §8.5 exit code.
     """
 
     code: int
@@ -136,7 +136,7 @@ class _Stop:
 
 @dataclass(frozen=True)
 class _Preflight:
-    """What the preflight phase resolved for the rest of the run (design §8.5, §12.1)."""
+    """What the preflight phase resolved for the rest of the run (docs/specs/04-workflows.md §8.5, docs/specs/06-configuration.md §12.1)."""
 
     config: ResolvedConfig
     agents: Mapping[str, AgentConfig]
@@ -178,7 +178,7 @@ def run(
     """Approve the PR's review follow-ups — the §8.5 phase pipeline, sequenced.
 
     The driver owns two things only: sequencing the five phases and acting on an
-    early-exit marker (design §17 Z23(a), 06-M1.5). Every refusal's text and code, the
+    early-exit marker (docs/specs/08-decisions.md §17 Z23(a), 06-M1.5). Every refusal's text and code, the
     gate, the recorded state and all output live in the phase that raises them.
     """
     preflight = _phase_preflight(pr=pr, repo=repo, aidt=aidt, strict=strict, dry_run=dry_run)
@@ -230,7 +230,7 @@ def _phase_preflight(
     strict: bool,
     dry_run: bool,
 ) -> _Preflight | _Stop:
-    """Resolve the config, the agents and the PR this approval applies to (design §8.5).
+    """Resolve the config, the agents and the PR this approval applies to (docs/specs/04-workflows.md §8.5).
 
     The shared preflight ladder (06-M1.4, Z23(b)) runs `aidw prompt`'s fail-closed refusals
     in their fixed order — config ERRORs and `check_compatibility`, a declared
@@ -438,7 +438,7 @@ def _phase_execute(
     preflight: _Preflight,
     planned: _Planned,
 ) -> _Stop | None:
-    """Decide the approval gate, record it, and run the plan in declared order (design §8.5).
+    """Decide the approval gate, record it, and run the plan in declared order (docs/specs/04-workflows.md §8.5).
 
     `decide` and `run_stage` are called by their module-global names on purpose: the tests
     monkeypatch ``approve.run_stage``/``approve.decide``, so a qualified or aliased call
@@ -532,7 +532,7 @@ def _run_planned_stages(
 
 
 def _phase_record(planned: _Planned) -> int:
-    """Record the terminal success state and report completion (design §8.5)."""
+    """Record the terminal success state and report completion (docs/specs/04-workflows.md §8.5)."""
     planned.state.status = SUCCEEDED
     save(planned.directory, planned.state)
     print("approve-followups complete")

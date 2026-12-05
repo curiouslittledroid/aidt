@@ -282,7 +282,7 @@ chains:
     nonsense: true
 """
 
-#: A config declaring chains whose ids are the transitional legacy names (design §17 Z69):
+#: A config declaring chains whose ids are the transitional legacy names (docs/specs/08-decisions.md §17 Z69):
 #: `task-to-pr` in the shipped reference config's shape, and a `review-and-fix` whose one step
 #: binds a literal `pr` so it loads with no built-in token.
 DECLARED_LEGACY_CHAINS_CONFIG = """\
@@ -446,7 +446,7 @@ def _fake_chain_workflows(
     return calls
 
 
-#: The five registry names a chain may declare (``docs/chain-contract.md`` §1).
+#: The five registry names a chain may declare (``docs/specs/chain-contract.md`` §1).
 _CHAIN_WORKFLOW_NAMES: tuple[str, ...] = (
     "prompt",
     "implement",
@@ -999,7 +999,7 @@ def test_a_broken_config_refuses_a_formerly_legacy_name_too(tmp_path: Path) -> N
 
     A name that used to reach a hardcoded chain is an ordinary declared name now, so a
     broken `chains:` block refuses it at exit 2 rather than falling back to anything — the
-    bypass `docs/chain-contract.md` §10 forbids.
+    bypass `docs/specs/chain-contract.md` §10 forbids.
     """
     target = _init_chain_repo(tmp_path, BROKEN_CHAINS_CONFIG)
 
@@ -1124,7 +1124,7 @@ def _modules_naming(
 def test_no_aidw_module_names_a_retired_chain() -> None:
     """Requirement 3: the retirement is total, proven over the real package tree.
 
-    `docs/chain-contract.md` §11 makes `<chain>` a *declared* name, so the toolkit cannot
+    `docs/specs/chain-contract.md` §11 makes `<chain>` a *declared* name, so the toolkit cannot
     name a chain it does not ship: a docstring that says `aidw run <one of the three>` is
     the same stale claim as a dispatch branch, and this is the sweep that keeps the next one
     from being written. `tests/` is deliberately not swept — the retired names are legal
@@ -1168,7 +1168,7 @@ def test_each_retired_chain_name_is_now_an_unknown_chain(name: str, tmp_path: Pa
     """Requirement 1's `Done when`: `aidw run <retired name>` is the plain unknown-chain exit 2.
 
     One case per retired name, because the failure this closes is a *name-specific* dispatch
-    branch: the same argv must reach the configured-chain path (design §17 Z69's outcome) and
+    branch: the same argv must reach the configured-chain path (docs/specs/08-decisions.md §17 Z69's outcome) and
     be refused there for being undeclared, with `--dry-run` changing nothing about that.
     """
     target = _init_chain_repo(tmp_path)
@@ -2977,7 +2977,7 @@ SUBCOMMANDS = (
     "config",
 )
 
-#: The four entries of design §14's `# global` block, in its order and spelling.
+#: The four entries of docs/specs/06-configuration.md §14's `# global` block, in its order and spelling.
 GLOBAL_OPTION_FORMS = (
     "--repo <path>",
     "--verbose",
@@ -2988,7 +2988,7 @@ GLOBAL_OPTION_FORMS = (
 
 @pytest.mark.parametrize("command", SUBCOMMANDS)
 def test_every_subcommand_help_appends_the_global_options_block(command: str) -> None:
-    """X3.2 req 1: the footnote mirrors design §14's `# global` block exactly."""
+    """X3.2 req 1: the footnote mirrors docs/specs/06-configuration.md §14's `# global` block exactly."""
     help_text = _plain_help([command])
 
     assert "Global options" in help_text

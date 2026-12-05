@@ -1,7 +1,7 @@
-# chains.example.yaml — copy-paste reference, not behaviour (07-C7.1a, design §8.6).
+# chains.example.yaml — copy-paste reference, not behaviour (07-C7.1a, docs/specs/04-workflows.md §8.6).
 #
 # AIDT ships no chain: a target repo declares its own under `chains:` in
-# `<target>/aidw/config.yaml` (docs/chain-contract.md §2.1). This file is a **complete**
+# `<target>/aidw/config.yaml` (docs/specs/chain-contract.md §2.1). This file is a **complete**
 # target config — `schema_version: 2` at the top level, not a `chains:` fragment — so an
 # operator can copy it to `<target>/aidw/config.yaml`, or merge its `chains:` block into
 # an existing config. Nothing in `aidw/` reads it.
@@ -12,7 +12,7 @@
 # `--deny-gates`, `--gate-default`, `--strict`, `--parallel`, `--force-model`,
 # `--max-iterations`, `--allow-incomplete-prereqs`) is refused on a configured chain, and
 # `pr` is bound from the `pr_number` built-in, never declared as an input
-# (docs/chain-contract.md §3.1, §4.2, §5.4).
+# (docs/specs/chain-contract.md §3.1, §4.2, §5.4).
 #
 # Inspect them with `aidw run --list`; run one with `aidw run <chain> --set k=v ...`.
 
@@ -66,7 +66,7 @@ chains:
           pr: pr_number
         requires:
           # Decision I2: a review that published nothing ends the chain at exit 0 —
-          # there is nothing to approve and nothing to fix (design §8.6).
+          # there is nothing to approve and nothing to fix (docs/specs/04-workflows.md §8.6).
           - token: review_followups
             on_unmet: end
         gates:

@@ -210,7 +210,7 @@ def declared_path_prefixes(declared: Sequence[str]) -> tuple[str, ...]:
 
     :func:`normalise_ignore` is the one rule for "a repo-relative prefix", so the
     ``paths-changed`` matcher reuses it rather than restating it (S1.1 req 7). The config
-    loader has already refused a bad entry (fail-closed, design §12.1); a hand-built
+    loader has already refused a bad entry (fail-closed, docs/specs/06-configuration.md §12.1); a hand-built
     declaration can still carry one, and an unusable set fails closed the only way a
     **cost-control** skip may — by running the stage. Pure: no I/O, no mutation.
     """
@@ -392,7 +392,7 @@ def run_gate(
     A run is recorded whatever its exit code, so ``aidw gate list`` shows the failure;
     only a pass is ever cited. The caller owns persisting ``run``: the workflow through
     ``state.save`` (which merges what is already on disk), the CLI through
-    ``state.append_gate_outcomes`` (H0.1, design §9.2). Neither path replaces the other's
+    ``state.append_gate_outcomes`` (H0.1, docs/specs/05-run-state.md §9.2). Neither path replaces the other's
     rows, so an outcome recorded by a stage's own subprocess is still there — and still
     citable — after the workflow's next save and after the run process exits. The reuse
     rule itself is unchanged: same key, tree, command and declared scope, and ``passed``.

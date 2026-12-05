@@ -1,4 +1,4 @@
-"""Translate an :class:`AgentConfig` into a Pi command line (design §5.1, §7.3).
+"""Translate an :class:`AgentConfig` into a Pi command line (docs/specs/02-architecture.md §5.1, docs/specs/03-gates-and-prompts.md §7.3).
 
 The rendered prompt itself is **not** part of the argv: AIDW pipes it to Pi on stdin
 (``pi -p`` reads piped stdin as the prompt, verified against Pi 0.85.x). AIDW reads
@@ -70,14 +70,14 @@ def prompt_template_dirs(
     passed as a non-existent path — when the directory does not exist; a present-but-empty
     directory is still passed, because Pi accepts it silently.
 
-    ``aidw_dir`` is 07-C2.1's additive keyword-only directory (design §17 Z35): the
+    ``aidw_dir`` is 07-C2.1's additive keyword-only directory (docs/specs/08-decisions.md §17 Z35): the
     resolved aidw directory, so a repo whose ``aidw.config.yaml`` pointer relocated its
     convention gets its relocated override root and Pi's ``/``-command expansion agrees
     with :func:`aidw.runner.resolve_prompt`. ``None`` keeps today's ``<target>/aidw/``
     location, so every positional caller is unchanged.
 
     This is Pi's ``/``-command expansion, a separate mechanism from AIDW's own rendering
-    (design §7.3, D2): the *resolved* prompt file still goes to Pi on stdin, and this
+    (docs/specs/03-gates-and-prompts.md §7.3, D2): the *resolved* prompt file still goes to Pi on stdin, and this
     list only has to agree with that resolution so a slash-command lookup finds the same
     file the stage rendered.
     """

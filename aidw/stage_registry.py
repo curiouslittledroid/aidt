@@ -1,7 +1,7 @@
 """The default stage registry: AIDT's workflow chains as data (EXTRACTION.md §3.5, E4.1).
 
 This module is the single declarative home of *which stage runs where*: the nine-stage
-``implement`` chain (design §8.2), the post-phase-02 ``prompt`` review loop (§8.1), the
+``implement`` chain (docs/specs/04-workflows.md §8.2), the post-phase-02 ``prompt`` review loop (§8.1), the
 ``review`` pair (§8.3), the ``fix`` iteration loop (§8.4) and the single ``approve`` stage
 (§8.5). It is **data plus pure helpers** (the expander and the ``parallel_groups``
 validator): nothing here spawns a process, touches the filesystem, or imports a workflow
@@ -14,7 +14,7 @@ Two stage definitions are **shared between workflows** so their behaviour cannot
 (§8.4). Both are module-level constants referenced from the workflow definitions, never
 copied.
 
-Since 05-P1.1 (design §17 Z9) ``fix``'s post-loop half carries a **second** stage, ``F5
+Since 05-P1.1 (docs/specs/08-decisions.md §17 Z9) ``fix``'s post-loop half carries a **second** stage, ``F5
 commit-and-push``: the one stage of ``fix`` that publishes work. It is core, it carries no
 ``when=`` token (its trigger is loop convergence, not green evidence — D2), and it is
 modelled on ``implement``'s ``I6 pr``, which is the only stage that commits there.
@@ -50,7 +50,7 @@ kept apart on purpose — ``id`` is the retained key (``"I1"``) and ``name`` is 
 stage name (``"impliment-task"``), which is what ``state.json`` and the run artifacts key
 on. §3.4's ``author``/``review``/... ids illustrate the *schema shape* only.
 
-Loops are not flat lists (design §8's ``⟳``/``if`` notation):
+Loops are not flat lists (docs/specs/04-workflows.md §8's ``⟳``/``if`` notation):
 
 * :class:`LoopDefinition` is the minimal bounded-loop shape: ``head`` stages run every
   iteration, ``body``/``tail`` only for an iteration that still has budget, and
@@ -179,7 +179,7 @@ PROMPT_FIX_COULD_FIX = "P2-fix-could-fix"
 PROMPT_FIX_FALLBACK = "P2-fix-fallback"
 PROMPT_RECONCILE = "P2-reconcile"
 
-# ``if`` conditions (design §8's notation; §8.3 "if findings", §8.1 "if Request changes").
+# ``if`` conditions (docs/specs/04-workflows.md §8's notation; §8.3 "if findings", §8.1 "if Request changes").
 #: The stage runs only when the preceding review reported findings (R2, F4).
 WHEN_FINDINGS = "findings"
 #: One fix stage per blocking (must-fix/should-fix) finding.
@@ -188,7 +188,7 @@ WHEN_BLOCKING = "blocking"
 WHEN_COULD_FIX = "could-fix"
 #: The single stage carrying the whole review when it does not parse into findings.
 WHEN_UNPARSEABLE = "unparseable"
-#: The stage runs only when the **workflow's own evidence is green** (H3.2, design §8.2).
+#: The stage runs only when the **workflow's own evidence is green** (H3.2, docs/specs/04-workflows.md §8.2).
 #: Unlike ``findings``/``blocking``/``could-fix``/``unparseable`` — which the expander
 #: resolves from data it already has — this condition is decided by the running workflow
 #: from state no expansion can see (the run's recorded gate outcomes), so the expander
@@ -200,12 +200,12 @@ WHEN_UNPARSEABLE = "unparseable"
 #: reason when the condition does not hold.
 WHEN_EVIDENCE_GREEN = "evidence-green"
 #: The stage runs only when the run's **change set touches one of the stage's declared
-#: paths** (S1.1/S1.2, design §§8.2, 12.2). The paths are normally a repo's declaration —
+#: paths** (S1.1/S1.2, docs/specs/04-workflows.md §8.2, docs/specs/06-configuration.md §12.2). The paths are normally a repo's declaration —
 #: the additive per-stage ``when_paths`` field of ``workflows.<name>.stages[]``. A stage
 #: definition may also carry a **product-neutral** registry default
 #: (:attr:`StageDefinition.when_paths`); today only ``I4`` does, with D17's own
 #: ``architecture_dir`` default ``docs/architecture``. Hardcoding any repo's diagram-input
-#: directories here would be a product literal (design §7.1/§17 S1). A repo-declared list
+#: directories here would be a product literal (docs/specs/03-gates-and-prompts.md §7.1, docs/specs/08-decisions.md §17 S1). A repo-declared list
 #: **replaces** the registry default (S1.2, decision Z12), so an explicitly empty
 #: ``when_paths: []`` is the one way the effective set is empty, and an empty set means
 #: the stage runs unconditionally. Like :data:`WHEN_EVIDENCE_GREEN` the token is
@@ -296,7 +296,7 @@ class StageDefinition:
 
 @dataclass(frozen=True)
 class LoopDefinition:
-    """A bounded loop with a conditional body (design §8's ``⟳``/``if``).
+    """A bounded loop with a conditional body (docs/specs/04-workflows.md §8's ``⟳``/``if``).
 
     ``head`` runs every iteration; ``body`` and ``tail`` run only while the iteration has
     budget. ``terminal_last`` makes the final iteration head-only — H6/G2/L4.1's
@@ -549,7 +549,7 @@ def render_delta_brief(*, previous_review: str, diff: str | None) -> str:
       :data:`DELTA_BRIEF_DIFF_ELIDED`, which names the size and the budget; an unavailable
       one by :data:`DIFF_UNAVAILABLE`. Neither is ever an empty or shortened section.
 
-    Pure: no I/O, and neither input is mutated (design §15). ``diff`` is the
+    Pure: no I/O, and neither input is mutated (docs/specs/07-quality.md §15). ``diff`` is the
     already-produced unified diff (or ``None``/unavailable); producing it is the workflow's
     job, because only it has the two prompt snapshots. Round 1 never reaches this function —
     the registry zeroes the ``unprimed_first`` round's brief (L2.3, H2.1 req 4) — so nothing
@@ -581,7 +581,7 @@ def render_reconcile(*, review: str, diff: str | None) -> str:
 
 
 def render_whole_review_extra(review: str) -> str:
-    """The fallback fix stage's ``extra``: the whole review, verbatim (design §8.1)."""
+    """The fallback fix stage's ``extra``: the whole review, verbatim (docs/specs/04-workflows.md §8.1)."""
     return f"## Review findings to address\n\n{review}"
 
 
@@ -591,7 +591,7 @@ def render_whole_review_extra(review: str) -> str:
 
 #: The roadmap tick is one logical stage (§3.5 ``I7``) that two workflows run: ``implement``
 #: in its static chain (H3.1/H3.2) and ``fix`` from its post-loop half once the loop
-#: converges (H3.3, design §8.4). One id, one prompt, one agent and one name in both — the
+#: converges (H3.3, docs/specs/04-workflows.md §8.4). One id, one prompt, one agent and one name in both — the
 #: ``A1`` precedent — so the two ticks cannot drift.
 #:
 #: ``checkbox_id`` is the entry's own task id (``H3.3``); ``{task_id}`` stays I6's branch
@@ -612,7 +612,7 @@ _ROADMAP_TICK_STAGE = StageDefinition(
     when=WHEN_EVIDENCE_GREEN,
 )
 
-#: ``F5`` — the one stage of ``fix`` that **publishes** work (design §8.4, §13; 05-P1.1,
+#: ``F5`` — the one stage of ``fix`` that **publishes** work (docs/specs/04-workflows.md §8.4, docs/specs/06-configuration.md §13; 05-P1.1,
 #: decision Z9). Modelled on ``implement``'s ``I6 pr``: the ``pr-publisher`` agent runs
 #: ``git add -A`` and ``git commit`` and ``git push origin <branch>``; Python only verifies
 #: the result (a stage record alone is not evidence the push landed — the O1 precedent).
@@ -648,10 +648,10 @@ _IMPLEMENT = WorkflowDefinition(
             "test.md",
             extra=TEST_CONTEXT_EXTRA,
         ),
-        # S1.1 (design §17 Z11): traceability is the first **path-scoped** stage. The
+        # S1.1 (docs/specs/08-decisions.md §17 Z11): traceability is the first **path-scoped** stage. The
         # condition is carried (the expander has no change set) and the *paths* are always
         # the repo's, never a registry default — a toolkit-hardcoded set would be a product
-        # literal (design §7.1) and would skip the stage in every repo that lacks those
+        # literal (docs/specs/03-gates-and-prompts.md §7.1) and would skip the stage in every repo that lacks those
         # directories. With no declared ``when_paths`` the stage is unconditional, exactly
         # as it was before this token existed.
         StageDefinition(
@@ -662,7 +662,7 @@ _IMPLEMENT = WorkflowDefinition(
             ("{branch}",),
             when=WHEN_PATHS_CHANGED,
         ),
-        # S1.2 (design §17 Z12): architecture is the second **path-scoped** stage and the
+        # S1.2 (docs/specs/08-decisions.md §17 Z12): architecture is the second **path-scoped** stage and the
         # first with a registry-default trigger set. The default is D17's own
         # ``architecture_dir`` default ``docs/architecture`` — the *prefix*, because
         # ``verification._excluded`` matches ``path == prefix or path.startswith(prefix +
@@ -672,7 +672,7 @@ _IMPLEMENT = WorkflowDefinition(
         # and an explicit ``[]`` is the one reachable empty set, which ``aidw doctor``
         # warns about because it makes the stage unconditional.
         #
-        # What this trigger can and cannot fire on (04-X3.1, design §8.2, §17 Z26): the
+        # What this trigger can and cannot fire on (04-X3.1, docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z26): the
         # default is the stage's **own write target**, so it fires only once those
         # documents and diagrams have *already* moved — a change set that needs them
         # regenerated (a new route, table or module the documents do not mention yet)
@@ -682,7 +682,7 @@ _IMPLEMENT = WorkflowDefinition(
         # additionally WARNs when a repo declares a ``when_paths`` set whose every prefix
         # lies inside the stage's own write target — the same self-defeating shape. The
         # default is documented here and left in place rather than widened: a broader
-        # default would be a product literal (design §7.1).
+        # default would be a product literal (docs/specs/03-gates-and-prompts.md §7.1).
         StageDefinition(
             "I4",
             "update-architecture",
@@ -699,7 +699,7 @@ _IMPLEMENT = WorkflowDefinition(
             "record-implementation-results.md",
             ("{branch}",),
         ),
-        # X1.1 (design §17 Z3): the narrative summary reads the build results I5 just wrote
+        # X1.1 (docs/specs/08-decisions.md §17 Z3): the narrative summary reads the build results I5 just wrote
         # and owns `<branch>/summary.md` beside them. A separate **core** stage (a generic
         # artifact like I5, unlike the repo-specific I3/I4) immediately after the record
         # sync point, because it has nothing to summarise until I5 has finished, and before
@@ -714,7 +714,7 @@ _IMPLEMENT = WorkflowDefinition(
             "summarize-implementation-results.md",
             ("{branch}",),
         ),
-        # X1.2 (design §17 Z6): the integration-test guide is the **recipe** for a test AIDT
+        # X1.2 (docs/specs/08-decisions.md §17 Z6): the integration-test guide is the **recipe** for a test AIDT
         # never runs (§1.3's deployed-integration-tests non-goal holds — a human runs it).
         # A separate **core** stage, like I8: generic, unconditional (no `when=`), and it
         # reads the build results I5 just wrote, so it follows the summary and stays before
@@ -732,7 +732,7 @@ _IMPLEMENT = WorkflowDefinition(
         ),
         # H3.1: the roadmap tick is its own **core** stage, after the record sync point
         # and before the approval gate and I6, so the tick lands in the task's own PR
-        # (I6 is the single owner of the commit, design §8.2). Registry order is
+        # (I6 is the single owner of the commit, docs/specs/04-workflows.md §8.2). Registry order is
         # load-bearing: ``validate_stage_list``'s reorder rule compares the declared
         # core subsequence to this order.
         _ROADMAP_TICK_STAGE,
@@ -746,7 +746,7 @@ _IMPLEMENT = WorkflowDefinition(
 _PROMPT = WorkflowDefinition(
     name="prompt",
     stages=(
-        # 07-C8.2 (design §8.1, §17 Z61): the **preflight** stage is the planning side's
+        # 07-C8.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61): the **preflight** stage is the planning side's
         # half of Z59's "an unanswered owner decision is a blocked task". It runs as a
         # core stage before the author, in the **control** worktree (the workflow invokes
         # it before branch setup, so no run record exists — see
@@ -1297,7 +1297,7 @@ def _expand_static(
 def _expand_prompt_loop(
     loop: LoopDefinition, fields: Mapping[str, Any], planned: list[PlannedStage]
 ) -> None:
-    """Expand the post-phase-02 review loop (design §8.1, H6/G2/L4.1, L2.3, L3.4).
+    """Expand the post-phase-02 review loop (docs/specs/04-workflows.md §8.1, H6/G2/L4.1, L2.3, L3.4).
 
     One review round per iteration, then — while the iteration still has revision budget —
     that round's fix batch and its single reconcile stage. ``terminal_last`` stops the body
@@ -1352,7 +1352,7 @@ def _expand_fix_batch(
     blocking = tuple(batch.blocking)
     could_fix = tuple(batch.could_fix)
     if batch.unparseable:
-        # One stage carries the whole review verbatim (design §8.1's fallback), because a
+        # One stage carries the whole review verbatim (docs/specs/04-workflows.md §8.1's fallback), because a
         # review that did not parse into findings cannot be split per finding.
         whole = render_whole_review_extra(batch.review_text)
         return [

@@ -241,7 +241,7 @@ def fake_external_clis(monkeypatch: pytest.MonkeyPatch) -> None:
 #: block is the **single** canonical example: every test parses *these bytes* on every run
 #: instead of a private copy, so a doc edit and the parser cannot silently diverge
 #: (EXTRACTION.md §3.7).
-ROADMAP_FORMAT_DOC = toolkit_root() / "docs" / "roadmap-format.md"
+ROADMAP_FORMAT_DOC = toolkit_root() / "docs" / "specs" / "roadmap-format.md"
 
 #: The filename §9 names for the example. The ``07`` prefix is the phase authority
 #: (``_FILENAME_RE``, roadmap-format.md §3) and pairs with the doc's ``# Phase 07:``

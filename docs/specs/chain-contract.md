@@ -5,9 +5,9 @@ this document specifies is built by tasks C2.1–C7.1b of that phase and shipped
 with AIDT: the three historical compositions (`task-to-pr`, `review-and-fix`, `prompt-to-fix`)
 exist only as entries in `chains.example.yaml`, the copy-paste reference config nothing in
 `aidw/` reads, and they are evidence for nothing stated here.
-**Companion documents:** `design.md` §8.6 states the three invariants a chain layer must
-preserve and points here; `docs/target-repo-config.md` owns every config key's type, default
-and provenance; `docs/workflow-stages.md` owns the stages a `workflow` step runs. This document
+**Companion documents:** `docs/specs/04-workflows.md` §8.6 states the three invariants a chain layer must
+preserve and points here; `docs/specs/target-repo-config.md` owns every config key's type, default
+and provenance; `docs/specs/workflow-stages.md` owns the stages a `workflow` step runs. This document
 owns the execution contract that sits between them: what a step is, what a token resolves to,
 what is recorded, and what exit code a stop produces.
 
@@ -35,7 +35,7 @@ or a second spelling.
 **Step types are hardcoded in AIDT.** A repo cannot declare a type: there is no plugin
 registry, no in-process extension point and no way to name a fourth kind of step. The escape
 hatch for behaviour the three types do not cover is a `script` step and nothing else. The
-reason is the one `design.md` §12.1 gives for config generally: a vocabulary that a repo can
+reason is the one `docs/specs/06-configuration.md` §12.1 gives for config generally: a vocabulary that a repo can
 extend is a vocabulary that can no longer be validated, recorded or resumed by the toolkit.
 
 **The word "gate" means three different things in this repository**, and the contract keeps
@@ -65,7 +65,7 @@ an error naming both the pointer file and the missing path — never a fallback 
 location. `--repo`, `$AIDW_REPO` and the cwd walk-up are unchanged. `aidw doctor` prints the
 resolved config path and its provenance (`pointer`, `default` or `absent`), which is what makes
 a surprising resolution debuggable. The key's type, default and refusal messages belong to
-`docs/target-repo-config.md`; the relocation is task C2.1.
+`docs/specs/target-repo-config.md`; the relocation is task C2.1.
 
 ### 2.2 Schema version and the `chains:` gate
 
@@ -80,7 +80,7 @@ depending on v2 semantics. The rules:
 - A file declaring `chains:` without `schema_version: 2` is refused with **one** error naming
   the key, the declared version and the required one.
 - `aidw doctor` reports the mismatch; the bump itself is task C2.2 and its version table is
-  `docs/target-repo-config.md`'s.
+  `docs/specs/target-repo-config.md`'s.
 
 ## 3. Step types
 
@@ -110,7 +110,7 @@ workflow's own record stays the authority for everything inside the run; the cha
 stores only what identifies it.
 
 **Failure semantics.** A non-zero exit stops the chain and is returned **unchanged** (§10), so
-a step's `1`/`2`/`3`/`4` keep the meaning `design.md` §14 gives them. A step whose `args`
+a step's `1`/`2`/`3`/`4` keep the meaning `docs/specs/06-configuration.md` §14 gives them. A step whose `args`
 cannot be resolved stops the chain at exit 4 with a message naming the step, the token and the
 reason — never a partially-argumented invocation.
 
@@ -152,7 +152,7 @@ refused (07-C5.3) — one `Issue` per offending gate, never one naming two.
 
 **Execution model.** A standalone human approval checkpoint: the step calls
 `gates.decide(<name>, <summary>)` with the defaults a configured chain has — `approve_all=False`,
-`skip=None`, `deny=None`, `gate_default=None` (§11, design §17 Z55) — prints the same
+`skip=None`, `deny=None`, `gate_default=None` (§11, docs/specs/08-decisions.md §17 Z55) — prints the same
 `gate:   <name> [<mechanism>]` line a workflow prints, and pauses. `<name>` is the step's
 free-form `gate:` value; `<summary>` is derived from the chain and the step
 (`chain <chain> step <id> — checkpoint <gate>`) and is **never** a config key, so a gate step's
@@ -161,7 +161,7 @@ the four workflow gates are **not** addressable here (§7.1). Under `--dry-run` 
 including its gate name — is printed and no prompt is shown.
 
 **Record.** The four-key `gate` mapping on the step's `chain.json` row —
-`name`/`approved`/`mechanism`/`detail` (design §17 Z50) — and the step's status, so a denied
+`name`/`approved`/`mechanism`/`detail` (docs/specs/08-decisions.md §17 Z50) — and the step's status, so a denied
 checkpoint is evidence rather than an exit code alone. The seat is a dict, not the
 `state.GateRecord` dataclass, whose field names (`decision`, `at`) belong to the run record.
 
@@ -169,7 +169,7 @@ checkpoint is evidence rather than an exit code alone. The seat is a dict, not t
 the step `failed` with exit code 3, and records the decision. A non-interactive session fails
 closed exactly as `gates.decide` already does — there is no human present, so there is no
 approval. A configured chain refuses `--yes`/`--skip-gates`/`--deny-gates`/`--gate-default`
-(§11, design §17 Z52), so a `gate` step is reachable only from an interactive terminal; an
+(§11, docs/specs/08-decisions.md §17 Z52), so a `gate` step is reachable only from an interactive terminal; an
 unattended checkpoint is a `requires:` precondition (§6) or a `workflow` step's per-step policy
 (§7.2), never a `gate` step.
 
@@ -202,7 +202,7 @@ directory. A `script` step is a setup/extension hook, not a verification step (�
 
 **Record.** The step's `chain.json` row, extended by one additive key: `artifacts`, a map of
 `{<name>: <resolved path>}` written when the step runs and `null` until then — §8's additive-key
-rule lets it land at the row's existing `schema_version` (design §17 Z57 (a)). The declared
+rule lets it land at the row's existing `schema_version` (docs/specs/08-decisions.md §17 Z57 (a)). The declared
 `artifacts: {<name>: <relpath>}` are resolved against `cwd` and exposed to later steps as typed
 `path` tokens (`<step>.output.<name>`), and the captured output files sit under the chain run
 directory.
@@ -210,7 +210,7 @@ directory.
 A declared artifact value is a **relative path inside `cwd`**. An absolute value, or one with a
 `..` component, is an exit-2 issue on `chains.<chain>.steps[i].script.artifacts.<name>`: "resolved
 against `cwd`" means *under* it, never outside, so a value that escapes the working directory is a
-config defect rather than a path to resolve (design §17 Z57 (b)). The artifact's name is the key
+config defect rather than a path to resolve (docs/specs/08-decisions.md §17 Z57 (b)). The artifact's name is the key
 of a `<step>.output.<name>` token, so it must be name-shaped for that form to stay atomic (§5.2).
 
 **Failure semantics.** A non-zero exit stops the chain with that code, unchanged. A declared
@@ -259,7 +259,7 @@ There is no verification step type, no "approve the PR" step type and no per-rep
 A repo that needs a component AIDT does not model — initialising a codebase index is the
 motivating case — wires it in as a `script` step. A repo that needs a *different workflow* gets
 no new type: the five workflow entry points are code, `workflows:` in the config can override
-their stages and may not author a sixth (`docs/target-repo-config.md`), and a new workflow is a
+their stages and may not author a sixth (`docs/specs/target-repo-config.md`), and a new workflow is a
 toolkit change.
 
 ## 4. Chain inputs and `--set`
@@ -415,7 +415,7 @@ input, an earlier step's output, or a built-in) under `token:`, plus an optional
 A `bool` token is unmet when it resolves to `false` as well as when it is absent — the one place a
 token's *value* participates in `on_unmet`, and it exists because `on_unmet` is the contract's only
 conditional. `review_followups` is the only `bool` built-in today: it resolves `true` when no
-`review` run of the PR is recorded, preserving decision I2's pre-I2 fallback (`design.md` §8.6),
+`review` run of the PR is recorded, preserving decision I2's pre-I2 fallback (`docs/specs/04-workflows.md` §8.6),
 and `false` when one recorded `followups_published: false`, so `on_unmet: end` reproduces the I2
 graceful end. No other type is truthiness-checked: an `int` `0` or an empty `string` is a value,
 and for those only absence is unmet.
@@ -466,7 +466,7 @@ chain or per step, so one reviewable line licenses the three protected gates for
 repository; like `chains:` it requires `schema_version: 2` (§2.2), so an older toolkit refuses
 a file that depends on v2 semantics instead of failing on an unknown key. Its three homes move
 as one change, never separately: `TOP_LEVEL_KEYS` in `aidw/target_config.py`, the top-level
-`properties` node in `docs/schema/aidw-config.schema.json`, and the `docs/target-repo-config.md`
+`properties` node in `docs/specs/aidw-config.schema.json`, and the `docs/specs/target-repo-config.md`
 field-inventory row with its `EXPECTED_DEFAULTS` entry — because
 `tests/test_target_repo_config_doc.py` pins that inventory to exactly the keys the loader
 accepts, a documented-but-unaccepted key (or the reverse) is a red gate rather than a wording
@@ -477,7 +477,7 @@ approve-followups` continues to refuse the auto-approval.
 ## 8. The chain record
 
 A chain run creates `<state root>/<repo-slug>/chains/<chain-run-id>/chain.json` **before** its
-first step, under the state root `design.md` §9.1 defines — machine-local and never committed.
+first step, under the state root `docs/specs/05-run-state.md` §9.1 defines — machine-local and never committed.
 The record carries, at a schema version from day one:
 
 - the chain name, the chain run id and the resolved inputs;
@@ -488,7 +488,7 @@ The record carries, at a schema version from day one:
 - the attempt history: a resumed chain **appends** to the record rather than replacing it, so
   the failed attempt stays visible and the record shows what a resumed run actually ran with.
 
-The record's JSON key spellings are the implementation's, recorded in `design.md` §17 (07-C4.1)
+The record's JSON key spellings are the implementation's, recorded in `docs/specs/08-decisions.md` §17 (07-C4.1)
 rather than fixed here: this section fixes *what* the record carries, §17 fixes how it is spelled
 and why. A key this section does not name may be added additively (`null` when absent) at the same
 `schema_version`; a key it names may not be renamed without a version bump.
@@ -526,7 +526,7 @@ authority inside a step, and the chain record stores only what identifies and re
   `null`: a record with no recorded branch never adopts, which is the fail-closed direction. The
   selection is branch-scoped because every worktree of a repository shares one
   `<state root>/<repo-slug>/chains/`, so a chain-only match could adopt a sibling worktree's run
-  and skip steps that never ran there (design §17 Z63).
+  and skip steps that never ran there (docs/specs/08-decisions.md §17 Z63).
 - **`--from` and the record.** `--from` alone starts a **new** chain record, so the steps before
   the named one stay `planned` in it (they were not attempted) and the failed record stays on
   disk, uncontinued; with `--resume` it continues the adopted record in that run id, taking
@@ -547,7 +547,7 @@ step is the workflow's own `--resume` where that workflow has one (`prompt` and 
 |---|---|---|
 | **0** | every step `succeeded` | The chain completed. |
 | **0** | an unmet precondition whose `on_unmet` is `end` | The chain ended early by design; nothing was there to do. |
-| **n ≠ 0** | a `workflow` or `script` step that exited `n` | **Passed through unchanged**: the chain returns the first non-zero step exit as its own. A `workflow` step's `1`/`2`/`3`/`4` keep `design.md` §14's meaning, and a `script` step's arbitrary code is returned as it is. |
+| **n ≠ 0** | a `workflow` or `script` step that exited `n` | **Passed through unchanged**: the chain returns the first non-zero step exit as its own. A `workflow` step's `1`/`2`/`3`/`4` keep `docs/specs/06-configuration.md` §14's meaning, and a `script` step's arbitrary code is returned as it is. |
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
 | **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain, branch, inputs or step plan do not match (§9). |
@@ -571,7 +571,7 @@ aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
   form prints `default`). This output is the discoverability surface that replaced the
   hardcoded chains once listed in `--help`, so it is complete, not best-effort.
 - `<chain>` is a declared chain name and the only positional argument accepted — there is no
-  hardcoded chain and no second invocation form (design §17 Z69, Z71). `--set` is the only
+  hardcoded chain and no second invocation form (docs/specs/08-decisions.md §17 Z69, Z71). `--set` is the only
   input channel (§4.1), and `--pr`/`--yes`/`--skip-gates`/`--deny-gates`/`--gate-default`/
   `--strict`/`--parallel`/`--force-model`/`--max-iterations`/`--allow-incomplete-prereqs` are
   not options of `aidw run` at all, so passing one is the CLI's own exit-2 usage error before
@@ -581,7 +581,7 @@ aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
   `unknown (dry-run)` for anything needing the network — spawns nothing, writes no chain record
   and exits 0.
 
-`design.md` §14 carries this usage line as the CLI reference; the individual flags' help text
+`docs/specs/06-configuration.md` §14 carries this usage line as the CLI reference; the individual flags' help text
 and refusal messages belong to the tasks that implement them (C3.3, C6.1).
 
 ## 12. The memoization boundary
@@ -606,7 +606,7 @@ and refusal messages belong to the tasks that implement them (C3.3, C6.1).
 Every operator-visible line the chain layer prints comes from **one table** — `MESSAGES` in
 `aidw/workflows/chain.py` — through **one** function, `_say`. Progress and plan lines go to
 stdout, stops and refusals to stderr, and nothing else in the engine formats a string: three
-step types each printing their own line is how formats drift (`design.md` §17 Z52, Z66).
+step types each printing their own line is how formats drift (`docs/specs/08-decisions.md` §17 Z52, Z66).
 
 | Line | When | Stream |
 |---|---|---|
@@ -633,7 +633,7 @@ Four rules make this section the contract rather than a sample:
 
 - **A real run prints one line per step.** The line that names a step's id, its type and its
   workflow is the `--dry-run` **plan** row; a real run's outcome row names the id and the
-  workflow only, and no separate start line is printed (`design.md` §17 Z52, Z66).
+  workflow only, and no separate start line is printed (`docs/specs/08-decisions.md` §17 Z52, Z66).
 - **A stop names the chain, the step and the exit code** and goes to stderr — the same stream
   every refusal uses. A denied `gate` step keeps its own row and exit 3 (§10); a `script` step's
   stop renders `script` in the workflow slot because a script has no workflow.
@@ -652,11 +652,11 @@ anyone reads to follow a chain.
 
 ## Related documents
 
-- `design.md` §8.6 — the chain layer's pointer and the three invariants: I1 (exactly one gate a
+- `docs/specs/04-workflows.md` §8.6 — the chain layer's pointer and the three invariants: I1 (exactly one gate a
   chain approves), I2 (a review that published nothing ends the chain at exit 0), H3.3 (exactly
   one roadmap tick per cycle).
-- `docs/target-repo-config.md` — every key named here: its type, default, provenance, the
+- `docs/specs/target-repo-config.md` — every key named here: its type, default, provenance, the
   `chains:` block's shape and the `schema_version` table.
-- `docs/workflow-stages.md` — every stage a `workflow` step runs, with agent, prompt, arguments,
+- `docs/specs/workflow-stages.md` — every stage a `workflow` step runs, with agent, prompt, arguments,
   conditions and gates.
-- `design.md` §6 (gates), §9 (run state and locks), §13 (git/GitHub safety), §14 (exit codes).
+- `docs/specs/03-gates-and-prompts.md` §6 (gates), §9 (run state and locks), §13 (git/GitHub safety), §14 (exit codes).

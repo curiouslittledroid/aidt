@@ -1,4 +1,4 @@
-"""Consistency checks pinning ``docs/target-repo-config.md`` to the loader (E3.6).
+"""Consistency checks pinning ``docs/specs/target-repo-config.md`` to the loader (E3.6).
 
 The document is the operator contract for ``<target>/aidw/config.yaml``
 (EXTRACTION.md §3.4); this module is its executable half. Following
@@ -74,7 +74,7 @@ from aidw.target_config import (
     resolve_config,
 )
 
-DOC_PATH = toolkit_root() / "docs" / "target-repo-config.md"
+DOC_PATH = toolkit_root() / "docs" / "specs" / "target-repo-config.md"
 
 #: Every key the loader accepts, taken from the module's own field-name constants rather
 #: than re-typed, so a new key the doc forgets (or a stale key the doc keeps) fails here.
@@ -325,7 +325,7 @@ def test_doc_is_not_the_placeholder():
     assert "**Placeholder.**" not in doc
     assert "This document is written in task E3.6" not in doc
     # The machine-readable counterpart stays referenced.
-    assert "docs/schema/aidw-config.schema.json" in doc
+    assert "docs/specs/aidw-config.schema.json" in doc
 
 
 def _github_section() -> str:
@@ -518,7 +518,7 @@ def test_c22_schema_version_row_documents_v2_and_the_legibility_rationale() -> N
     # The rationale: legibility, not safety.
     assert "legibility" in effect
     assert "not a safety gate" in effect
-    assert "docs/chain-contract.md" in effect
+    assert "docs/specs/chain-contract.md" in effect
 
 
 def test_c22_chains_row_documents_type_default_and_the_v2_requirement() -> None:
@@ -530,7 +530,7 @@ def test_c22_chains_row_documents_type_default_and_the_v2_requirement() -> None:
     assert "schema_version: 2" in effect_cell
     assert "chains" in DOCUMENTED_KEYS
     # The block's shape belongs to C3.1 and the contract, not to this document.
-    assert "docs/chain-contract.md" in effect_cell
+    assert "docs/specs/chain-contract.md" in effect_cell
     assert "C3.1" in effect_cell
 
 
@@ -545,8 +545,8 @@ def test_c34_allow_unattended_gates_row_documents_type_default_and_its_consumers
     The row is the operator-facing half of the lever, so it has to state all three things a
     reader needs: that `aidw doctor` warns (the accepted cost of widening the boundary),
     that C5.3's loader refuses a protected-gate `approve` without it, and that it is gated
-    on `schema_version: 2` like `chains:` — the three claims design §17 Z34/Z47 and
-    `docs/chain-contract.md` §7.3 make.
+    on `schema_version: 2` like `chains:` — the three claims docs/specs/08-decisions.md §17 Z34/Z47 and
+    `docs/specs/chain-contract.md` §7.3 make.
     """
     type_cell, default_cell, effect_cell = _inventory_rows()["allow_unattended_gates"]
 
@@ -577,7 +577,7 @@ def test_the_workflows_row_withdraws_the_repo_added_workflow_promise() -> None:
 
     The loader's open map accepts *any* name, but nothing runs a name with no workflow entry
     point — the five workflows are code — so the honest answer is a `script` step of a chain
-    (design §8.6, `docs/chain-contract.md`). The row's type and default cells stay the
+    (docs/specs/04-workflows.md §8.6, `docs/specs/chain-contract.md`). The row's type and default cells stay the
     loader's; only the promise and the fix change.
     """
     doc = _doc()
@@ -591,7 +591,7 @@ def test_the_workflows_row_withdraws_the_repo_added_workflow_promise() -> None:
     assert rows["workflows"][1] == EXPECTED_DEFAULTS["workflows"] == "unset"
     # The replacement names the step type that is the real escape hatch, and the contract.
     assert "`script` step" in rows["workflows"][2]
-    assert "docs/chain-contract.md" in rows["workflows"][2]
+    assert "docs/specs/chain-contract.md" in rows["workflows"][2]
 
 
 def test_a_repo_declared_workflow_name_has_no_entry_point(tmp_path: Path) -> None:
@@ -727,7 +727,7 @@ def test_loader_accepts_the_stage_fields_the_doc_documents(
 
 
 def test_value_precedence_order_is_documented():
-    """`override > config > default` (then unset), with design §12's flag named."""
+    """`override > config > default` (then unset), with docs/specs/06-configuration.md §12's flag named."""
     section = _section(_doc(), "### Value resolution", level=3)
 
     assert "override > config > default > unset" in section
@@ -1021,8 +1021,8 @@ def test_each_example_loads_with_no_error_issues(tmp_path: Path, name: str):
 
 
 # ---------------------------------------------------------------------------
-# 07-C2.1: the `aidw.config.yaml` pointer (design §12.1/§17 Z35,
-# docs/chain-contract.md §2.1) — documented here, and not a config key
+# 07-C2.1: the `aidw.config.yaml` pointer (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35,
+# docs/specs/chain-contract.md §2.1) — documented here, and not a config key
 # ---------------------------------------------------------------------------
 
 POINTER_HEADING = "## The `aidw.config.yaml` pointer"
@@ -1066,7 +1066,7 @@ def test_the_pointer_note_states_the_no_fallback_refusal_and_the_provenance_toke
     assert "no fallback" in flat.lower()
     assert "pointer file" in flat
     assert "missing path" in flat
-    # ... and the shape refusals design §12.1 owns.
+    # ... and the shape refusals docs/specs/06-configuration.md §12.1 owns.
     assert "unknown key" in flat
     assert "non-string" in flat
     # Requirement 6: doctor's provenance vocabulary.

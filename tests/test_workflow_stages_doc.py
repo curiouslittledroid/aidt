@@ -1,4 +1,4 @@
-"""Consistency checks pinning ``docs/workflow-stages.md`` to the stage registry.
+"""Consistency checks pinning ``docs/specs/workflow-stages.md`` to the stage registry.
 
 The document is the operator's index into every stage of every workflow — what it runs, with
 which agent, prompt, variables, condition and context. Its executable half is this module,
@@ -72,7 +72,7 @@ from aidw.stage_registry import (
     stages_by_id,
 )
 
-DOC_PATH = toolkit_root() / "docs" / "workflow-stages.md"
+DOC_PATH = toolkit_root() / "docs" / "specs" / "workflow-stages.md"
 
 #: The loop-internal labels: ids the expansion emits that are not ``STAGE_IDS`` members
 #: (§3.5 keeps the flat vocabulary closed; ``P2``'s fix/reconcile stages are loop labels).
@@ -111,7 +111,7 @@ def _section(text: str, heading: str) -> str:
         if line.strip() == heading:
             break
     else:  # pragma: no cover - a missing heading is the failure, named
-        pytest.fail(f"docs/workflow-stages.md has no heading {heading!r}")
+        pytest.fail(f"docs/specs/workflow-stages.md has no heading {heading!r}")
     body: list[str] = []
     for line in lines[index + 1 :]:
         if line.startswith("#"):
@@ -135,7 +135,7 @@ def _table(section: str) -> list[list[str]]:
             continue
         rows.append(cells)
     if not rows:  # pragma: no cover - a missing table is the failure, named
-        pytest.fail("expected a markdown table in this section of docs/workflow-stages.md")
+        pytest.fail("expected a markdown table in this section of docs/specs/workflow-stages.md")
     return rows
 
 
@@ -266,7 +266,7 @@ def test_document_exists_and_names_its_drift_guard() -> None:
     assert DOC_PATH.is_file()
     doc = _doc()
     assert "tests/test_workflow_stages_doc.py" in doc
-    assert "docs/target-repo-config.md" in doc or "target-repo-config.md" in doc
+    assert "docs/specs/target-repo-config.md" in doc or "target-repo-config.md" in doc
 
 
 def test_workflow_set_is_the_registry() -> None:
@@ -407,7 +407,7 @@ def test_documented_prompt_files_are_shipped_and_required() -> None:
     assert named, "no prompt files found in the inventory tables"
     unknown = named - set(REQUIRED_PROMPTS)
     assert not unknown, (
-        f"docs/workflow-stages.md names prompts missing from REQUIRED_PROMPTS: {sorted(unknown)}"
+        f"docs/specs/workflow-stages.md names prompts missing from REQUIRED_PROMPTS: {sorted(unknown)}"
     )
 
 
@@ -511,7 +511,7 @@ def _chain_section(doc: str) -> str:
         if line.strip() == CHAIN_HEADING:
             break
     else:  # pragma: no cover - a missing heading is the failure, named
-        pytest.fail(f"docs/workflow-stages.md has no heading {CHAIN_HEADING!r}")
+        pytest.fail(f"docs/specs/workflow-stages.md has no heading {CHAIN_HEADING!r}")
     body: list[str] = []
     for line in lines[index + 1 :]:
         if line.startswith("## "):
@@ -546,7 +546,7 @@ def _table_for(section: str, header: Sequence[str]) -> list[list[str]]:
         if [cell.lower() for cell in table[0]] == [cell.lower() for cell in header]:
             return table[1:]
     pytest.fail(
-        "docs/workflow-stages.md's chain section has no table headed "
+        "docs/specs/workflow-stages.md's chain section has no table headed "
         f"{list(header)!r}"
     )
 
@@ -626,7 +626,7 @@ def _drop_first_column_row(section: str, name: str) -> str:
             continue
         if _plain(stripped.strip("|").split("|")[0]) == name:
             return "\n".join(lines[:index] + lines[index + 1 :])
-    pytest.fail(f"docs/workflow-stages.md's chain section has no row for `{name}`")
+    pytest.fail(f"docs/specs/workflow-stages.md's chain section has no row for `{name}`")
 
 
 def test_chain_step_type_table_is_step_types_in_declared_order() -> None:
@@ -636,7 +636,7 @@ def test_chain_step_type_table_is_step_types_in_declared_order() -> None:
     section = _chain_section(_doc())
     violations = _step_type_violations(section, STEP_TYPES)
     assert not violations, (
-        "docs/workflow-stages.md's chain step-type table drifted from "
+        "docs/specs/workflow-stages.md's chain step-type table drifted from "
         f"aidw/chain_registry.py:STEP_TYPES: {violations}"
     )
 
@@ -649,7 +649,7 @@ def test_chain_token_family_table_is_the_resolver_registration() -> None:
     section = _chain_section(_doc())
     violations = _token_family_violations(section, tuple(RESOLVERS), BUILTIN_TOKENS)
     assert not violations, (
-        "docs/workflow-stages.md's chain token-family table drifted from "
+        "docs/specs/workflow-stages.md's chain token-family table drifted from "
         f"aidw/workflows/chain.py:RESOLVERS or BUILTIN_TOKENS: {violations}"
     )
 

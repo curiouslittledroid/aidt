@@ -16,7 +16,7 @@ resolved ``schema_version`` and any validation error (§3.4), and ``compat statu
 reports ``aidw.__version__`` as an environment check, so it survives the repo early
 return the same way ``git version`` does.
 
-See ``design.md`` §12/§14 and ``docs/migration/EXTRACTION.md``
+See ``docs/specs/06-configuration.md`` §12/§14 and ``docs/migration/EXTRACTION.md``
 §3.1/§3.2/§3.4/§3.10/§3.11.
 """
 
@@ -37,7 +37,7 @@ from aidw.chain_registry import (
     approved_protected_gates,
     load_chains,
 )
-# 07-C3.4 (design §17 Z44 (d)/Z47): the one shared name → workflow-module mapping
+# 07-C3.4 (docs/specs/08-decisions.md §17 Z44 (d)/Z47): the one shared name → workflow-module mapping
 # ``load_chains`` needs for its ``args:``/signature check. Doctor may not import
 # ``aidw.cli`` (cli imports doctor), and ``chain_registry`` may import no workflow module,
 # so the mapping is imported rather than rebuilt here.
@@ -71,7 +71,7 @@ from aidw.target_config import (
     validate_paths,
 )
 
-# G1.3 (design §8.1, §17 Z22): the **one** filename rule for a numbered spec document.
+# G1.3 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z22): the **one** filename rule for a numbered spec document.
 # Deliberately imported from the shared non-workflow module rather than re-implemented as a
 # doctor-local regex or ``Design *.md`` glob: a second copy can disagree with the resolver
 # in both directions (OK on a directory that resolves to zero candidates, WARN on one that
@@ -86,7 +86,7 @@ FAIL = "FAIL"
 #: How the target-config check renders "no ``aidw/config.yaml`` at all": §3.4's valid
 #: config-less case. 07-C2.1 **replaces** the pre-pointer ``none (defaults)`` wording with
 #: ``aidw doctor``'s provenance vocabulary — the token alone, with no path, because there
-#: is no file to name (design §17 Z35, ``docs/chain-contract.md`` §2.1). Shared by the path
+#: is no file to name (docs/specs/08-decisions.md §17 Z35, ``docs/specs/chain-contract.md`` §2.1). Shared by the path
 #: and the schema-version column so the wording cannot drift.
 NO_TARGET_CONFIG = PROVENANCE_ABSENT
 
@@ -96,7 +96,7 @@ def _config_source(config_path: ConfigPath) -> str:
 
     Shared by ``target config`` and ``compat status`` (E8.3) so the two lines can never
     disagree about which file the verdict was made against. The provenance is the
-    ``pointer``/``default``/``absent`` vocabulary of design §17 Z35: a relocating
+    ``pointer``/``default``/``absent`` vocabulary of docs/specs/08-decisions.md §17 Z35: a relocating
     ``aidw.config.yaml`` pointer, the §3.4 default location, or no config at all — which
     renders as the bare token, since a missing file has no path to name.
     """
@@ -389,7 +389,7 @@ def _check_toolkit_version() -> Check:
     Informational and always ``OK``: the requirement is that doctor *states* the version
     the compatibility verdict was made against (D10), not that some version is wrong. The
     value is :data:`aidw.__version__` — the same single source the ``aidw --version``
-    flag uses (E1.6, design §17 P1) — never a hardcoded literal, a ``git``/``uv``
+    flag uses (E1.6, docs/specs/08-decisions.md §17 P1) — never a hardcoded literal, a ``git``/``uv``
     shell-out or a ``pyproject.toml`` parse.
 
     An environment check, so it sits with ``git version`` *before* the
@@ -406,7 +406,7 @@ def _check_target_config(root: Path) -> Check:
     config and reports per-value provenance. Since 07-C2.1 the path comes from
     :func:`aidw.target_config.resolve_config_path` — the one place ``<aidw_dir>/config.yaml``
     is composed — so doctor reads the same file the workflows read even when an
-    ``aidw.config.yaml`` pointer relocates it (design §17 Z35). The detail's first line
+    ``aidw.config.yaml`` pointer relocates it (docs/specs/08-decisions.md §17 Z35). The detail's first line
     names the path and its provenance (``pointer``/``default``), or the bare ``absent``
     token for §3.4's config-less repo.
 
@@ -420,7 +420,7 @@ def _check_target_config(root: Path) -> Check:
     :func:`aidw.target_config.validate_paths` (E3.7: a §3.4 read-path that does not
     exist, named by the config *or* by a toolkit default — under an ``aidw.config.yaml``
     pointer that includes the ``<aidw_dir>/agent-configs/`` default). One of those loader
-    ``ERROR`` issues is C2.2's ``chains:`` gate (design §17 Z36, `docs/chain-contract.md`
+    ``ERROR`` issues is C2.2's ``chains:`` gate (docs/specs/08-decisions.md §17 Z36, `docs/specs/chain-contract.md`
     §2.2): a file declaring ``chains:`` below ``schema_version: 2`` FAILs here naming the
     key and both versions, which is how ``aidw doctor`` reports the mismatch — while
     :func:`_check_compat` stays the pure D10 verdict and keeps reporting ``OK`` for that
@@ -542,7 +542,7 @@ def _check_chains(root: Path) -> Check:
       from ``cli``). Every returned ``Issue`` is a FAIL rendered through
       :func:`aidw.target_config.format_issues`, so each line carries its dotted path
       (``chains.<name>.steps[i].gates``).
-    * **Authority.** ``docs/chain-contract.md`` §7.3 / design §17 Z34/Z47: a chain that
+    * **Authority.** ``docs/specs/chain-contract.md`` §7.3 / docs/specs/08-decisions.md §17 Z34/Z47: a chain that
       approves one of the three **protected** gates draws one WARN per (chain, gate),
       naming the chain, the gate and the repo-wide ``allow_unattended_gates: true`` lever
       that accepts it. The predicate is
@@ -602,7 +602,7 @@ def _check_chains(root: Path) -> Check:
             findings.append(
                 f"chain `{name}` approves `{gate}`: set `allow_unattended_gates: true` "
                 "repo-wide to accept it (design \u00a717 Z34/Z47, "
-                "`docs/chain-contract.md` \u00a77.3)"
+                "`docs/specs/chain-contract.md` \u00a77.3)"
             )
 
     if not chains:
@@ -620,7 +620,7 @@ def _check_architecture_trigger(root: Path) -> Check:
     """Warn when ``I4 update-architecture`` is enabled with an **empty** path set (S1.2).
 
     ``I4`` carries ``when=paths-changed`` with the registry default ``docs/architecture``
-    (design §17 Z12). A repo that declares ``when_paths: []`` **replaces** that default
+    (docs/specs/08-decisions.md §17 Z12). A repo that declares ``when_paths: []`` **replaces** that default
     (the S1.1/S1.2 override rule; the two never merge), which is the one way the effective
     set is empty — and an empty set means the stage runs unconditionally, defeating the
     path gate. That is worth a WARN, not a FAIL: the run still works, it just buys an
@@ -732,7 +732,7 @@ def _check_path_scope_write_target(root: Path) -> Check:
     A ``when=paths-changed`` stage whose every declared prefix lies inside the directory it
     writes is **self-defeating**: the trigger can only fire after the stage has already
     written there, so the change set that needs the stage skips it. That is exactly
-    ``I4``'s registry-default shape (design §8.2, §17 Z12/Z26) — documented in
+    ``I4``'s registry-default shape (docs/specs/04-workflows.md §8.2, docs/specs/08-decisions.md §17 Z12/Z26) — documented in
     ``aidw/stage_registry.py`` and made reachable by ``--from update-architecture`` — but a
     repo that *declares* the same set has said something it cannot mean, so it is worth an
     advisory WARN.
@@ -795,7 +795,7 @@ def _check_path_scope_write_target(root: Path) -> Check:
 def _check_gates_heading(root: Path) -> Check:
     """Warn when a conventions source publishes a gates-like heading nothing recognises.
 
-    C1.2 (design §8.1): the evidence bundle reads gate commands from a ``## Gates`` or
+    C1.2 (docs/specs/04-workflows.md §8.1): the evidence bundle reads gate commands from a ``## Gates`` or
     ``## Gate commands`` section (:func:`aidw.prompts.GATES_HEADINGS`, matched by prefix)
     plus the target's configured top-level ``gates_heading``. A repo that writes
     ``## Gate Commands`` (capital C) or ``## Verification gates`` and declares nothing gets
@@ -815,7 +815,7 @@ def _check_gates_heading(root: Path) -> Check:
     heading is not warned. 07-C2.1: both halves follow the ``aidw.config.yaml`` pointer —
     the config through :func:`aidw.target_config.resolve_config_path`, the sources through
     :func:`aidw.prompts.read_conventions_sources`' own resolution — so this check inspects
-    the same files the workflows and the gate block read (design §17 Z35). A
+    the same files the workflows and the gate block read (docs/specs/08-decisions.md §17 Z35). A
     missing/unreadable config and a missing/unreadable source both degrade to "nothing to
     report": :func:`aidw.target_config.load_target_config` returns an unset field for those,
     and :func:`aidw.prompts.read_conventions_sources` skips the source. Read-only: one
@@ -846,7 +846,7 @@ def _check_gates_heading(root: Path) -> Check:
 
 
 def _check_specs_dir(root: Path) -> Check:
-    """Advisory ``paths.specs_dir`` diagnosis (G1.3; design §8.1/§12.1, §17 Z22).
+    """Advisory ``paths.specs_dir`` diagnosis (G1.3; docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z22).
 
     A declared ``paths.specs_dir`` is where the ``Design N`` citation channel resolves a
     spec document by number; it is **optional and not a read-path**, so its absence is
@@ -1116,7 +1116,7 @@ def collect_checks(explicit: Path | None = None) -> list[Check]:
 def run_doctor(verbose: bool = False, explicit: Path | None = None) -> int:
     """Print the environment report and return a process exit code.
 
-    Exits non-zero when any check FAILs (``design.md`` §14); a bare target or a
+    Exits non-zero when any check FAILs (``docs/specs/06-configuration.md`` §14); a bare target or a
     clone-of-a-worktree layout is a FAIL, the single-checkout state-inside-tree case is
     only a WARN.
     """

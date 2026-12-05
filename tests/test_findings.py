@@ -1,4 +1,4 @@
-"""Tests for review-finding extraction (design §8.3, Phase 5)."""
+"""Tests for review-finding extraction (docs/specs/04-workflows.md §8.3, Phase 5)."""
 
 from __future__ import annotations
 
@@ -360,7 +360,7 @@ def test_re_render_keeps_the_verdict_so_a_shrink_cannot_clear_it() -> None:
     assert reparsed[0].resolution == findings.RESOLVED
 
 
-# ── X2.1: the verdict label is one stated contract (design §8.1, §17 Z25) ─────────────
+# ── X2.1: the verdict label is one stated contract (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25) ─────────────
 #
 # The delta brief names three *values* and (before X2.1) never the *label*, so the live
 # `20261128T110942Z-04-B2.1-prompt` reviewer wrote the natural reading — `Resolution
@@ -567,7 +567,7 @@ def test_property_a_rejected_label_is_reported_once_per_candidate() -> None:
     assert {spelling.lower() for spelling in findings.RESOLUTION_LABELS} <= accepted
 
 
-# ── G1.1: the prompt review's `Kind:` classification (design §8.1) ──────────────────
+# ── G1.1: the prompt review's `Kind:` classification (docs/specs/04-workflows.md §8.1) ──────────────────
 #
 # `Kind:` is prompt-review only. It is parsed here, optionally — §8.3's code-review
 # findings carry none and must keep parsing clean — and it is never published in the

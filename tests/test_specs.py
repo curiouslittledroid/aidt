@@ -1,7 +1,6 @@
 """Contract tests for ``aidw/specs.py`` — G1.3's numbered spec-document filename rule.
 
-``spec_document_number`` moved here from ``aidw/workflows/prompt.py`` (M1.1, design §4/§8.1,
-§17 Z23) so that ``aidw doctor`` no longer reaches into a workflow for its only shared
+``spec_document_number`` moved here from ``aidw/workflows/prompt.py`` (M1.1, docs/specs/02-architecture.md §4, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z23) so that ``aidw doctor`` no longer reaches into a workflow for its only shared
 symbol. These tests pin the pure predicate itself — its exact accepted shape, its
 case-sensitivity, the `` - `` separator requirement, totality over arbitrary input and its
 determinism — plus the layering contract the move exists to establish:
@@ -38,7 +37,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 # ---------------------------------------------------------------------------
-# Hand-calculated contract cases (design §8.1, §17 Z22)
+# Hand-calculated contract cases (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z22)
 # ---------------------------------------------------------------------------
 
 
@@ -104,7 +103,7 @@ def test_the_predicate_is_pure_and_deterministic() -> None:
 
 
 # ---------------------------------------------------------------------------
-# One copy, one direction (M1.1's layering contract; design §4, §17 Z23)
+# One copy, one direction (M1.1's layering contract; docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23)
 # ---------------------------------------------------------------------------
 
 

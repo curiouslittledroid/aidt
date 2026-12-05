@@ -4,7 +4,7 @@
 this repository, kept at this path as the record of how it was carried out. It is not a live
 source of truth and nothing in it should be actioned: every task in §6 (E0–E9) has been
 superseded.
-**Read instead:** `design.md` — the design of record — and `docs/tasks/00 - Extraction.md` —
+**Read instead:** `docs/specs/` — the design of record — and `docs/tasks/00 - Extraction.md` —
 this repo's own roadmap, which supersedes §6's task list (E0–E9).
 **Audience:** a reader tracing *why* the toolkit is shaped as it is, and the project owner.
 **Provenance:** the plan was written against the `aidt/` directory inside the Mythical Forge
@@ -338,7 +338,7 @@ Rules:
   owns the one roadmap checkbox (`I3` keeps only its repo-specific artifacts and stays
   repo-optional), so `STAGE_IDS` gains `I7` while `REPO_OPTIONAL_IDS` stays `{I3, I4}`. The
   vocabulary decision and its prompt-fixed field names (`{roadmap_file}`/`{checkbox_id}`) are
-  recorded in `design.md` §17 (Y1).
+  recorded in `docs/specs/08-decisions.md` §17 (Y1).
 - Core mandatory stages (D13): implement, test, code-review, record, pr, plus Python-owned
   branch setup. The prompt workflow's author stage is core for that workflow.
 - Repo-optional stages (D13): traceability, architecture. Disabled with `enabled: false`;
@@ -374,7 +374,7 @@ Mythical Forge's `docs/tasks/*.md` files are the **reference implementation**.
 - Per-repo config supplies only the directory and a filename pattern (D15). **No custom
   regex/parser dialect in v1** — a second dialect defeats the point of the toolkit owning the
   concept.
-- The worked example in `docs/roadmap-format.md` §9 is the **single canonical format example**:
+- The worked example in `docs/specs/roadmap-format.md` §9 is the **single canonical format example**:
   `tests/test_roadmap.py` and `tests/test_roadmap_format.py` parse it out of the doc's bytes
   (E5.4), so the doc and the parser cannot drift.
 
@@ -458,7 +458,7 @@ aidt/                          # repo root; holds all AI developer tools
 │   └── migration/EXTRACTION.md  # this document, kept as history
 ├── tests/                     # pytest
 ├── fixtures/target-repo/      # a fixture target repo used by integration tests
-├── design.md
+├── docs/specs/
 ├── README.md
 ├── pyproject.toml
 └── .github/workflows/ci.yml
@@ -496,7 +496,7 @@ Measured by grepping every file for product tokens, not by inspection.
 | `aidw/git.py` | Clean — no product coupling | Extend with worktree primitives |
 | `aidw/cli.py:36,115`, `aidw/__init__.py:4-5` | Branding strings in help and docstring | Trivial |
 | `tests/test_paths.py` | Asserts the `<repo>/aidt` layout | **Resolved in E0.4** — now `toolkit_root() == repo_root()`, and asserts no `aidt/` subdirectory exists |
-| `tests/test_roadmap.py` | `test_load_tasks_real_roadmap` reads the **target repo's** `docs/tasks` and asserts Mythical Forge's content: `len(tasks) > 200`, and `03/E2/E2.9` present with `done is True`. The inline fixture itself is fine (its "Design 07 §1" text is cosmetic) | **Resolved in E0.4** — repo-ised to `test_load_tasks_reads_a_directory(tmp_path)`. E5.4 retires the inline fixture: the canonical format example is the worked example in `docs/roadmap-format.md` §9, which the roadmap tests now parse from the doc's bytes |
+| `tests/test_roadmap.py` | `test_load_tasks_real_roadmap` reads the **target repo's** `docs/tasks` and asserts Mythical Forge's content: `len(tasks) > 200`, and `03/E2/E2.9` present with `done is True`. The inline fixture itself is fine (its "Design 07 §1" text is cosmetic) | **Resolved in E0.4** — repo-ised to `test_load_tasks_reads_a_directory(tmp_path)`. E5.4 retires the inline fixture: the canonical format example is the worked example in `docs/specs/roadmap-format.md` §9, which the roadmap tests now parse from the doc's bytes |
 | `tests/test_prompt_workflow.py` | Three tests passed `repo=repo_root()` and expected a **real** Mythical Forge roadmap entry `03/E4/E4.1`: `test_prompt_workflow_dry_run` (asserts `code == 0`), `test_prompt_workflow_requires_main_for_real_run` and `..._requires_clean_tree` (assert `code == 4`). `load_tasks`/`find_task` run *before* the branch and clean-tree checks, so all three returned `2` instead | **Resolved in E0.4** — all three now use the file's own `_patch_prompt_repo(tmp_path)` fixture |
 | Remaining 21 test modules | **Product-free** (zero token hits) | Portable as-is |
 
@@ -542,7 +542,7 @@ exactly what D13 resolves: they become repo-optional stages supplied by the targ
 | `agents/pr-publisher/AGENTS.md` | Repo PR conventions; the `(03-E2.9)` example | Neutral wording; conventions from the repo |
 | `agents/task-author/AGENTS.md` | "Work only on the dedicated `{phase}-{task}` branch the prompt creates" | AIDT now creates it (§3.2); reword to "never write on the base branch" |
 | Other 8 `agents/*/AGENTS.md`, `SYSTEM.md` | No — only `aidt/prompts/*.md` path references | Mechanical path updates |
-| `design.md` | The design of record: D4, F1–F6, E4, the `aidt/` layout tree (`:97`), roadmap parsing (`:697`), the marker contract (`:403`), `mythical-forge` example paths | Rewrite for the two-root model (§6 E9) |
+| `docs/specs/` | The design of record: D4, F1–F6, E4, the `aidt/` layout tree (`:97`), roadmap parsing (`:697`), the marker contract (`:403`), `mythical-forge` example paths | Rewrite for the two-root model (§6 E9) |
 | `README.md` | Prerequisites, `cd aidt` quickstart, troubleshooting | Rewrite; drop the "inside the product repo" framing |
 | `pyproject.toml` | Package dir `aidw/`; `testpaths` includes the bundled script tests | Fine; adjust paths |
 | `aidw-initial-prompt*.md` | Historical design inputs | Move to `docs/history/` (D24) |
@@ -577,7 +577,7 @@ edits, no fixes, even for bugs found along the way. Log those as tasks in the ne
 ### 5.2 What the verbatim copy includes and excludes
 
 **Include:** `aidw/`, `prompts/` (including `prompts/scripts/review-followup/`), `agents/`,
-`agent-configs/`, `tests/`, `design.md`, `README.md`, `pyproject.toml`, `uv.lock`,
+`agent-configs/`, `tests/`, `docs/specs/`, `README.md`, `pyproject.toml`, `uv.lock`,
 `aidw-initial-prompt*.md`, and this document.
 
 **Flattened to the repo root.** The copy places these at the new repo's root, *not* under an
@@ -604,7 +604,7 @@ No changes from the source tree.
 
 ### 5.3 Working agreement in the new repo
 
-- The new repo dogfoods its own SDLC (D21): `design.md`, a `docs/tasks/` roadmap, and task
+- The new repo dogfoods its own SDLC (D21): `docs/specs/`, a `docs/tasks/` roadmap, and task
   prompts. Until the toolkit is self-hosting (E4), tasks are plain markdown from this document.
 - **Delivery depends on the task class (§5.5).** Only the tasks §5.5 sends through the pipeline —
   the ones that dogfood AIDW by authoring a task prompt — land on their own branch and go through
@@ -696,8 +696,8 @@ exactly as in §5.2; tag `baseline-verbatim`.
   copy is flattened, per §5.2.)
 
 - [x] **E0.3 Repo skeleton (file moves only)**
-Move `aidw-initial-prompt*.md` to `docs/history/`; create `docs/roadmap-format.md`,
-`docs/target-repo-config.md`, `docs/schema/`, `fixtures/` and `docs/migration/` placeholders;
+Move `aidw-initial-prompt*.md` to `docs/history/`; create `docs/specs/roadmap-format.md`,
+`docs/specs/target-repo-config.md`, `docs/schema/`, `fixtures/` and `docs/migration/` placeholders;
 move this document to `docs/migration/EXTRACTION.md`. No code behaviour changes.
 - Deliverable: the §3.12 directory layout, with placeholders for docs written later.
 - Done when: `git status` shows additions and renames only, and no Python file is modified.
@@ -928,7 +928,7 @@ off the bare repo exactly as §3.2 specifies.
 
 - [ ] **E3.1 Schema, loader, validation**
 `aidw/config.py` (or a new `aidw/target_config.py`) defines the §3.4 schema as dataclasses, plus
-`docs/schema/aidw-config.schema.json`. YAML (D11). Unknown keys are an error, not ignored.
+`docs/specs/aidw-config.schema.json`. YAML (D11). Unknown keys are an error, not ignored.
 - Deliverable: loader + schema + round-trip tests.
 - Done when: valid configs load; unknown keys, wrong types and bad enum values fail with the
   offending path in the message.
@@ -957,7 +957,7 @@ Report the config path found (or none), the resolved schema version, and any val
   "defaults".
 
 - [ ] **E3.6 Document the config contract**
-`docs/target-repo-config.md`: every field, its default, its effect, the override precedence, and a
+`docs/specs/target-repo-config.md`: every field, its default, its effect, the override precedence, and a
 worked Minimal / Typical / Full example.
 - Deliverable: the doc.
 - Done when: a reader can write a correct config for a new repo without reading the code.
@@ -1053,7 +1053,7 @@ plus the working-tree state as the interim identity.
 ### E5 — Roadmap as an AIDT-owned format (D6, D15)
 
 - [ ] **E5.1 Write the format contract**
-`docs/roadmap-format.md`: the required heading/entry structure, the ids, `Done when`, optional
+`docs/specs/roadmap-format.md`: the required heading/entry structure, the ids, `Done when`, optional
 `Tests:`/citations, and a complete worked example. Mythical Forge's `docs/tasks/*.md` is the
 reference implementation.
 - Deliverable: the doc, with the worked example taken from the prefixed baseline.
@@ -1072,7 +1072,7 @@ id, an entry outside an epic).
 - Done when: each malformed case names the file, line and rule.
 
 - [ ] **E5.4 Promote the canonical example**
-Move the `tests/test_roadmap.py` inline fixture into `docs/roadmap-format.md` and keep the test
+Move the `tests/test_roadmap.py` inline fixture into `docs/specs/roadmap-format.md` and keep the test
 reading it, so doc and parser cannot drift.
 - Deliverable: single-source example.
 - Done when: editing the doc to be invalid fails the test suite.
@@ -1100,7 +1100,7 @@ label names, colours, descriptions and comment bodies to the `baseline-verbatim`
 - Done when: changing any frozen value in Mythical Forge's config fails this test.
 
 - [ ] **E6.4 Document the freeze**
-Explain in `docs/target-repo-config.md` why these values are config-with-frozen-defaults, and what a
+Explain in `docs/specs/target-repo-config.md` why these values are config-with-frozen-defaults, and what a
 rename would break (orphaned parents, duplicate issue creation).
 - Deliverable: documentation.
 - Done when: the migration risk is stated where a config editor will read it.
@@ -1180,7 +1180,7 @@ Tag-based releases; document how a target repo pins `requires_toolkit`.
 
 ### E9 — Documentation
 
-- [ ] **E9.1 Rewrite `design.md`**
+- [ ] **E9.1 Rewrite `docs/specs/`**
 Two-root model, worktree model, config and stage contracts, frozen GitHub contracts, state
 locations, distribution. Replace D4/F1–F6/E4 and the `aidt/` layout tree; keep the design-of-record
 tone.
@@ -1188,7 +1188,7 @@ tone.
 - Done when: no section describes the toolkit as living inside a product repo.
 
 - [ ] **E9.2 Write the two contract docs**
-`docs/target-repo-config.md` (E3.6) and `docs/roadmap-format.md` (E5.1).
+`docs/specs/target-repo-config.md` (E3.6) and `docs/specs/roadmap-format.md` (E5.1).
 - Deliverable: both docs complete and cross-linked from the README.
 - Done when: both examples validate against the shipped schema/parser.
 

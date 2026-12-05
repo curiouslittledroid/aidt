@@ -1,4 +1,4 @@
-"""Prompt and helper-script inventory (design §7.2, EXTRACTION.md §3.6).
+"""Prompt and helper-script inventory (docs/specs/03-gates-and-prompts.md §7.2, EXTRACTION.md §3.6).
 
 ``<toolkit>/prompts/`` is **AIDT's own**: it is the source of truth for every workflow and
 is edited freely. It is not mirrored from, synced to, or compared with any other directory.
@@ -38,9 +38,9 @@ TARGET_PROMPTS_SUBDIR = ("aidw", "prompts")
 #: Left over from the old mirror model; AIDT no longer tracks a canonical source.
 LEGACY_MANIFEST = "VENDOR.md"
 
-#: Prompts the workflows invoke (design §8). Keep in step with the workflow modules.
+#: Prompts the workflows invoke (docs/specs/04-workflows.md §8). Keep in step with the workflow modules.
 REQUIRED_PROMPTS = (
-    # 07-C8.2 (design §8.1, §17 Z61): the ``P0`` preflight. Listed here so a rename fails
+    # 07-C8.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61): the ``P0`` preflight. Listed here so a rename fails
     # loudly at `prompts check` instead of at Pi invocation, exactly as every other
     # scheduled prompt does.
     "preflight.md",
@@ -60,7 +60,7 @@ REQUIRED_PROMPTS = (
     "review-findings-to-github.md",
     "approve-review-followups.md",
     "fix-next-review-followup.md",
-    # 05-P1.1 (design §17 Z9): ``F5 commit-and-push`` — the one stage of ``fix`` that
+    # 05-P1.1 (docs/specs/08-decisions.md §17 Z9): ``F5 commit-and-push`` — the one stage of ``fix`` that
     # publishes the run's work. Listed here so a rename fails loudly at `prompts check`
     # instead of at Pi invocation, exactly as every other scheduled prompt does.
     "fix-commit.md",
@@ -114,7 +114,7 @@ class ResolvedPrompt:
     origin: str
     #: The override tree's repo-relative label, so ``display`` names the directory the file
     #: really came from: ``aidw/prompts`` at the default location, ``<aidw_dir>/prompts``
-    #: when 07-C2.1's ``aidw.config.yaml`` pointer relocated the convention (design §17
+    #: when 07-C2.1's ``aidw.config.yaml`` pointer relocated the convention (docs/specs/08-decisions.md §17
     #: Z35). Defaulted to the pre-pointer literal so a positional construction is unchanged.
     target_label: str = "/".join(TARGET_PROMPTS_SUBDIR)
 
@@ -146,7 +146,7 @@ def resolved_prompts_dir(
 ) -> Path:
     """``<aidw_dir>/prompts/`` — the §3.6 override tree (may not exist).
 
-    ``aidw_dir`` is 07-C2.1's resolved aidw directory (design §17 Z35): the caller passes
+    ``aidw_dir`` is 07-C2.1's resolved aidw directory (docs/specs/08-decisions.md §17 Z35): the caller passes
     it so an ``aidw.config.yaml`` pointer relocates the shadow tree, and ``None`` keeps the
     pre-pointer ``<target>/aidw/prompts/`` location for every positional caller.
     """
@@ -209,7 +209,7 @@ def _read_text(path: Path) -> str | None:
 
 
 def check_defaults(toolkit_root: Path) -> list[Issue]:
-    """Validate the toolkit's own prompts/scripts (design §7.2).
+    """Validate the toolkit's own prompts/scripts (docs/specs/03-gates-and-prompts.md §7.2).
 
     Behaviour is unchanged from the pre-E7.5 ``check``: required files present, the
     ``.pi/prompts`` sentinel over every ``.md``/``.py``/``.json`` file, the legacy

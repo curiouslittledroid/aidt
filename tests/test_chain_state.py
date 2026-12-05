@@ -1,8 +1,8 @@
-"""Contract tests for the chain record artifact (07-C4.1, ``docs/chain-contract.md`` §8).
+"""Contract tests for the chain record artifact (07-C4.1, ``docs/specs/chain-contract.md`` §8).
 
 These tests are the executable specification of the chain-record half of
 :mod:`aidw.state`, one test per rule the task prompt's requirements 1–8 state, against
-design §§9.1, 9.2, 9.4, 8.6 and §17 Z49/Z50:
+docs/specs/05-run-state.md §§9.1, 9.2, 9.4, docs/specs/04-workflows.md §8.6 and §17 Z49/Z50:
 
 - :func:`aidw.state.create_chain_run` writes
   ``<chains root>/<chain-run-id>/chain.json`` before the first step, carrying the schema
@@ -76,7 +76,7 @@ from aidw.state import (
 #: The five keys the contract's record carries at the top level (§8: the schema version, the
 #: chain name, the chain run id, the resolved inputs, one row per step), plus C6.1's additive
 #: ``branch`` — the run branch ``--resume`` selects on, a key §8 does not name, added at the
-#: same ``schema_version`` (contract §9, design §17 Z63 (a)).
+#: same ``schema_version`` (contract §9, docs/specs/08-decisions.md §17 Z63 (a)).
 TOP_LEVEL_KEYS = {"schema_version", "chain", "chain_run_id", "branch", "inputs", "steps"}
 
 #: §8's ten row fields, plus §3.1's declared workflow name and the additive attempt history.
@@ -175,7 +175,7 @@ def _payload(directory: Path) -> dict[str, Any]:
 def test_create_chain_run_writes_the_record_before_the_first_step(tmp_path: Path) -> None:
     """Req 1/2: the exact persisted field set of a chain named ``task-to-pr``.
 
-    Hand-calculated from ``docs/chain-contract.md`` §8 and §3.1: two steps, two resolved
+    Hand-calculated from ``docs/specs/chain-contract.md`` §8 and §3.1: two steps, two resolved
     inputs, one ``chain.json`` at ``<chains root>/<chain-run-id>/``, each row carrying its
     ``id``/``type``/status, the **declared workflow name** on the ``workflow`` row and
     ``None`` on the ``gate`` row, and every dispatch-only field still unset — ``args``
@@ -320,7 +320,7 @@ def test_a_path_input_is_recorded_as_the_string_it_named(tmp_path: Path) -> None
 
 
 # --------------------------------------------------------------------------- #
-# The run branch and the newest-record lookup (contract §9, design §17 Z63 (a))
+# The run branch and the newest-record lookup (contract §9, docs/specs/08-decisions.md §17 Z63 (a))
 # --------------------------------------------------------------------------- #
 
 
@@ -952,7 +952,7 @@ def test_save_chain_refuses_to_publish_one_chain_run_over_another(tmp_path: Path
 
 
 # --------------------------------------------------------------------------- #
-# planned_chain_run: create_chain_run's no-write sibling (design §9.4)
+# planned_chain_run: create_chain_run's no-write sibling (docs/specs/05-run-state.md §9.4)
 # --------------------------------------------------------------------------- #
 
 
@@ -1121,10 +1121,9 @@ def test_the_section_17_row_records_the_chain_record_choices() -> None:
     is the only place the chosen spelling lives. Pinning it here is what makes a rename of a
     key visible: the dataclasses would otherwise keep matching themselves.
     """
-    design = (toolkit_root() / "design.md").read_text(encoding="utf-8")
-    decisions = design[
-        design.index("## 17. Resolved decisions") : design.index("## 18. Risks")
-    ]
+    decisions = (toolkit_root() / "docs" / "specs" / "08-decisions.md").read_text(
+        encoding="utf-8"
+    )
     rows = [
         line
         for line in decisions.splitlines()

@@ -840,7 +840,7 @@ def test_execute_keeps_the_existing_transient_retry_branch(
 
 
 def test_execute_never_retries_a_provider_error(tmp_path: Path) -> None:
-    """A 402 is exit 0 + empty text; design §10 fails it instead of retrying (trap)."""
+    """A 402 is exit 0 + empty text; docs/specs/05-run-state.md §10 fails it instead of retrying (trap)."""
     result, log = _execute_with_fake_pi(tmp_path, "provider_error")
 
     assert result.exit_code == 0

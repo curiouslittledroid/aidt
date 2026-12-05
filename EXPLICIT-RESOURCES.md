@@ -10,7 +10,7 @@
 > - Implementation plan: [`docs/tasks/01 - Explicit Resources.md`](./docs/tasks/01%20-%20Explicit%20Resources.md)
 > - Sequencing: **after the AIDT migration completes** (`docs/tasks/00 - Extraction.md`,
 >   epics E1 and E9 in particular).
-> - Until then, `design.md` remains authoritative wherever the two disagree, and the
+> - Until then, `docs/specs/` remains authoritative wherever the two disagree, and the
 >   leaks listed in [§1](#1-what-is-true-today-the-problem) are live.
 
 ## 0. The contract in one paragraph
@@ -54,7 +54,7 @@ discovery being on:
 
 Also broken today, and never exercised because no shipped agent sets the field:
 **`mcp_config` maps to `--mcp-config`, which is not a Pi option** (`pi --mcp-config …` →
-`Error: Unknown option: --mcp-config`). `design.md:420-428` (§7.4) documents this as the
+`Error: Unknown option: --mcp-config`). `docs/specs/02-architecture.md §5.4` (§7.4) documents this as the
 mechanism for the AWS MCP server. It cannot work.
 
 ## 2. Why the current flags are not enough
@@ -114,12 +114,12 @@ as the audit trail for what a stage inherited.
 ## 4. Agent config: the only declaration site
 
 All fields already exist in `aidw/config.py` (`AgentConfig`, ~line 88) and in the
-`design.md` §5.1 schema; only `tools` and `prompt_templates` are ever set today. The future
+`docs/specs/02-architecture.md` §5.1 schema; only `tools` and `prompt_templates` are ever set today. The future
 state makes the empty ones meaningful.
 
 | Field | Renders as | Rules |
 |---|---|---|
-| `tools:` | `--tools a,b` (plain-name allowlist) or `--no-tools` | unchanged baselines (`design.md:255-267`); validation tightens ([§5](#5-validation-rules)) |
+| `tools:` | `--tools a,b` (plain-name allowlist) or `--no-tools` | unchanged baselines (`docs/specs/02-architecture.md §4`); validation tightens ([§5](#5-validation-rules)) |
 | `skills:` | repeated `--skill <path>` | resolved relative to the **toolkit root**; directory must contain `SKILL.md` with a `description` |
 | `extensions:` | repeated `--extension <path|builtin:name>` | paths resolved from the toolkit root; `builtin:` names limited to `mcp`, `codemode`, `tool-search`, `llama.cpp` |
 | `prompt_templates:` | repeated `--prompt-template <path>` | stays `[prompts]`; now the **only** registered set |
@@ -177,7 +177,7 @@ trust-gated project file `.pi/mcp.json`, or an extension calling
 `pi.registerMcpServer(name, config)`. There is no `--mcp-config`. Options:
 
 - **A — No MCP (recommended now).** Delete the field, pass `--no-mcp` unconditionally.
-  `design.md:252` already records "No baseline agent enables MCP in v1", and no shipped
+  `docs/specs/02-architecture.md §4` already records "No baseline agent enables MCP in v1", and no shipped
   agent needs it. `--tools` then becomes a genuinely strict allowlist by construction.
 - **B — A bundled registrar extension.** `aidt/extensions/aidw-mcp.ts` reads the declared
   config path from an env var (e.g. `AIDW_MCP_CONFIG`, set by `build_env`) and calls
@@ -202,7 +202,7 @@ unreachable (`hidden`).
 | Situation | Model can call | Note |
 |---|---|---|
 | `--tools read,bash` + `--no-mcp` + `--exclude-tools 'mcp__*'` | exactly `read`, `bash` | the future default for reviewers |
-| `--tools read,bash` alone | `read`, `bash`, **plus any `direct`-exposure MCP tool** | the hole `design.md:250` currently claims does not exist |
+| `--tools read,bash` alone | `read`, `bash`, **plus any `direct`-exposure MCP tool** | the hole `docs/specs/02-architecture.md §4` currently claims does not exist |
 | `--tools read,codemode` | `read`, `codemode` (which can call every MCP tool indirectly) | codemode is a built-in *extension*; `-ne` disables it |
 | `--no-tools` | nothing (built-in, extension, custom and MCP) | used when `tools:` is empty |
 
@@ -225,7 +225,7 @@ This has a concrete consequence for the prompt templates that reach outside the 
 `/Users/phil/.pi/agent/skills/archify/bin/archify.mjs` (24 references across `prompts/`),
 and `aidw/doctor.py:243` checks that machine-local path. Either archify is vendored and
 declared on `implementer` (the agent that owns `/update-architecture`, per
-`design.md:312`), or it is recorded as a documented, doctor-checked exception. Silently
+`docs/specs/02-architecture.md §5.1`), or it is recorded as a documented, doctor-checked exception. Silently
 depending on a user-level skill while claiming config is the only source is the one outcome
 to avoid.
 
@@ -270,7 +270,7 @@ Running against `~/mythical-forge` (a trusted repo with a `.pi/` tree and an `AG
 | D2 | Vendor archify into the toolkit, or keep it a documented machine-local dependency? | vendor, and declare it on `implementer` |
 | D3 | Pin sessions with `--session-dir <run dir>` as well? | yes; it also stops a target's `sessionDir` from mattering |
 | D4 | Do declared resources ever live outside the toolkit root? | no — validation rule 4 |
-| D5 | Should the target repo's `AGENTS.md` remain unconditional, or per-agent? | unconditional (matches `design.md` §5.5) |
+| D5 | Should the target repo's `AGENTS.md` remain unconditional, or per-agent? | unconditional (matches `docs/specs/02-architecture.md` §5.5) |
 | D6 | Record the assembly order of target `AGENTS.md` vs AIDW `agents_md` and document precedence | record empirically; treat `agents_md` as the operating contract |
 
 ## 11. Evidence appendix (as of 2026-10-26)

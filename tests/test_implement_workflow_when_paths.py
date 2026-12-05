@@ -3,8 +3,7 @@
 The pure path-gate rule and its seeded property, the change-set resolution that
 decides I3, the undeclared/unresolvable cases, and the conventions reaching I3.
 
-Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (design
-§15, Z23(c)): relocation only, no test body changed — same collected test count."""
+Split out of ``tests/test_implement_workflow.py`` by area in 06-M1.3 (docs/specs/07-quality.md §15, Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 
@@ -512,7 +511,7 @@ def test_a_target_conventions_declaration_reaches_the_rendered_i3_prompt(
         "\n"
         "## Traceability artefacts\n"
         "\n"
-        "This repo keeps them in `design.md` §17 and `docs/workflow-stages.md`.\n"
+        "This repo keeps them in `docs/specs/08-decisions.md` §17 and `docs/specs/workflow-stages.md`.\n"
         "The roadmap is not one of them; `/update-roadmap` owns it.\n"
         "\n"
         f"{I3_CONVENTIONS_SENTINEL}\n",

@@ -3,7 +3,7 @@
 > How a version bump becomes an installable release (D9) and how a target repo pins one
 > (D10, EXTRACTION.md §3.11). The install forms live in
 > [`README.md` §Install](../README.md#install); the target-repo config field contract lives in
-> [`docs/target-repo-config.md`](./target-repo-config.md). This document is the **release
+> [`docs/specs/target-repo-config.md`](./specs/target-repo-config.md). This document is the **release
 > process** only — it does not restate either, so there is nothing here to drift.
 
 Two names, as everywhere in this repository: the repository and distribution are **`aidt`**, the
@@ -209,7 +209,7 @@ requires_toolkit: ">=0.1.0"
   toolkit release, so it is not the version pin and changing it is not an upgrade. Both rules are
   evaluated in `check_compatibility`, and a config can violate both.
 - Every field, default, and the "Unset, not defaulted" rule for these two keys live in
-  [`docs/target-repo-config.md`](./target-repo-config.md#top-level) — read it there; this
+  [`docs/specs/target-repo-config.md`](./specs/target-repo-config.md#top-level) — read it there; this
   document does not copy the table.
 
 **The refusal.** When the specifier is unsatisfied or unparseable, the toolkit refuses to run
@@ -261,7 +261,7 @@ carry.
 ## Related documents
 
 - [`README.md` §Install](../README.md#install) — the operator-facing install forms.
-- [`docs/target-repo-config.md`](./target-repo-config.md) — `schema_version`, `requires_toolkit`
+- [`docs/specs/target-repo-config.md`](./specs/target-repo-config.md) — `schema_version`, `requires_toolkit`
   and every other config field.
 - [`docs/migration/EXTRACTION.md`](./migration/EXTRACTION.md) §3.11 (version and compatibility,
   D10), §2 (locked decisions: D8 the verbatim tag, D9 distribution, D10 the version pin), §3.12

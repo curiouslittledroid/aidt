@@ -1,4 +1,4 @@
-"""Human-in-the-loop gates (design §6).
+"""Human-in-the-loop gates (docs/specs/03-gates-and-prompts.md §6).
 
 Every gate is skippable. ``--yes`` approves all gates in a run; ``--skip-gates name``
 skips specific gates; ``--deny-gates name`` refuses specific gates even when another

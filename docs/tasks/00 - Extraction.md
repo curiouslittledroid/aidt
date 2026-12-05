@@ -15,8 +15,8 @@
   - Done when: `diff -r <source>/aidt <new-repo> -x .venv -x runs -x __pycache__ -x .pytest_cache` is empty and the tag exists. (A `git diff` against `<source-sha>:aidt` will *not* be empty — the copy is flattened, per §5.2.)
 
 - [x] **E0.3. Repo skeleton (file moves only)**
-  Move `aidw-initial-prompt*.md` to `docs/history/`; create `docs/roadmap-format.md`,
-  `docs/target-repo-config.md`, `docs/schema/`, `fixtures/` and `docs/migration/` placeholders;
+  Move `aidw-initial-prompt*.md` to `docs/history/`; create `docs/specs/roadmap-format.md`,
+  `docs/specs/target-repo-config.md`, `docs/schema/`, `fixtures/` and `docs/migration/` placeholders;
   move this document to `docs/migration/EXTRACTION.md`. No code behaviour changes.
   - Deliverable: the §3.12 directory layout, with placeholders for docs written later.
   - Done when: `git status` shows additions and renames only, and no Python file is modified.
@@ -212,7 +212,7 @@
   (`git.current_branch` must equal the PR head), so it refuses with `current branch `main` is not
   the PR head` whenever the task branch lives in a sibling worktree — `aidw run prompt-to-fix`
   therefore stopped at its review stage with `chain stopped: `review` exited 4` on every worktree
-  run. Resolve the head's worktree and review there (design §8.3, decision K1).
+  run. Resolve the head's worktree and review there (docs/specs/04-workflows.md §8.3, decision K1).
   - Deliverable: `review` locates the PR-head worktree, re-resolves the target and agents against
     it, keys the run lock and `state.json`'s `repo_root` on it, and refuses (exit 4) with the
     `git worktree add` command when it is missing; a single checkout still reviews in place.
@@ -224,7 +224,7 @@
   An `Approve` review publishes no follow-ups, so the PR has no review-follow-up parent issue —
   but `aidw run prompt-to-fix` still auto-approved `approve-followups` and ran `fix`, whose entry
   stage failed closed with `could not read approval state (approve --dry-run exit 2): No
-  review-follow-up parent issue found`, turning an approving review into a red run (design §8.6,
+  review-follow-up parent issue found`, turning an approving review into a red run (docs/specs/04-workflows.md §8.6,
   decision I2).
   - Deliverable: `review` records `pr.followups_published` in its run state on both successful
     exits, and `prompt-to-fix`/`review-and-fix` read it after the review stage: only when no
@@ -238,7 +238,7 @@
 
 - [x] **E3.1. Schema, loader, validation**
   `aidw/config.py` (or a new `aidw/target_config.py`) defines the §3.4 schema as dataclasses, plus
-  `docs/schema/aidw-config.schema.json`. YAML (D11). Unknown keys are an error, not ignored.
+  `docs/specs/aidw-config.schema.json`. YAML (D11). Unknown keys are an error, not ignored.
   - Deliverable: loader + schema + round-trip tests.
   - Done when: valid configs load; unknown keys, wrong types and bad enum values fail with the offending path in the message.
 
@@ -264,7 +264,7 @@
   - Done when: a malformed config fails doctor with the field path, and a missing config passes with "defaults".
 
 - [x] **E3.6. Document the config contract**
-  `docs/target-repo-config.md`: every field, its default, its effect, the override precedence, and a
+  `docs/specs/target-repo-config.md`: every field, its default, its effect, the override precedence, and a
   worked Minimal / Typical / Full example.
   - Deliverable: the doc.
   - Done when: a reader can write a correct config for a new repo without reading the code.
@@ -383,12 +383,12 @@
   Today `test` (I2), `record` (I5) and the implementer each run the full suite against the same tree, and `record` re-runs subsets to fill its own rows — roughly 1000s of duplicated work in one E1.6 run. Record the gated tree identity alongside each gate outcome, and let a later stage in the same run cite that outcome for the same tree instead of re-running it. This deliberately narrows the record prompt's "never copy numbers from an earlier run": a same-run, same-tree outcome is evidence, not a stale number, and it must be cited with its origin (stage, command, timestamp). Differing trees always re-run. Depends on the identity recording in E8.2; if E8.2 has not landed, hash `HEAD` plus the working-tree state as the interim identity.
   - Deliverable: gate-outcome recording in state plus the reuse rule and tests.
   - Done when: a run whose `test` stage gated tree `T` performs no second full-suite run for `T` in `record`, the recorded row still carries real numbers with their origin, and a changed tree forces a fresh run.
-  - Progress: `aidw gate run|list`, content tree identity (R16 — content, not the `HEAD`-plus-worktree interim, because `/pr` commits the tree it gated), the declared gate scope (R18 — without it the document-writing stages defeat reuse), `gate_outcomes` in run state under the existing schema version, `AIDW_RUN_ID`/`AIDW_STAGE` in the stage environment, and the gate idiom in the four implement-chain prompts are in. **The recording did not survive a stage boundary**: every `state.json` in the state root showed `gate_outcomes: []`, because the workflow's `save()` rewrote the file from the `RunState` it loaded at `create_run` and dropped what the agent's `aidw gate run` subprocess had appended — the reason no citation ever crossed a stage and `pr` re-bought the suite `record` had passed. H0.1 (`docs/tasks/03 - Stage resilience.md`) closes that gap: mechanism (b) in design §17 T1, outcomes merged on write under `<run_dir>/state.json.lock` and published with `os.replace`. Still open: the same idiom in `fix-next-review-followup.md`, an end-to-end reuse check against a real run, and E7.2's de-naming of `pr.md`'s stack table and default `--ignore` list (R17/R18).
+  - Progress: `aidw gate run|list`, content tree identity (R16 — content, not the `HEAD`-plus-worktree interim, because `/pr` commits the tree it gated), the declared gate scope (R18 — without it the document-writing stages defeat reuse), `gate_outcomes` in run state under the existing schema version, `AIDW_RUN_ID`/`AIDW_STAGE` in the stage environment, and the gate idiom in the four implement-chain prompts are in. **The recording did not survive a stage boundary**: every `state.json` in the state root showed `gate_outcomes: []`, because the workflow's `save()` rewrote the file from the `RunState` it loaded at `create_run` and dropped what the agent's `aidw gate run` subprocess had appended — the reason no citation ever crossed a stage and `pr` re-bought the suite `record` had passed. H0.1 (`docs/tasks/03 - Stage resilience.md`) closes that gap: mechanism (b) in docs/specs/08-decisions.md §17 T1, outcomes merged on write under `<run_dir>/state.json.lock` and published with `os.replace`. Still open: the same idiom in `fix-next-review-followup.md`, an end-to-end reuse check against a real run, and E7.2's de-naming of `pr.md`'s stack table and default `--ignore` list (R17/R18).
 
 ## Epic E5: Roadmap as an AIDT-owned format (D6, D15)
 
 - [x] **E5.1. Write the format contract**
-  `docs/roadmap-format.md`: the required heading/entry structure, the ids, `Done when`, optional
+  `docs/specs/roadmap-format.md`: the required heading/entry structure, the ids, `Done when`, optional
   `Tests:`/citations, and a complete worked example. Mythical Forge's `docs/tasks/*.md` is the
   reference implementation.
   - Deliverable: the doc, with the worked example taken from the prefixed baseline.
@@ -407,7 +407,7 @@
   - Done when: each malformed case names the file, line and rule.
 
 - [x] **E5.4. Promote the canonical example**
-  Move the `tests/test_roadmap.py` inline fixture into `docs/roadmap-format.md` and keep the test
+  Move the `tests/test_roadmap.py` inline fixture into `docs/specs/roadmap-format.md` and keep the test
   reading it, so doc and parser cannot drift.
   - Deliverable: single-source example.
   - Done when: editing the doc to be invalid fails the test suite.
@@ -434,7 +434,7 @@
   - Done when: changing any frozen value in Mythical Forge's config fails this test.
 
 - [x] **E6.4. Document the freeze**
-  Explain in `docs/target-repo-config.md` why these values are config-with-frozen-defaults, and what a
+  Explain in `docs/specs/target-repo-config.md` why these values are config-with-frozen-defaults, and what a
   rename would break (orphaned parents, duplicate issue creation).
   - Deliverable: documentation.
   - Done when: the migration risk is stated where a config editor will read it.
@@ -551,7 +551,7 @@
 
 ## Epic E9: Documentation
 
-- [x] **E9.1. Rewrite `design.md`**
+- [x] **E9.1. Rewrite the design of record (`docs/specs/`)**
   Two-root model, worktree model, config and stage contracts, frozen GitHub contracts, state
   locations, distribution. Replace D4/F1–F6/E4 and the `aidt/` layout tree; keep the design-of-record
   tone.
@@ -559,7 +559,7 @@
   - Done when: no section describes the toolkit as living inside a product repo.
 
 - [x] **E9.2. Write the two contract docs**
-  `docs/target-repo-config.md` (E3.6) and `docs/roadmap-format.md` (E5.1).
+  `docs/specs/target-repo-config.md` (E3.6) and `docs/specs/roadmap-format.md` (E5.1).
   - Deliverable: both docs complete and cross-linked from the README.
   - Done when: both examples validate against the shipped schema/parser.
   - Notes: reconciliation pass, not a rewrite — both docs already existed and already validated. No
@@ -594,5 +594,5 @@
     document rewrite plus one drift-proof test. The traceability evidence is
     `tests/test_readme_doc.py` (14 tests: the stale-marker sweep, the operator quickstart, the
     `aidw/` dual-role note, the stale-`gh` and worktree-layout troubleshooting rows, the
-    design.md §3 layout, the three contract-doc links, and a seeded property run at
+    docs/specs/01-overview.md §3 layout, the three contract-doc links, and a seeded property run at
     `README_PROPERTY_SEED = 9401` / `README_PROPERTY_RUNS = 40`).

@@ -6,13 +6,13 @@ behind the four config refusals it shares: a validation ``ERROR`` or a
 not load, and a declared-stage setting that does not resolve are each stderr + **exit 2**
 before any run state, in ``--dry-run`` included. Before 06-M1.4 that ladder was inlined in
 all five orchestrators (`prompt`, `implement`, `review`, `fix`, `approve`); it now lives
-once here (design §17 Z23(b)) so the five can never drift apart.
+once here (docs/specs/08-decisions.md §17 Z23(b)) so the five can never drift apart.
 
 The ladder's rungs, **in code order** (not the roadmap's shorthand arrow):
 
 1. :func:`aidw.target_config.resolve_workflow_config` — config ``ERROR``s and the
    version/compatibility refusal, then :func:`aidw.target_config.ConfigOverrides`
-   (``aidw prompt``'s ``--max-revisions``, design §12/H8) applied to the resolution;
+   (``aidw prompt``'s ``--max-revisions``, docs/specs/06-configuration.md §12/H8) applied to the resolution;
 2. :func:`aidw.stage_registry.validate_stage_list` — only when the
    ``workflows.<workflow>.stages`` entry is **declared** (``source == "config"``), because
    an undeclared list plans the registry defaults unchanged while an explicit ``stages: []``
@@ -59,7 +59,7 @@ from aidw.target_config import (
     resolve_workflow_config,
 )
 
-#: The ladder's rungs, in the order the code runs them (design §8, §12.1). The names are
+#: The ladder's rungs, in the order the code runs them (docs/specs/04-workflows.md §8, docs/specs/06-configuration.md §12.1). The names are
 #: the ``stop_after``/``resume`` vocabulary; never reorder them.
 RUNG_CONFIG = "config"
 RUNG_STAGE_LIST = "stage-list"
@@ -137,7 +137,7 @@ def run_preflight(
     stop_after: str | None = None,
     resume: PreflightResult | None = None,
 ) -> PreflightResult:
-    """Run the shared preflight ladder for ``workflow`` (design §8, §12.1; 06-M1.4).
+    """Run the shared preflight ladder for ``workflow`` (docs/specs/04-workflows.md §8, docs/specs/06-configuration.md §12.1; 06-M1.4).
 
     Refusals keep their code order, and each one is ``(2, format_issues(...))``: the two
     config refusals from :func:`aidw.target_config.resolve_workflow_config`, then a
@@ -153,7 +153,7 @@ def run_preflight(
     against the located worktree root, not ``repo_root``.
 
     ``overrides`` is the per-invocation resolve override (``aidw prompt``'s
-    ``--max-revisions``, design §12/H8); the other four workflows pass none.
+    ``--max-revisions``, docs/specs/06-configuration.md §12/H8); the other four workflows pass none.
 
     ``stop_after`` runs the ladder up to and including the named rung and returns.
     ``resume`` continues from the rung after ``previous.ran_through``, reusing its resolved

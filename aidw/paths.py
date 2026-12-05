@@ -1,6 +1,6 @@
 """Path and repository-root helpers.
 
-AIDW must run from any working directory (design §12 / decision F6) and resolves every
+AIDW must run from any working directory (docs/specs/06-configuration.md §12 / decision F6) and resolves every
 path internally as an absolute path. Two independent roots exist:
 
 * the **toolkit root** — where this package, its default prompts, agent configs and
@@ -17,8 +17,7 @@ root, never into the toolkit root or the target working tree.
 
 07-C2.1 adds the **aidw directory** resolution beside :meth:`TargetRepo.resolve`:
 :func:`resolve_aidw_dir` reads the optional ``<target>/aidw.config.yaml`` pointer and
-returns the directory that holds the target repo's whole tracked convention (design
-§12.1/§17 Z35, ``docs/chain-contract.md`` §2.1). It is deliberately a leaf: this module
+returns the directory that holds the target repo's whole tracked convention (docs/specs/06-configuration.md §12.1, docs/specs/08-decisions.md §17 Z35, ``docs/specs/chain-contract.md`` §2.1). It is deliberately a leaf: this module
 imports no other ``aidw`` module, so every consumer may resolve the directory without a
 cycle (``aidw/target_config.py`` composes ``<aidw_dir>/config.yaml`` from it).
 """
@@ -224,22 +223,22 @@ class TargetRepo:
 # The aidw directory: the optional `aidw.config.yaml` pointer (07-C2.1)
 # ---------------------------------------------------------------------------
 
-#: The optional pointer file at the **target root** (design §17 Z35; task 07-C2.1). It is a
+#: The optional pointer file at the **target root** (docs/specs/08-decisions.md §17 Z35; task 07-C2.1). It is a
 #: one-key file on purpose: a pointer that could grow keys would become a second config.
 AIDW_POINTER_FILENAME = "aidw.config.yaml"
 
 #: The pointer's **only** accepted key: a repo-relative (or absolute) directory that
 #: relocates the whole ``aidw/`` convention — config, ``prompts/``, ``conventions.md`` and
-#: the default ``agent-configs/`` (``docs/chain-contract.md`` §2.1).
+#: the default ``agent-configs/`` (``docs/specs/chain-contract.md`` §2.1).
 AIDW_DIR_KEY = "aidw_dir"
 
 #: Where the tracked convention lives when no pointer relocates it (EXTRACTION.md §3.4).
 AIDW_DIR_DEFAULTNAME = "aidw"
 
 #: The three provenance labels shared by the aidw-directory and config-path resolutions,
-#: and the only ones (``docs/chain-contract.md`` §2.1). ``aidw doctor`` renders
+#: and the only ones (``docs/specs/chain-contract.md`` §2.1). ``aidw doctor`` renders
 #: ``pointer``/``default``/``absent`` verbatim, so they are constants here rather than
-#: literals at each render site (design §17 Z35, task 07-C2.1 requirement 6).
+#: literals at each render site (docs/specs/08-decisions.md §17 Z35, task 07-C2.1 requirement 6).
 PROVENANCE_POINTER = "pointer"
 PROVENANCE_DEFAULT = "default"
 PROVENANCE_ABSENT = "absent"
@@ -259,7 +258,7 @@ def _yaml_type_name(value: Any) -> str:
 
 @dataclass(frozen=True)
 class AidwDir:
-    """The resolved aidw directory and how it was decided (07-C2.1, design §17 Z35).
+    """The resolved aidw directory and how it was decided (07-C2.1, docs/specs/08-decisions.md §17 Z35).
 
     ``path`` is the directory the target repo's whole tracked convention lives in:
     ``<target>/aidw`` with no pointer, ``<target>/<aidw_dir>`` (or the absolute directory
@@ -271,7 +270,7 @@ class AidwDir:
     ``aidw_dir``, declares a non-string ``aidw_dir``, or names a directory that is absent
     or not a directory. They stay plain **strings** because this module imports no other
     ``aidw`` module; ``aidw/target_config.py:resolve_config_path`` turns each into an
-    ``ERROR`` :class:`aidw.config.Issue` and returns it — never raises (design §10).
+    ``ERROR`` :class:`aidw.config.Issue` and returns it — never raises (docs/specs/05-run-state.md §10).
 
     A non-empty ``problems`` means ``path`` is *not* usable for resolution: a caller must
     refuse rather than fall back to ``<target>/aidw`` (Z35's no-fallback rule). ``path``
@@ -288,7 +287,7 @@ class AidwDir:
         return self.pointer is not None
 
     def usable_path(self) -> Path | None:
-        """``path`` when it may be used, else ``None`` (07-C2.1 req 3, design §17 Z35).
+        """``path`` when it may be used, else ``None`` (07-C2.1 req 3, docs/specs/08-decisions.md §17 Z35).
 
         The one expression of the rule above, so no consumer has to remember the
         ``problems`` test itself: a malformed pointer resolves **no** directory, and a
@@ -303,7 +302,7 @@ def resolve_aidw_dir(target_root: Path) -> AidwDir:
     """Resolve ``target_root``'s aidw directory through the optional root pointer.
 
     The pointer is ``<target>/aidw.config.yaml`` and its single key is ``aidw_dir``
-    (design §17 Z35, ``docs/chain-contract.md`` §2.1). Resolution is deliberately
+    (docs/specs/08-decisions.md §17 Z35, ``docs/specs/chain-contract.md`` §2.1). Resolution is deliberately
     fail-closed with **no fallback**:
 
     * no pointer file → ``<target>/aidw`` (the §3.4 layout), ``pointer=None``;
@@ -380,7 +379,7 @@ def resolve_aidw_dir(target_root: Path) -> AidwDir:
             f"`{AIDW_DIR_KEY}: {value}` in `{pointer}` names the aidw directory "
             f"{aidw_dir}, which {state}; create it with its `config.yaml`, or remove "
             f"`{AIDW_DIR_KEY}` from `{pointer}` to use {default_dir} — there is no "
-            "fallback to the default location (design §17 Z35)",
+            "fallback to the default location (docs/specs/08-decisions.md §17 Z35)",
             path=aidw_dir,
         )
 
@@ -388,7 +387,7 @@ def resolve_aidw_dir(target_root: Path) -> AidwDir:
 
 
 #: Environment variable naming the **target repo root** to a ``script`` chain step
-#: (``docs/chain-contract.md`` §3.3, design §17 Z58). One of the four names in
+#: (``docs/specs/chain-contract.md`` §3.3, docs/specs/08-decisions.md §17 Z58). One of the four names in
 #: :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`, and the constant the chain engine uses so
 #: the two spellings cannot drift. Its value is the **control worktree** (``TargetRepo.root``),
 #: constant for the whole chain: repo identity, never the execution directory — the step's own
@@ -399,7 +398,7 @@ REPO_ROOT_ENV_VAR = "AIDW_REPO_ROOT"
 #: ``prompts/scripts`` directory (EXTRACTION.md §3.6). Prompt-invoked helpers such as
 #: ``review_followup.py`` resolve through it, because a path relative to the stage's
 #: working directory would point inside the *target* repository, not the toolkit. A
-#: ``script`` chain step receives the same value (design §17 Z58), so one name never means
+#: ``script`` chain step receives the same value (docs/specs/08-decisions.md §17 Z58), so one name never means
 #: two directories.
 SCRIPTS_DIR_ENV_VAR = "AIDW_SCRIPTS_DIR"
 
@@ -422,7 +421,7 @@ REVIEW_FOLLOWUP_CONFIG_ENV_VAR = "AIDW_REVIEW_FOLLOWUP_CONFIG"
 #: means nothing is recorded; the gate still runs. A ``script`` chain step receives the
 #: **chain** run id under this name — the one identity naming a record that exists — so an
 #: ``aidw gate run`` inside it fails loud rather than recording against a phantom run
-#: (design §17 Z58).
+#: (docs/specs/08-decisions.md §17 Z58).
 RUN_ID_ENV_VAR = "AIDW_RUN_ID"
 STAGE_ENV_VAR = "AIDW_STAGE"
 
@@ -488,7 +487,7 @@ class ToolkitPaths:
 #: read as the **pre-slug base** (:func:`_state_base` returns it; the ``<repo_slug>``
 #: component is appended by the caller), so a ``script`` chain step receives
 #: ``workspace.state_root.parent`` — never the slugged ``state_root``, which a nested
-#: ``aidw`` invocation would resolve as ``<base>/<slug>/<slug>`` (design §17 Z58).
+#: ``aidw`` invocation would resolve as ``<base>/<slug>/<slug>`` (docs/specs/08-decisions.md §17 Z58).
 STATE_DIR_ENV_VAR = "AIDW_STATE_DIR"
 
 #: Fallback slug when even the workspace-root basename is empty (filesystem root).

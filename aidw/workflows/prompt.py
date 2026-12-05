@@ -1,8 +1,8 @@
-"""``aidw prompt`` — task prompt generation and review (design §8.1).
+"""``aidw prompt`` — task prompt generation and review (docs/specs/04-workflows.md §8.1).
 
 Stages:
 
-0. ``preflight``        — agent ``preflight`` (07-C8.2, design §17 Z61) runs **before** branch
+0. ``preflight``        — agent ``preflight`` (07-C8.2, docs/specs/08-decisions.md §17 Z61) runs **before** branch
                           setup and **before** ``create_run``, in the control worktree, as the
                           preflight ladder's last rung: it reads the roadmap entry plus every
                           spec section the entry cites (the ``P2`` evidence bundle's own
@@ -26,7 +26,7 @@ Stages:
                           prompt gets a ``budget:`` count line, an over-budget prompt warns
                           and names its longest requirement, and ``--strict`` refuses
                           (exit 1, ``FAILED``, no gate) before the review loop (L5.3,
-                          design §8.1/§14).
+                          docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §14).
 2. ``task-review-N``    — agent ``task-reviewer`` reviews the prompt (read-only); N starts at 1.
                           Every round receives a pointer to its own evidence bundle
                           (``<run_dir>/stages/<stage>.evidence.md``, L2.4); rounds 2+ also
@@ -53,7 +53,7 @@ Stages:
                           records that gate (``decision`` stays ``approved``/``denied``)
                           with a per-round ``key=value`` summary in ``detail``, writes
                           the same summary to ``run.log`` and stdout, and prints one
-                          per-round findings/fixes line (L4.2, design §9.2/§9.3).
+                          per-round findings/fixes line (L4.2, docs/specs/05-run-state.md §§9.2, 9.3).
                           Verdict-less exits record no gate and no summary.
 
 A real run requires the configured base branch (``repo.base_branch``) checked out in the
@@ -74,16 +74,16 @@ a usage error (exit 2) and a git refusal is exit 4, both before any stage or run
 (``git.add_worktree`` returns ``None`` for an already-checked-out branch), so a located
 worktree is reused: a resume always proceeds in the failed run's own tree, while a fresh
 re-run reuses it only when it is clean and otherwise refuses (exit 4) printing the two
-commands that clear it (H1.2, design §8.1/§13).
+commands that clear it (H1.2, docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §13).
 A ``--dry-run`` plans the stages without those preconditions, reports the incomplete
 predecessors and the planned ``worktree add``, and never touches the network or creates a
 worktree.
 
-Resumability (H1.2, design §9.4) mirrors ``aidw implement``: ``--resume`` reads the latest
+Resumability (H1.2, docs/specs/05-run-state.md §9.4) mirrors ``aidw implement``: ``--resume`` reads the latest
 **prompt** run for the derived branch, prints its completed stages and confirms before
 continuing; ``--from <stage>`` re-runs that stage and everything after it. A failed run
 stamps ``state.resume.next_stage`` at every ``return 1`` site and a run that succeeds clears
-it; a *blocked* run records none (design §9.3). A resume keeps
+it; a *blocked* run records none (docs/specs/05-run-state.md §9.3). A resume keeps
 the run's single id and appends to the same ``state``: the loop's in-memory counters are
 reconstructed from the recorded stage records (``review_index``/``revisions`` from the stage
 names, each round's fix batch re-parsed from that round's recorded review ``.out.txt``), so
@@ -91,7 +91,7 @@ no author or review stage is re-run to recover them and no ``FixBatch`` or basel
 fabricated. ``--dry-run`` always plans the fresh author + ``task-review-1`` baseline — never
 a resumed plan — exactly as ``implement.py`` layers the same flags.
 
-A **blocked** run's forward path is H1.3's, scoped by the shape of the block (design §9.4).
+A **blocked** run's forward path is H1.3's, scoped by the shape of the block (docs/specs/05-run-state.md §9.4).
 A *review-loop* block — a blocked run holding the loop's own `denied`
 ``approve-task-prompt`` gate (``mechanism == "review-loop"``: the terminal `Request
 changes`, a `Blocked` verdict, or M2's approve-with-blocking-findings) — continues with
@@ -103,7 +103,7 @@ An author-``blocked:`` run, a human-gate denial, and the two **classification** 
 could take, so ``--resume`` keeps H1.2's exit-3 refusal naming the recorded reason.
 ``--from-prompt <path>`` is either shape's path: it copies the operator's content into the
 canonical prompt path (refusing exit 4 when the blocked run left uncommitted edits there,
-design §13), records its provenance in ``state.task["from_prompt"]``, and re-runs the review
+docs/specs/06-configuration.md §13), records its provenance in ``state.task["from_prompt"]``, and re-runs the review
 loop from ``task-review-1`` under the resolved ``max_revisions``. A blocked continuation whose
 task worktree is gone refuses exit 4 naming the run, the missing worktree and the re-author
 command; it never re-authors silently.
@@ -111,7 +111,7 @@ Before any of that — and regardless of ``--dry-run`` — the target repo's
 ``<target>/aidw/config.yaml`` is loaded and resolved (E3.2): its ``max_revisions`` is the
 budget under the CLI flag, and a config carrying validation ERRORs refuses with
 ``format_issues`` on stderr and exit 2 rather than silently resolving to
-``DEFAULT_MAX_REVISIONS`` (design §12, H8; EXTRACTION.md §3.4). A config this toolkit
+``DEFAULT_MAX_REVISIONS`` (docs/specs/06-configuration.md §12, H8; EXTRACTION.md §3.4). A config this toolkit
 cannot *understand* refuses at the same site and with the same contract (E3.3, D10):
 :func:`aidw.target_config.check_compatibility` reports a ``schema_version`` newer than
 ``SUPPORTED_SCHEMA_VERSION`` or an unsatisfied ``requires_toolkit`` pin, and the issues go
@@ -135,7 +135,7 @@ fallback and no agent-side improvisation.
 When the author's first output line is ``blocked: <reason>`` the run ends ``blocked``
 (exit 3) with the reason in the run log and on stderr; the created task worktree and any
 uncommitted change under ``docs/task-prompts/`` in it are reported, never repaired
-(design §13, L1.3).
+(docs/specs/06-configuration.md §13, L1.3).
 The approval gate is off by default; pass ``--require-approval`` to pause for a human decision.
 
 The run lock (``aidw.lock``, EXTRACTION.md §3.2/§3.10) is keyed on the **task worktree**
@@ -145,7 +145,7 @@ the failed invocation held. It is therefore the same key a concurrent
 ``implement``/``fix``/``review``/``approve`` started in that worktree takes. A dry run
 locates and creates no worktree, so it locks the control worktree it plans against.
 
-The body is a phase pipeline (06-M1.9, design §17 Z23(a)): :func:`run` is a short driver
+The body is a phase pipeline (06-M1.9, docs/specs/08-decisions.md §17 Z23(a)): :func:`run` is a short driver
 that sequences named module-level ``_phase_*`` functions, each with its own docstring and
 line budget, and the revision loop's body lives in :func:`_revise_once` — a
 ``Continue|Stop`` mini-driver over named round phases. The hoisted helpers the pipeline
@@ -178,7 +178,7 @@ from aidw.findings import (
     _finding_text_block,
     SPEC_GAP,
     # X2.1: the M2 stop speaks the same label the delta brief asks for and the parser reads,
-    # and reports how many blocking findings carry no parsed verdict (design §8.1, §17 Z25).
+    # and reports how many blocking findings carry no parsed verdict (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25).
     RESOLUTION_LABEL,
     findings_summary,
     finding_title,
@@ -190,7 +190,7 @@ from aidw.gates import GateOutcome, decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 # ``_gates_section`` and ``resolved_gate_block`` are the single gate-list definitions in
-# ``aidw.prompts`` (C1.2/C1.3, design §7.3 steps 4-5), so this reader, the stage-prompt
+# ``aidw.prompts`` (C1.2/C1.3, docs/specs/03-gates-and-prompts.md §7.3 steps 4-5), so this reader, the stage-prompt
 # injection and ``aidw doctor`` cannot drift on the heading set, the resolution order or the
 # comparison. ``_gates_section`` is a re-exported shim: the symbol moved to ``aidw.prompts``
 # and existing callers/tests keep importing it from here.
@@ -201,7 +201,7 @@ from aidw.prompts import (
 from aidw.report import empty_final_message_error, print_stage
 from aidw.roadmap import DONE_RE, TASK_RE, RoadmapTask, find_task, load_tasks
 from aidw.runner import StageSpec, plan_stages, run_stage
-# G1.3's filename rule lives in the non-workflow ``aidw.specs`` (design §4, §17 Z23): the
+# G1.3's filename rule lives in the non-workflow ``aidw.specs`` (docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23): the
 # resolver and ``aidw doctor`` must share one copy, and no CLI inspection may reach into a
 # workflow. Re-exported by this import, so ``prompt_workflow.spec_document_number`` (and
 # ``_spec_document_matches`` below) keep working unchanged.
@@ -248,21 +248,21 @@ from aidw.workflows.preflight import (
 
 GATE = "approve-task-prompt"
 
-#: Gate mechanisms for the two fail-closed classification stops (G1.1, design §8.1). Both
+#: Gate mechanisms for the two fail-closed classification stops (G1.1, docs/specs/04-workflows.md §8.1). Both
 #: are deliberately **not** ``review-loop``: :func:`review_loop_block` keys W1's fix-cycle
 #: ``--resume`` continuation on that mechanism, and handing a spec-gap (or an unclassifiable
 #: review) straight back to the fixer is exactly the behaviour this stop removes.
 SPEC_GAP_MECHANISM = SPEC_GAP
 UNCLASSIFIED_MECHANISM = "unclassified"
 
-#: Remote the base-branch preflight fetches (L1.1, design §8.1). Full ``git fetch origin``
+#: Remote the base-branch preflight fetches (L1.1, docs/specs/04-workflows.md §8.1). Full ``git fetch origin``
 #: keeps ``refs/remotes/origin/<base>`` current; a partial refspec would not.
 REMOTE = "origin"
 
-#: Exit code for a preflight/safety refusal (design §14).
+#: Exit code for a preflight/safety refusal (docs/specs/06-configuration.md §14).
 EXIT_REFUSED = 4
 
-#: The revision budget, and the number of revision slots (design §12).
+#: The revision budget, and the number of revision slots (docs/specs/06-configuration.md §12).
 #: ``max_revisions`` (CLI ``--max-revisions``, default 3): ``max_revisions - 1`` fix batches
 #: run (one stage per blocking finding, one combined stage for the could-fix findings) and
 #: the ``max_revisions``-th review is review-only (the terminal review), so a review is always
@@ -395,7 +395,7 @@ def _brief_diff(
 
 
 # ---------------------------------------------------------------------------
-# Evidence bundle (L2.4, design §8.1; EXTRACTION.md §3.8 / D16)
+# Evidence bundle (L2.4, docs/specs/04-workflows.md §8.1; EXTRACTION.md §3.8 / D16)
 # ---------------------------------------------------------------------------
 
 #: Note for a bundle section whose source could not be read. It is a normal degraded
@@ -957,7 +957,7 @@ def _spec_feasibility_gaps(
 ) -> list[str]:
     """Every cited-spec problem for ``entry``, one gap string per problem (G1.2/G1.3).
 
-    A pure, deterministic, Pi-free preflight for ``aidw prompt`` (design §8.1): it walks
+    A pure, deterministic, Pi-free preflight for ``aidw prompt`` (docs/specs/04-workflows.md §8.1): it walks
     :func:`_cited_specs` in citation order and reports, per cited reference, a file that
     cannot be located uniquely or does not exist, a ``D<nn>`` id no numbered heading names,
     a cited section number no heading carries, and a section with no content. A bare
@@ -970,7 +970,7 @@ def _spec_feasibility_gaps(
     resolved path and its reason.
 
     It never judges *whether* the section contradicts the roadmap or whether a
-    prerequisite's work exists — that is the author's ``blocked:`` job (design §8.1).
+    prerequisite's work exists — that is the author's ``blocked:`` job (docs/specs/04-workflows.md §8.1).
     """
     gaps: list[str] = []
     for cited in _cited_specs(
@@ -1025,7 +1025,7 @@ def _refuse_spec_gaps(
     repo: TargetRepo,
     specs_dir: str | None,
 ) -> None:
-    """Exit-3 refusal naming the entry and every cited-spec gap (G1.2/G1.3, design §8.1/§14).
+    """Exit-3 refusal naming the entry and every cited-spec gap (G1.2/G1.3, docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §14).
 
     Exit 3 is "workflow blocked (needs human)": a missing, unlocatable or empty cited
     section is a spec/roadmap defect only a human can fix, exactly the condition the
@@ -1060,12 +1060,12 @@ def _refuse_spec_gaps(
 
 # ---------------------------------------------------------------------------
 # P0's preflight report — verdict vocabulary, completeness checker, lifecycle
-# (07-C8.2, design §8.1, §17 Z61)
+# (07-C8.2, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61)
 # ---------------------------------------------------------------------------
 
 #: The preflight report's file name (prompt-fixed by 07-C8.2's task prompt). Deliberately
 #: **not** ``preflight.md``: a ``<NAME>.md`` token inside a roadmap entry resolves by unique
-#: basename (roadmap-format.md §8.2, design §17 Z19), and eight
+#: basename (roadmap-format.md §8.2, docs/specs/08-decisions.md §17 Z19), and eight
 #: ``<implementation_results_dir>/*/preflight.md`` reports already exist in this repo, so an
 #: entry spelling its own artifact that way refuses itself at exit 3. The prompt, the
 #: workflow and `prompts/task-prompt.md` share this one literal; entries describe the
@@ -1074,7 +1074,7 @@ PREFLIGHT_REPORT_NAME = "preflight-report.md"
 
 #: The report's verdict vocabulary (requirement 2), read mechanically from a **bare**
 #: ``Verdict:`` declaration line. ``aidw.verdict.parse_verdict`` is deliberately not reused:
-#: its vocabulary is ``Approve``/``Request changes``/``Blocked`` (design §18, M3) and misses
+#: its vocabulary is ``Approve``/``Request changes``/``Blocked`` (docs/specs/09-risks-and-acceptance.md §18, M3) and misses
 #: two of these three values.
 PREFLIGHT_READY = "READY"
 PREFLIGHT_NEEDS_DECISION = "NEEDS A DECISION FIRST"
@@ -1094,7 +1094,7 @@ COVERAGE_BREAK = "⏎"
 #: narrative section after the one thing the checker reads.
 _COVERAGE_HEADING = "## Coverage"
 
-#: ``Verdict: READY`` on a line of its own. M3's rule (design §18) applied to this
+#: ``Verdict: READY`` on a line of its own. M3's rule (docs/specs/09-risks-and-acceptance.md §18) applied to this
 #: vocabulary: only markdown emphasis may surround the label and the value, so a heading, a
 #: code span or a sentence that merely mentions the word is never a declaration.
 _VERDICT_LABEL = "Verdict:"
@@ -1417,7 +1417,7 @@ def _refuse_preflight_gaps(
 
     Exit 3 — never 2 — because the Requirement 4 exit-2 signal is reserved for a *well-formed*
     ``NEEDS A DECISION FIRST``: a malformed report has no trustworthy verdict at all, so it is
-    a human's to fix, exactly like a ``spec-gap`` finding (design §8.1, §14). It is the same
+    a human's to fix, exactly like a ``spec-gap`` finding (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §14). It is the same
     shape as :func:`_refuse_spec_gaps` (Z19), one step later in the same preflight.
     """
     print(
@@ -1463,7 +1463,7 @@ def _refuse_preflight_not_adopted(report_rel: str, error: OSError) -> None:
     in the worktree it runs in, and the run's single commit point commits it with the prompt.
     Continuing after a failed move would commit a prompt whose settled decisions were never in
     the author's worktree and leave the report behind in the control tree — the one state the
-    requirement forbids (design §13's owned-paths rule, §17 Z61).
+    requirement forbids (docs/specs/06-configuration.md §13's owned-paths rule, §17 Z61).
 
     Exit 3, never 2 or 4: the verdict is already read and trusted, so this is not a report
     defect and not a usage error — §14's "workflow blocked (needs human)" is the code for an
@@ -1484,7 +1484,7 @@ def _refuse_preflight_not_adopted(report_rel: str, error: OSError) -> None:
 
 
 def _refuse_preflight_blocked(entry: RoadmapTask, report_rel: str) -> None:
-    """Exit-3 refusal: the preflight reported ``BLOCKED`` (prompt-fixed, design §8.1).
+    """Exit-3 refusal: the preflight reported ``BLOCKED`` (prompt-fixed, docs/specs/04-workflows.md §8.1).
 
     It mirrors the author's own ``blocked:`` report — the run cannot proceed and only a human
     can unblock it — one stage earlier and without spending the author invocation.
@@ -1795,7 +1795,7 @@ def _with_evidence(pointer: str, extra: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Prompt snapshot (L3.3, design §9.1)
+# Prompt snapshot (L3.3, docs/specs/05-run-state.md §9.1)
 # ---------------------------------------------------------------------------
 
 #: Suffix of a fix stage's prompt snapshot. Distinct from the L2.4 ``.evidence.md``
@@ -1884,7 +1884,7 @@ def _resolve_prompt_path(
 
 
 # ---------------------------------------------------------------------------
-# Conciseness budget (L5.3, design §8.1; prompts/task-prompt.md §Conciseness budget)
+# Conciseness budget (L5.3, docs/specs/04-workflows.md §8.1; prompts/task-prompt.md §Conciseness budget)
 # ---------------------------------------------------------------------------
 
 #: A generated task prompt's byte budget. Decimal 15KB = 15000 bytes, matching the
@@ -2029,7 +2029,7 @@ def _check_conciseness(prompt_path: Path, rel: str) -> str | None:
 
 
 #: Directory the author owns. A blocked run reports uncommitted changes here and never
-#: commits or removes them (design §13, L1.3).
+#: commits or removes them (docs/specs/06-configuration.md §13, L1.3).
 _PROMPTS_DIR = "docs/task-prompts"
 
 
@@ -2094,7 +2094,7 @@ def _uncommitted_prompt_paths(repo: Path) -> list[str]:
 
 
 def _report_blocked_leftovers(repo: Path, *, branch: str) -> None:
-    """Report — never repair — what a blocked run left behind (design §13, L1.3).
+    """Report — never repair — what a blocked run left behind (docs/specs/06-configuration.md §13, L1.3).
 
     Branch setup is deterministic Python, so the task worktree always exists on a blocked
     run and is reported unconditionally; the old before/after branch probe is superseded.
@@ -2127,7 +2127,7 @@ def _commit_reviewed_prompt(
 
     The author no longer commits, so this runs once after the review loop, in the task
     worktree, on the branch it already has checked out. It skips when every path it owns is
-    clean. Only owned paths are committed (design §13): the prompt, and — since 07-C8.2's
+    clean. Only owned paths are committed (docs/specs/06-configuration.md §13): the prompt, and — since 07-C8.2's
     requirement 1 — the ``READY`` preflight report, which is ``implementation_results_dir``
     evidence of the same run (the ``I6 pr`` build-results precedent). The report is one
     commit with the prompt on purpose: one run, one reviewable change.
@@ -2146,13 +2146,13 @@ def _commit_reviewed_prompt(
 
 
 def _verify_base_branch(repo: TargetRepo, *, no_fetch: bool) -> int | None:
-    """Fetch and require the base branch to be current (L1.1, design §8.1).
+    """Fetch and require the base branch to be current (L1.1, docs/specs/04-workflows.md §8.1).
 
     Returns :data:`EXIT_REFUSED` when the base branch is provably stale or diverged, else
     ``None``. The fetch outcome is reported as a warning but never decides the verdict on
     its own: the comparison against ``origin/<base>`` (last known refs after a failed
     fetch) is what refuses, so an offline run still catches a stale base. Every message is
-    operator-facing on stderr and carries no credential (design §13).
+    operator-facing on stderr and carries no credential (docs/specs/06-configuration.md §13).
     """
     base = repo.base_branch
     remote_ref = f"{REMOTE}/{base}"
@@ -2229,7 +2229,7 @@ def _verify_base_branch(repo: TargetRepo, *, no_fetch: bool) -> int | None:
 def _incomplete_predecessors(
     entries: list[RoadmapTask], entry: RoadmapTask
 ) -> list[RoadmapTask]:
-    """Earlier, unticked tasks in the target's own roadmap file (L1.2, design §11).
+    """Earlier, unticked tasks in the target's own roadmap file (L1.2, docs/specs/05-run-state.md §11).
 
     Roadmap ordering is the line order within ``RoadmapTask.file``; an epic-id sort is
     not the authority. ``load_tasks`` returns every phase file, so the filter is on the
@@ -2279,7 +2279,7 @@ def _warn_incomplete_predecessors(
     print(_render_predecessors(predecessors), file=sys.stderr)
 
 
-#: One review round's telemetry (L4.2, design §9.2):
+#: One review round's telemetry (L4.2, docs/specs/05-run-state.md §9.2):
 #: ``(review_index, findings_count, fix_stage_count)``.
 ReviewRound = tuple[int, int, int]
 
@@ -2313,7 +2313,7 @@ def _loop_summary(
     rounds: list[ReviewRound],
     unparsed_resolutions: int | None = None,
 ) -> str:
-    """One named ``key=value`` summary of the review loop (L4.2, design §9.2, §9.3).
+    """One named ``key=value`` summary of the review loop (L4.2, docs/specs/05-run-state.md §§9.2, 9.3).
 
     The single source for the gate ``detail``, the ``run.log`` line and the stdout line,
     so the three cannot drift. ``findings``/``fixes`` are the per-round counts joined by
@@ -2323,7 +2323,7 @@ def _loop_summary(
     constant — after L4.1 the terminal review runs no fix stage, so a ``yes`` would prove
     an unreviewed fix shipped.
 
-    ``unparsed_resolutions`` is the M2 stop's only addition (X2.1, design §8.1, §17 Z25): it
+    ``unparsed_resolutions`` is the M2 stop's only addition (X2.1, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25): it
     appends how many blocking findings carried no parsed ``Verdict on this finding:`` line, so
     ``run.log`` and ``state.json`` answer "did the reviewer contradict itself, or did the parser
     not read its verdicts?" after the run. ``None`` means the exit has no such diagnosis and
@@ -2402,7 +2402,7 @@ def classification_stop(
     classification cannot be trusted wins, because such a review must not be acted on even
     in part. A ``spec-gap`` then wins over every verdict branch the loop evaluates after
     this check (``Approve``, ``Blocked``, the terminal budget), because no fix batch can
-    close it — only the cited spec or roadmap can (design §8.1).
+    close it — only the cited spec or roadmap can (docs/specs/04-workflows.md §8.1).
 
     ``kind`` is already normalised by :func:`aidw.findings.parse_review_findings`, so an
     empty value covers missing, empty and unrecognised alike. A resolution verdict never clears a
@@ -2502,7 +2502,7 @@ def _with_pointer(spec: StageSpec, pointer: str, rendered: str = "") -> StageSpe
 
 
 # ---------------------------------------------------------------------------
-# Resumability (H1.2, design §9.3/§9.4)
+# Resumability (H1.2, docs/specs/05-run-state.md §§9.3, 9.4)
 # ---------------------------------------------------------------------------
 
 #: The prompt loop's stage-name grammar (H1.2 req 5), derived from
@@ -2627,8 +2627,7 @@ def worktree_clear_commands(
 
     Derived from the ``aidw worktree`` surface and
     :func:`aidw.workflows.implement.worktree_add_command`'s base-worktree ``-C`` form —
-    never a hand-rolled ``rm -rf``, ``git reset --hard`` or ``git clean``, because design
-    §13 makes the discard an explicit operator action and ``--force`` the only override.
+    never a hand-rolled ``rm -rf``, ``git reset --hard`` or ``git clean``, because docs/specs/06-configuration.md §13 makes the discard an explicit operator action and ``--force`` the only override.
     """
     base_worktree = workspace.workspace_root / base_branch
     return (
@@ -2769,9 +2768,9 @@ def _apply_from_prompt(
 ) -> tuple[int | None, dict[str, str]]:
     """Copy an operator-supplied prompt onto the canonical path (H1.3 req 4).
 
-    Returns ``(refusal, provenance)``: a design §14 exit code when the copy must not happen,
+    Returns ``(refusal, provenance)``: a docs/specs/06-configuration.md §14 exit code when the copy must not happen,
     otherwise ``None`` plus the ``state.task["from_prompt"]`` mapping — the *supplied* path
-    and a ``sha256:<hex>`` over the very bytes written (design §9.2's ``config_hash``
+    and a ``sha256:<hex>`` over the very bytes written (docs/specs/05-run-state.md §9.2's ``config_hash``
     convention, so the fingerprint can be reproduced with any sha256 tool).
 
     The supplied file **is** the prompt being reviewed, but the review loop, the evidence
@@ -2876,18 +2875,18 @@ def blocked_resume_reason(state: RunState) -> str:
 def _refuse_blocked_resume(state: RunState, branch: str) -> None:
     """Print the exit-3 refusal for a blocked run with no fix-cycle path (H1.2/H1.3).
 
-    Mutates nothing. A blocked run is not a failed one: design §9.3 sets
+    Mutates nothing. A blocked run is not a failed one: docs/specs/05-run-state.md §9.3 sets
     ``resume.next_stage`` only when a stage fails, so there is no stage to continue from,
     and re-authoring would discard the reviewed prompt silently. H1.3 scopes the refusal to
     the shapes a fix cycle cannot help — an author ``blocked:`` report (no recorded review)
     and a human-gate denial (the review already approved) — because neither holds terminal
-    findings to batch; ``--from-prompt`` is their forward path. Exit 3 is design §14's
+    findings to batch; ``--from-prompt`` is their forward path. Exit 3 is docs/specs/06-configuration.md §14's
     "workflow blocked (needs human)" — not a usage error (2) and not a preflight refusal
     (4), which stay reserved for the no-matching-run, still-running and worktree cases.
     """
     print(
         f"resume refused: run {state.run_id} for `{branch}` is blocked, not failed — a "
-        "blocked run records no `resume.next_stage` (design §9.3), so there is no stage "
+        "blocked run records no `resume.next_stage` (docs/specs/05-run-state.md §9.3), so there is no stage "
         "to continue from, and this block shape has no terminal review whose findings a "
         f"fix cycle could take. Recorded reason: {blocked_resume_reason(state)}. Fix the "
         "cause and start a fresh run, or continue the review loop from a prompt file you "
@@ -2908,7 +2907,7 @@ def _mark_failed(state: RunState, directory: Path, stage_name: str) -> None:
 
 
 def _mark_blocked(state: RunState, directory: Path) -> None:
-    """Record a blocked stop with **no** ``next_stage`` (H1.2 req 3, design §9.3).
+    """Record a blocked stop with **no** ``next_stage`` (H1.2 req 3, docs/specs/05-run-state.md §9.3).
 
     Clearing rather than leaving the resumed run's previous ``next_stage`` in place is
     load-bearing: a resumed failed run that ends blocked must not look resumable.
@@ -2919,7 +2918,7 @@ def _mark_blocked(state: RunState, directory: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The phase pipeline (06-M1.9, design §17 Z23(a))
+# The phase pipeline (06-M1.9, docs/specs/08-decisions.md §17 Z23(a))
 # --------------------------------------------------------------------------- #
 
 
@@ -2963,7 +2962,7 @@ class _Stop:
     The idiom every decomposed workflow shares (06-M1.5/M1.7, Z23(a)): the phase decides
     *why* it stopped and performs the writes that exit owns (``_mark_failed``/
     ``_mark_blocked``, the ``save``); the driver only decides to return. ``code`` is the
-    design §8.1/§14 exit code. It is deliberately distinct from the revision loop's
+    docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §14 exit code. It is deliberately distinct from the revision loop's
     :class:`Stop` — a round phase's marker is translated at :func:`_revise_once`'s return
     edge.
     """
@@ -3296,7 +3295,7 @@ def _phase_preflight(request: _Request) -> _Preflight | _Stop:
     declared stage list at ``RUNG_STAGE_LIST`` (E4.5a) come from the one shared ladder
     (06-M1.4, Z23(b)); a named-but-missing ``paths:`` read-path is exit 2 (E3.7,
     EXTRACTION.md §3.4); a roadmap task that does not exist and a malformed
-    ``repo.branch_pattern`` are usage errors (exit 2, design §14, §3.4); an entry citing a
+    ``repo.branch_pattern`` are usage errors (exit 2, docs/specs/06-configuration.md §14, docs/specs/01-overview.md §3.4); an entry citing a
     missing/unlocatable/empty spec section is a human-fixable defect (exit 3, G1.2).
     """
     # The ladder stops after the stage-list rung: `validate_paths`, the predecessor /
@@ -3359,10 +3358,10 @@ def _phase_preflight(request: _Request) -> _Preflight | _Stop:
         )
         return _Stop(2)
 
-    # L1.2 (design §8.1, §11): a strictly earlier line of the target's own phase file,
+    # L1.2 (docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §11): a strictly earlier line of the target's own phase file,
     # never epic-id order and never across files (phase 00's backlog must not block 02).
     incomplete = _incomplete_predecessors(entries, entry)
-    # G1.2 (design §8.1, §17 Z19): from exactly the inputs `_render_evidence_bundle` uses,
+    # G1.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z19): from exactly the inputs `_render_evidence_bundle` uses,
     # so the evidence bundle and this check cannot drift on what an entry cites.
     citation_task_line, citation_done_block = _task_citation_inputs(
         request.repo, entry, roadmap_dir=roadmap_dir
@@ -3497,7 +3496,7 @@ def _phase_base(
 
     The control worktree is whichever worktree has ``repo.base_branch`` checked out (R4),
     never a fixed name. A dry run reports every finding as a note and falls through to the
-    plan (design §8.1, §17 Z14 — never an early return and never a refusal); a real run
+    plan (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z14 — never an early return and never a refusal); a real run
     refuses a wrong branch or a dirty tree (exit 4), then — for a run that is not a
     takeover — the unticked predecessors (4, L1.2), the cited-spec gaps (3, G1.2) and the
     stale base (4, L1.1), in that order, because the two local checks are in-memory and an
@@ -3804,8 +3803,7 @@ def _adopt_preflight_report(
     task worktree once ``_phase_worktree`` has created it — before the author stage, so the
     author reads the report in the worktree it runs in, and the control tree ends clean. The
     move is not a commit: :func:`_commit_reviewed_prompt` is the run's single commit point and
-    covers the report and the prompt together, both of them this run's owned paths (design
-    §13; the ``I6 pr`` build-results precedent for ``implementation_results_dir`` artifacts).
+    covers the report and the prompt together, both of them this run's owned paths (docs/specs/06-configuration.md §13; the ``I6 pr`` build-results precedent for ``implementation_results_dir`` artifacts).
 
     Returns whether the report now sits in the task worktree, and **fails closed** when it does
     not: the verdict being settled says nothing about where the file lives, so a move that
@@ -3841,7 +3839,7 @@ def _phase_worktree(
     already-checked-out branch — exactly what an earlier prompt/implement run leaves behind
     — so locating first is what lets a re-run and a resume work at all (H1.2). A resume
     proceeds in the failed run's own worktree; a fresh re-run reuses a located one only when
-    it is clean, because a truncated fixer can leave partial prompt edits (design §13). A
+    it is clean, because a truncated fixer can leave partial prompt edits (docs/specs/06-configuration.md §13). A
     takeover with no worktree is refused (4) naming the recovery command rather than
     re-created silently. A dry run prints the plan and creates nothing.
     """
@@ -3962,7 +3960,7 @@ def _phase_open(
     under ``--dry-run`` — the never-saved ``planned_run`` with the ``<run dir>`` placeholder
     (W1.2/Z14: no write, no run, no Pi). ``--from-prompt`` copies the supplied content onto
     the canonical path and records its provenance, refusing exit 4 on a dirty canonical
-    path (design §13).
+    path (docs/specs/06-configuration.md §13).
     """
 
     runs_root = preflight.runs_root
@@ -3971,7 +3969,7 @@ def _phase_open(
         directory = run_dir(runs_root, state.run_id)
         logger = RunLogger(directory, stream=request.stream)
         if continuation.fix_cycle:
-            # Additive in the free-form `task` dict (design §9.2), so a pre-H1.3
+            # Additive in the free-form `task` dict (docs/specs/05-run-state.md §9.2), so a pre-H1.3
             # `state.json` still loads and no schema field moves.
             state.task["effective_max_revisions"] = continuation.loop_max_revisions
         if continuation.from_prompt is not None:
@@ -4458,7 +4456,7 @@ def _phase_round_contradiction(
     refusal. The evidence is not silently dropped and the verdict is not silently
     overridden: the run stops so a human can decide which half of the report to trust.
     Without this, E4.5b approved a prompt whose first finding made its central construction
-    requirement a ``TypeError`` (2026-11-04). X2.1 (design §8.1, §17 Z25) keeps the existing
+    requirement a ``TypeError`` (2026-11-04). X2.1 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25) keeps the existing
     substrings and appends the count of blocking findings whose verdict line was never read.
     """
     if not (reviewed.verdict == APPROVE and reviewed.blocking and not reviewed.replay_only):
@@ -4503,8 +4501,7 @@ def _phase_round_verdict(
 
     In that order: ``Approve`` converges (L4.2 records its round with no fix stage), a
     ``Blocked`` verdict short-circuits before any fix stage — a material ambiguity only a
-    human can settle, so the prompt stays uncommitted and the run fails closed (design
-    §8.1/§8.3, L2.1) — and a residual ``Request changes`` once the budget is spent is the
+    human can settle, so the prompt stays uncommitted and the run fails closed (docs/specs/04-workflows.md §§8.1, 8.3, L2.1) — and a residual ``Request changes`` once the budget is spent is the
     terminal review: there is no further revision slot, so it fails closed rather than being
     applied unreviewed. A replayed recorded round is exempt: its verdicts already decided
     the blocked run.
@@ -4755,7 +4752,7 @@ def _phase_round_reconcile(
 def _phase_post_loop(prompted: _Prompted, loop: _Loop) -> int:
     """The once-per-run tail, after convergence only: gate, record, commit, succeed.
 
-    design §9.4: a gate already recorded ``approved`` is not re-asked, and the human gate is
+    docs/specs/05-run-state.md §9.4: a gate already recorded ``approved`` is not re-asked, and the human gate is
     optional and off by default — the prompt was verified by the reviewer above, so the
     auto-decision is recorded anyway. The recorded outcome reports the budget this loop
     actually ran under, so a fix-cycle continuation's gate is distinguishable from the
@@ -4869,7 +4866,7 @@ def should_run(selection: _Selection, state: RunState, name: str) -> bool:
     """Whether this invocation runs ``name``: a resume reuses what already succeeded.
 
     A stage at or after a forcing position runs even when its record says ``succeeded``:
-    "completed stages are never re-run implicitly" (design §9.4) — both flags are the
+    "completed stages are never re-run implicitly" (docs/specs/05-run-state.md §9.4) — both flags are the
     explicit override. Everything else keeps its own skip decision, which is exactly
     ``record is not succeeded``, so a stage that never ran or failed re-runs.
     """
