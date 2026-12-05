@@ -17,7 +17,8 @@ These tests are the executable specification of the ``builtin`` token family —
   ``unknown (dry-run)`` with **no** ``gh`` call, and a plan with ``requires:`` (even a
   recorded ``followups_published: false``) prints in full and exits 0;
 - **the closed exit-code set** (§10) — ``on_unmet: fail`` returns 4 with no dispatch and the
-  row still ``planned``; ``on_unmet: end`` returns 0 with the "nothing to do" message.
+  row still ``planned``; ``on_unmet: end`` returns 0 with the "nothing to do" message on
+  **stderr** and ``chain complete.`` as the whole stdout side (contract §13, 07-C6.2).
 
 The seeded property run at the end compares the engine against the test's **own** model of
 the repo state, so the engine and the oracle cannot drift together silently.
@@ -731,10 +732,15 @@ def test_an_unmet_end_precondition_ends_the_chain_at_exit_0(
     assert code == chain.EXIT_OK
     assert calls == []
     captured = capsys.readouterr()
-    assert captured.err == ""
-    assert "`fix`" in captured.out
-    assert "`review_followups`" in captured.out
-    assert "there is nothing to do" in captured.out
+    # Contract §13 (07-C6.2): the graceful end's line is refusal-shaped, so it prints on
+    # **stderr**; `chain complete.` is the whole stdout side of that exit-0 end and it
+    # follows the end line and nothing else.
+    assert captured.out == "chain complete.\n"
+    assert captured.err.splitlines() == [
+        "chain `deliver` step `fix`: precondition `review_followups` is unmet — it resolves "
+        "to `false` (§6: a `bool` token is unmet on `false` as well as absence); there is "
+        "nothing to do, so the chain ends here (`on_unmet: end`)"
+    ]
 
     rows = _records(world)[0].steps
     assert [row.status for row in rows] == [state.PLANNED, state.PLANNED]
@@ -778,10 +784,12 @@ chains:
         ],
     )
 
-    assert result.exit_code == 0, result.stdout
-    assert "`fix`" in result.stdout
-    assert "`review_followups`" in result.stdout
-    assert "there is nothing to do" in result.stdout
+    assert result.exit_code == 0, result.stderr
+    # §13: the end line goes to stderr and `chain complete.` is the only stdout line.
+    assert "`fix`" in result.stderr
+    assert "`review_followups`" in result.stderr
+    assert "there is nothing to do" in result.stderr
+    assert result.stdout == "chain complete.\n"
 
 
 def test_the_real_cli_reports_a_missing_task_worktree_command(

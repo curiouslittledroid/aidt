@@ -150,9 +150,9 @@ FALSE_TOKEN_REASON = (
     "it resolves to `false` (§6: a `bool` token is unmet on `false` as well as absence)"
 )
 
-#: Every operator-visible line the chain layer prints, in one table. ``step``/``plan`` go to
-#: stdout, the refusals to stderr (:func:`_say`). The formats are this module's for now:
-#: C6.2 pins them byte-for-byte, so they live here and nowhere else (Req 7).
+#: Every operator-visible line the chain layer prints, in one table — contract §13, pinned
+#: byte-for-byte by 07-C6.2 (design §17 Z66/Z67). Plan/progress lines go to stdout and every
+#: stop/refusal to stderr (:func:`_say`), and no other code in this module formats one.
 MESSAGES: Mapping[str, str] = MappingProxyType(
     {
         "plan": "chain:  plan  {step}  {type}  {workflow}  args: {args}",
@@ -161,7 +161,11 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
             "chain:  plan  {step}  script  run: {argv}  cwd: {cwd}  env: {env}"
         ),
         "step": "chain:  {step}  ({workflow})  succeeded",
-        "step_failed": "chain:  {step}  ({workflow})  failed (exit {code})",
+        # §13/Z66 (2): a stop names the chain, the step and the code, on **stderr**. One row
+        # describes every dispatched non-zero step; a `script` step renders `script` in the
+        # workflow slot because it has no workflow. Replaces the old stdout
+        # `chain:  {step}  ({workflow})  failed (exit {code})` row.
+        "stopped": "chain `{chain}` stopped: step `{step}` (`{workflow}`) exited {code}.",
         "script_cwd": (
             "chain `{chain}` step `{step}`: cannot resolve `cwd: {cwd}` — {reason}; "
             "nothing was run"
@@ -191,6 +195,10 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
             "chain `{chain}` step `{step}`: precondition `{token}` is unmet — {reason}; "
             "there is nothing to do, so the chain ends here (`on_unmet: end`)"
         ),
+        # §13/Z66 (3): decision I2's graceful end, printed **only** after the `unmet_end` line
+        # and never as a success banner — a chain whose every step succeeded prints its last
+        # outcome row and nothing more (§13's third rule).
+        "complete": "chain complete.",
         "legacy_flag": (
             "chain `{chain}` is a configured chain and takes no {flags}: it takes gate "
             "authority from its declared `gates:` policy (§7.2; 07-C5.3) and inputs from "
@@ -1322,8 +1330,11 @@ def _run_script_step(
         # `MESSAGES` row still describes every dispatched step (C6.2 pins the strings).
         _say("step", chain=definition.name, step=step.id, workflow="script")
     else:
+        # §13/Z66 (2): the stop names the chain, the step and the code and goes to stderr —
+        # the same stream every other refusal uses. `script` fills the workflow slot.
         _say(
-            "step_failed",
+            "stopped",
+            error=True,
             chain=definition.name,
             step=step.id,
             workflow="script",
@@ -1360,7 +1371,10 @@ def run_chain(
     §6): ``fail`` — the default — stops the chain at exit 4 naming step, token and why, and
     ``end`` ends it by design at exit 0. A stopped step is never dispatched, so its row stays
     ``planned``: exit 4 is the chain layer's code, not a step's, and a ``failed`` row would
-    fabricate an attempt that never happened (§8, Z50).
+    fabricate an attempt that never happened (§8, Z50). The graceful ``end`` prints its
+    ``unmet_end`` line on **stderr** and is the one path that then prints ``chain complete.``
+    on stdout (§13); a chain whose every step succeeded prints its last outcome row and
+    nothing more, so that line is never a success banner.
 
     The record exists **before** the first step on a real run (:func:`aidw.state.create_chain_run`)
     and each row is updated through :func:`aidw.state.save_chain` under ``chain.json.lock``
@@ -1596,11 +1610,15 @@ def run_chain(
             # (an `end`ed step did not attempt anything; `skip_reason` is C5.1/C5.2's).
             _say(
                 "unmet_end",
+                error=True,
                 chain=definition.name,
                 step=step.id,
                 token=unmet.token,
                 reason=unmet.reason,
             )
+            # §13/Z66 (3): `chain complete.` follows the graceful end **and nothing else** —
+            # never a general success banner (§13's third rule).
+            _say("complete")
             return EXIT_OK
         if unmet is not None:
             # §6's default: a preflight/safety refusal at exit 4 naming step, token and why.
@@ -1707,8 +1725,11 @@ def run_chain(
         if code == EXIT_OK:
             _say("step", chain=definition.name, step=step.id, workflow=step.workflow)
             continue
+        # §13/Z66 (2): the stop names the chain, the step and the code, on stderr; the step's
+        # own exit is returned unchanged (§10).
         _say(
-            "step_failed",
+            "stopped",
+            error=True,
             chain=definition.name,
             step=step.id,
             workflow=step.workflow,
