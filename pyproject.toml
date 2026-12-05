@@ -31,13 +31,17 @@ packages = ["aidw"]
 # agent context file. Force-included to the wheel root (= site-packages), they land beside
 # `aidw/` exactly as in the checkout, which is what keeps
 # `aidw/paths.py:toolkit_root()` = `Path(__file__).parent.parent` correct in both layouts
-# with no `paths.py` change. Only runtime assets are listed: `tests/`, `docs/`,
-# `design.md`, `uv.lock` and `.github/` are dev-time and must stay out of the wheel
-# (`README.md` is wheel *metadata* via `readme = "README.md"`).
+# with no `paths.py` change. `chains.example.yaml` (07-C7.1a, design §3/§8.6) is the one
+# shipped repo-root *file*: copy-pasteable reference config for a target repo's `chains:`
+# block, which nothing in `aidw/` reads. So the payload is the runtime assets plus that
+# one reference file, and nothing else: `tests/`, `docs/`, `design.md`, `uv.lock` and
+# `.github/` are dev-time and must stay out of the wheel (`README.md` is wheel *metadata*
+# via `readme = "README.md"`).
 [tool.hatch.build.targets.wheel.force-include]
 "prompts" = "prompts"
 "agent-configs" = "agent-configs"
 "agents" = "agents"
+"chains.example.yaml" = "chains.example.yaml"
 
 [dependency-groups]
 dev = [

@@ -1,0 +1,116 @@
+# chains.example.yaml — copy-paste reference, not behaviour (07-C7.1a, design §8.6).
+#
+# AIDT ships no chain: a target repo declares its own under `chains:` in
+# `<target>/aidw/config.yaml` (docs/chain-contract.md §2.1). This file is a **complete**
+# target config — `schema_version: 2` at the top level, not a `chains:` fragment — so an
+# operator can copy it to `<target>/aidw/config.yaml`, or merge its `chains:` block into
+# an existing config. Nothing in `aidw/` reads it.
+#
+# The three chains below are the historical `aidw run` chains written in the configured
+# vocabulary. What they reproduce is step order, token bindings, preconditions and gate
+# policy — nothing else: every legacy flag (`--pr`, `--yes`, `--skip-gates`,
+# `--deny-gates`, `--gate-default`, `--strict`, `--parallel`, `--force-model`,
+# `--max-iterations`, `--allow-incomplete-prereqs`) is refused on a configured chain, and
+# `pr` is bound from the `pr_number` built-in, never declared as an input
+# (docs/chain-contract.md §3.1, §4.2, §5.4).
+#
+# Inspect them with `aidw run --list`; run one with `aidw run <chain> --set k=v ...`.
+
+schema_version: 2
+
+chains:
+  # `aidw prompt` for a roadmap task, then `aidw implement` on the prompt it authored.
+  task-to-pr:
+    inputs:
+      phase:
+        type: string
+      epic:
+        type: string
+      task:
+        type: string
+    steps:
+      - id: prompt
+        workflow: prompt
+        args:
+          phase: $input.phase
+          epic: $input.epic
+          task: $input.task
+      - id: implement
+        workflow: implement
+        args:
+          # The §5.4 built-in: the task prompt file, read inside the task worktree. A
+          # bare token, never `$input.<name>` and never `<step>.output.<key>`.
+          task_prompt_path: task_prompt
+
+  # `aidw review` then `aidw fix` on the PR a recorded `implement` run opened on the
+  # branch. No `pr` input: `pr_number` is branch-derived (§5.4), so this chain cannot
+  # review an arbitrary PR — `--pr` is one of the refused legacy flags.
+  review-and-fix:
+    inputs:
+      # Declared because a built-in reads them, not because a step passes them: the task
+      # branch `pr_number` and `review_followups` resolve against is
+      # `repo.branch_pattern` formatted from these two (§4.1, §5.4). `epic` is absent —
+      # review and fix take no epic.
+      phase:
+        type: string
+      task:
+        type: string
+    steps:
+      - id: review
+        workflow: review
+        args:
+          pr: pr_number
+      - id: fix
+        workflow: fix
+        args:
+          pr: pr_number
+        requires:
+          # Decision I2: a review that published nothing ends the chain at exit 0 —
+          # there is nothing to approve and nothing to fix (design §8.6).
+          - token: review_followups
+            on_unmet: end
+        gates:
+          # Deliberately `ask`: `review-and-fix` keeps the human-action path. `ask`
+          # compiles into neither `skip_gates` nor `deny_gates` (§7.2), so it is
+          # behaviourally identical to declaring nothing — it is written out because the
+          # human checkpoint is the point of this chain, not an accident.
+          approve-fix-pr: ask
+
+  # The whole cycle: prompt -> implement -> review -> fix, with decision I1's
+  # `approve-followups` auto-approval so the fix loop starts unattended.
+  prompt-to-fix:
+    inputs:
+      phase:
+        type: string
+      epic:
+        type: string
+      task:
+        type: string
+    steps:
+      - id: prompt
+        workflow: prompt
+        args:
+          phase: $input.phase
+          epic: $input.epic
+          task: $input.task
+      - id: implement
+        workflow: implement
+        args:
+          task_prompt_path: task_prompt
+      - id: review
+        workflow: review
+        args:
+          pr: pr_number
+      - id: fix
+        workflow: fix
+        args:
+          pr: pr_number
+        requires:
+          - token: review_followups
+            on_unmet: end
+        gates:
+          # Decision I1: `approve-followups` is the one gate a chain may approve by
+          # config (§7.3), and it needs no `allow_unattended_gates` lever. No policy for
+          # `approve-fix-pr`: the three protected gates keep normal human semantics, and
+          # `approve` on one of them is a load-time refusal.
+          approve-followups: approve
