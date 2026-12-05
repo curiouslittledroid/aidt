@@ -298,14 +298,14 @@ early warning.
 
 ## Epic R6: Documentation and close-out
 
-- [ ] **R6.1. Correct `docs/specs/`**
+- [ ] **R6.1. Correct the design of record (`docs/specs/`)**
   §5.1 schema (skill/extension/MCP semantics and the `builtin:` form), §5.2 (`--tools` is a
   strict allowlist over built-in and declared tools; MCP needs `mcp__` patterns to be
   filtered; denial flags are what make the allowlist authoritative), §5.5 (context files are
   the one automatic input; `agents_md` is appended), §7.4 (remove the `--mcp-config` and
   machine-local-archify claims), §14 (CLI reference if it lists argv).
   - Deliverable: the corrected sections, each stating the reason rather than only the rule.
-  - Done when: no `docs/specs/` statement contradicts `EXPLICIT-RESOURCES.md`, and
+  - Done when: nothing in `docs/specs/` contradicts `EXPLICIT-RESOURCES.md`, and
     `rg "mcp-config" docs/specs/` finds only the corrected history note if any.
 
 - [ ] **R6.2. README operator section**

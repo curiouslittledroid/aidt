@@ -61,7 +61,7 @@ any prompt below.
 | `E4.1` (stage registry) / `E4.3` (config-driven plans) | Both pin today's chains: E4.1's deliverable covers `prompt.py`'s chain, and E4.3's `Done when` requires `--dry-run` for *each* workflow to be unchanged against a baseline. L4.1 and L3.4 **change `aidw prompt --dry-run`**. Either this phase lands first and E4.1/E4.3 are re-baselined (L6.2), or they land first and L4.1/L3.4 are expressed as registry defaults. Do not do both silently. |
 | `E7.1`/`E7.2`/`E7.3`/`E7.4` (prompt buckets, conventions injection D16, agent-guidance neutralisation) | `prompts/task-prompt.md` is bucket **(iii)** — wholly Mythical Forge, moving to `<target>/aidw/prompts/` at cutover. Text L5 adds to it must be product-neutral and must survive that split. `agents/task-author/AGENTS.md` is on E7.4's edit list — L1.3 must not re-do E7.4's reword. L2.4's evidence bundle is D16's mechanism: if E7.3 lands first, build on it. |
 | `E3.1` (target-repo config loader) | L4.3's `max_revisions` config key has nowhere to be read from until the `<target>/aidw/config.yaml` loader exists. Until then the CLI flag and the default are the whole surface. |
-| `E9.1` (rewrite `docs/specs/`) | L6.2 amends `docs/specs/04-workflows.md` §8.1 provisionally and records the decisions in §17; E9.1 carries them forward. |
+| `E9.1` (rewrite the design of record) | L6.2 amends `docs/specs/04-workflows.md` §8.1 provisionally and records the decisions in §17; E9.1 carries them forward. |
 
 `prompts/task-review.md` and `prompts/task-review-fixes.md` are bucket **(i) generic — ship
 as-is** (EXTRACTION.md §4.2), so L2.1–L2.3 and L3.1–L3.2 are clean toolkit work.

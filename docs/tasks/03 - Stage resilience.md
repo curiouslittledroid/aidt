@@ -140,7 +140,7 @@ first and to a prompt run's `--resume` fix cycle, which re-parses the same revie
 | `E4.8` (whole-repo gates, recorded once and cited) | H3.2's condition is a read of the outcomes `aidw gate run` recorded (docs/specs/06-configuration.md §14); it cannot cite evidence the run does not keep. H0.1 is that half of E4.8 — the outcomes are recorded today but do not survive a stage boundary — and is a prerequisite for H3.2. |
 | `E5.1`/`E5.2` (`aidw.roadmap` and the configured `paths.roadmap_dir`) | H3.1 resolves the tick's entry through `find_task` against the resolved config, so the stage names no `docs/tasks` literal (D15/D17's two readers). |
 | `E6.1` (the incident this epic exists for) | `20261105T030527Z-00-E6.1-implement` is H3.2's acceptance replay: the stage flipped E6.1's box and reverted it against a red `suite`. |
-| `E9.1` (rewrite `docs/specs/`) | H1.1, H1.2 and H3.1 amend docs/specs/05-run-state.md §§9.3, 10, docs/specs/04-workflows.md §8.2 and record the decisions in §17; E9.1 carries them forward. |
+| `E9.1` (rewrite the design of record) | H1.1, H1.2 and H3.1 amend docs/specs/05-run-state.md §§9.3, 10, docs/specs/04-workflows.md §8.2 and record the decisions in §17; E9.1 carries them forward. |
 
 ## How this phase is driven
 
