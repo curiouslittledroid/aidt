@@ -515,10 +515,30 @@ authority inside a step, and the chain record stores only what identifies and re
   the failure stops the chain again rather than being assumed good.
 - Locks need no stale handling: `aidw/lock.py` uses `flock`, which the kernel releases when a
   holder dies.
+- **Which record.** A chain run carries its **run branch**: `derive_branch_name(
+  repo.branch_pattern, phase, task)` when the chain declares both §4.1-reserved inputs, else the
+  invoking worktree's branch, else `null`. It is recorded once, as the additive top-level
+  `branch` key of §8 — a key §8 does not name, added at the same `schema_version`, so a record
+  written before it carries `null`. `--resume` adopts the **newest** record whose `chain` and
+  `branch` both equal the invocation's (directory sort order, last match) and prints the adopted
+  chain run id and that rule once, through the engine's one `MESSAGES` table. Equality includes
+  `null`: a record with no recorded branch never adopts, which is the fail-closed direction. The
+  selection is branch-scoped because every worktree of a repository shares one
+  `<state root>/<repo-slug>/chains/`, so a chain-only match could adopt a sibling worktree's run
+  and skip steps that never ran there (design §17 Z63).
+- **`--from` and the record.** `--from` alone starts a **new** chain record, so the steps before
+  the named one stay `planned` in it (they were not attempted) and the failed record stays on
+  disk, uncontinued; with `--resume` it continues the adopted record in that run id, taking
+  precedence over the first-not-succeeded rule. `--from` never adopts a record on its own, so it
+  can never be confused with the stage-level flag.
+- **The plan is part of the match.** A resume whose record's step ids, types and workflows differ
+  from the chain definition's, in order, is the same exit-2 mismatch as a changed chain name or
+  input: the engine never resumes a record it cannot line up row for row.
 
-The operator story is therefore: chain `--resume` redoes the failed step; chain `--from
-<next-step>` continues past it; and stage-level recovery inside a step is the workflow's own
-`--resume`.
+The operator story is therefore: chain `--resume` redoes the failed step, appending to the adopted
+record; chain `--from <next-step>` starts a new record at it; and stage-level recovery inside a
+step is the workflow's own `--resume` where that workflow has one (`prompt` and `implement`;
+`fix`, `review` and `approve-followups` have none in this build).
 
 ## 10. Exit codes
 
@@ -529,7 +549,7 @@ The operator story is therefore: chain `--resume` redoes the failed step; chain 
 | **n ≠ 0** | a `workflow` or `script` step that exited `n` | **Passed through unchanged**: the chain returns the first non-zero step exit as its own. A `workflow` step's `1`/`2`/`3`/`4` keep `design.md` §14's meaning, and a `script` step's arbitrary code is returned as it is. |
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
-| **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain/inputs do not match. |
+| **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, `--resume` with no record or a record whose chain, branch, inputs or step plan do not match (§9), or either flag on a legacy chain, which has no chain record. |
 
 `--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
 invents one, and a step's own code is never rewritten.
