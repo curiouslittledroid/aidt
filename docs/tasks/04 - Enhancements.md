@@ -26,7 +26,7 @@ stages immediately after `I5` that turn the recorded evidence into fixed, human-
 a narrative summary (`X1.1`) and a runbook for exercising the change by hand (`X1.2`). Neither
 re-runs anything `I5` recorded.
 
-- [x] **X1.1. Summarise each task's build results in a human-readable summary.md**
+- [x] **X1.1. Summarise each task's build results in a human-readable summary document**
   Add a `summarize-implementation-results` stage (new retained id `I8`) to the `implement`
   chain, immediately after `record-implementation-results` (`I5`) and before the roadmap tick
   (`I7`) / `pr` (`I6`). It is owned by the `recorder` agent, reads the just-written
@@ -45,7 +45,8 @@ re-runs anything `I5` recorded.
   - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw agents validate
     --strict` and `uv run aidw prompts check` are green; `aidw implement <prompt> --dry-run`
     plans `I8 summarize-implementation-results` between `I5` and `I7` on the `recorder` agent;
-    the summary prompt names `<implementation_results_dir>/<branch>/summary.md` as its only
+    the summary prompt names the branch's summary document under `implementation_results_dir`
+    as its only
     owned artifact and never instructs re-running a gate.
 - [x] **X1.2. Write a human-run integration test guide beside the build results**
   Add a `write-integration-test-guide` stage (new retained id `I9`) to the `implement` chain,
@@ -85,7 +86,7 @@ re-runs anything `I5` recorded.
     --strict` and `uv run aidw prompts check` are green; `aidw implement
     docs/task-prompts/04-X1.2-prompt.md --dry-run` plans `I9 write-integration-test-guide` on
     the `recorder` agent between `I8` and `I7` and ends `dry-run complete; Pi not invoked`;
-    the prompt names `<implementation_results_dir>/<branch>/integration-test-guide.md` as its
+    the prompt names the branch's integration-test guide under `implementation_results_dir` as its
     only owned artifact, requires the per-scenario fields and the two closing sections above,
     and forbids executing any test, gate, cloud call or browser flow (allowing only read-only
     `git` and file inspection); and no new agent id, `paths.*` key, template or

@@ -71,9 +71,10 @@ early warning.
   (`aidw/config.py:315`, `false`) as it is.
   - Deliverable: argv carries `--no-approve`; a comment states why (system-prompt files have
     no denial flag) and why context files are unaffected.
-  - Done when: a stage rendered in a fixture repo containing `.pi/APPEND_SYSTEM.md` and
-    `.pi/settings.json` shows neither in its system prompt, while the fixture's `AGENTS.md`
-    is present.
+  - Done when: a stage rendered in a fixture repo containing the Pi system-prompt file and
+    `.pi/settings.json` shows neither in its system prompt, while the fixture's own
+    repo-conventions file is present. (Both are fixture files a test creates, so neither can
+    be a citation; the exact names are in the body above.)
 
 - [ ] **R1.3. Pin the argv contract in tests** (docs/specs/07-quality.md §15)
   Rewrite/extend `tests/test_agents.py`: assert every denial flag is present for every agent,
