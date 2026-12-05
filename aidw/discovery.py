@@ -26,11 +26,11 @@ Three rules shape it:
   read-only, structured JSON), and every helper here never writes repo state — the chain
   record is :mod:`aidw.state`'s.
 
-``aidw/workflows/run.py``'s four inline helpers (:func:`find_task_prompt`,
-:func:`resolved_task_prompt`, :func:`find_pr_number`,
-:func:`review_published_followups`) are rehomed here so that 07-C7.1 deletes one copy
-rather than re-deriving the rules; ``run.py`` itself stays byte-identical until then (no
-workflow ``run()`` signature, gate or preflight changes).
+Three helpers (:func:`find_task_prompt`, :func:`find_pr_number`,
+:func:`review_published_followups`) were rehomed here from the retired hardcoded chains
+(07-C7.1), so every rule has one home rather than a second spelling beside the engine. The
+chain layer itself is :mod:`aidw.workflows.chain`, and no workflow ``run()`` signature, gate
+or preflight changed to get here.
 """
 
 from __future__ import annotations
@@ -90,8 +90,9 @@ def find_task_prompt(root: Path, phase: str, task: str) -> Path | None:
     """Newest ``docs/task-prompts/<phase>-<task>*.md`` (the author may not use ``-prompt``).
 
     ``root`` is the tree to read: the **task worktree** for the ``task_prompt`` token (§5.4
-    is explicit that the control worktree is never read), and ``run.py`` passes the control
-    root for its dry run, which is why the root is a parameter rather than a constant.
+    is explicit that the control worktree is never read), and a plan (which writes no
+    prompt) passes the control root, which is why the root is a parameter rather than a
+    constant.
     """
     directory = root.joinpath(*TASK_PROMPTS_SUBDIR)
     if not directory.is_dir():
@@ -102,22 +103,6 @@ def find_task_prompt(root: Path, phase: str, task: str) -> Path | None:
         reverse=True,
     )
     return candidates[0] if candidates else None
-
-
-def resolved_task_prompt(
-    root: Path, phase: str, task: str, *, dry_run: bool
-) -> Path | None:
-    """The prompt path ``implement`` should consume, or ``None`` when none was produced.
-
-    ``run.py``'s dry-run fallback: a plan never writes the prompt, so it keeps the
-    conventional path (the same contract ``prompt --dry-run`` prints) rather than scanning
-    for a file that cannot exist yet. The ``task_prompt`` **token** does not use this — a
-    dry run renders it ``unknown (dry-run)`` (§5.4, §11) — but the rule is rehomed here so
-    07-C7.1 deletes one copy instead of two spellings.
-    """
-    if dry_run:
-        return root.joinpath(*TASK_PROMPTS_SUBDIR, f"{phase}-{task}-prompt.md")
-    return find_task_prompt(root, phase, task)
 
 
 def find_pr_number(runs_root: Path, branch: str | None) -> int | None:

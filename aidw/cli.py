@@ -85,7 +85,6 @@ from aidw.workflows import fix as fix_workflow
 from aidw.workflows import implement as implement_workflow
 from aidw.workflows import prompt as prompt_workflow
 from aidw.workflows import review as review_workflow
-from aidw.workflows import run as run_workflow
 
 # Exit codes (design §14).
 EXIT_OK = 0
@@ -366,8 +365,8 @@ def _roots() -> tuple[TargetRepo, ToolkitPaths, WorkspacePaths]:
     invalid one refuses rather than falling back to cwd. The toolkit root always
     comes from the installed package location, so no flag can point the toolkit at
     a checkout. This is the single ``TargetRepo``/``WorkspacePaths`` resolution
-    site: ``run.py`` and the workflows receive the typed objects and pass those
-    same objects on.
+    site: the chain engine and the workflows receive the typed objects and pass
+    those same objects on.
     """
     explicit, _source = _resolve_target_selection()
     try:
@@ -804,18 +803,6 @@ def approve_followups(
     raise typer.Exit(code)
 
 
-#: The three hardcoded chains ``aidw run`` shipped before the config chain layer, and still
-#: ships until C7.1 deletes ``aidw/workflows/run.py`` (07-C3.3 req 7; epic C7's intro keeps
-#: the two surfaces coexisting). They are **not** configured chains: they keep their own
-#: ``phase epic task`` (``--pr``) form, never appear in ``--list``, and take no ``--set`` —
-#: unless the target **declares** a chain of that name, in which case the declared chain wins
-#: (:func:`run`; design §17 Z69). Without that precedence a target config could not re-express
-#: the historical compositions under the names the shipped reference config uses (§11's
-#: ``<chain>`` is a *declared* name), so `--list` would advertise chains `run` could never
-#: dispatch.
-LEGACY_CHAINS: tuple[str, ...] = ("task-to-pr", "prompt-to-fix", "review-and-fix")
-
-
 def _configured_chains(repo: TargetRepo) -> dict[str, ChainDefinition]:
     """The target's declared ``chains:``, in declaration order (07-C3.3).
 
@@ -854,18 +841,16 @@ def _configured_chain(
     """The declared chain ``name``, or :class:`UnknownChainError` (07-C3.3, Z41).
 
     An unknown ``<chain>`` is the exit-2 usage refusal of ``docs/chain-contract.md`` §10,
-    and Z41 names C3.3 as the first raise site of the reserved hierarchy. The legacy names
-    are named in the message too: until C7.1 they are a real way to run something and
-    ``--list`` (which is complete, not best-effort) cannot show them.
+    and Z41 names C3.3 as the first raise site of the reserved hierarchy. The message names
+    the configured chains and nothing else: since 07-C7.1b a name is either declared in the
+    target's ``chains:`` block or unknown (§11's ``<chain>`` is a *declared* name).
     """
     try:
         return chains[name]
     except KeyError:
         configured = ", ".join(f"`{chain}`" for chain in chains) or "none"
-        legacy = " | ".join(LEGACY_CHAINS)
         raise UnknownChainError(
-            f"unknown chain `{name}`; configured chains are {configured} "
-            f"(the legacy {legacy} keep their own positional form until C7.1)"
+            f"unknown chain `{name}`; configured chains are {configured}"
         ) from None
 
 
@@ -1024,39 +1009,7 @@ def _resolve_chain_inputs(
 def run_chain(
     chain: Optional[str] = typer.Argument(
         None,
-        help=(
-            "A configured chain name, or one of the legacy "
-            "task-to-pr | prompt-to-fix | review-and-fix."
-        ),
-    ),
-    phase: Optional[str] = typer.Argument(None, help="task-to-pr/prompt-to-fix: phase, e.g. 03."),
-    epic: Optional[str] = typer.Argument(None, help="task-to-pr/prompt-to-fix: epic, e.g. E4."),
-    task: Optional[str] = typer.Argument(None, help="task-to-pr/prompt-to-fix: task, e.g. E4.1."),
-    pr: Optional[int] = typer.Option(
-        None, "--pr", help="PR number (review-and-fix; prompt-to-fix: override the discovered PR)."
-    ),
-    yes: bool = typer.Option(False, "--yes", help="Approve all gates."),
-    skip_gates: list[str] = typer.Option(
-        [], "--skip-gates", help="Gate name(s) to skip (repeatable)."
-    ),
-    deny_gates: list[str] = _deny_gates_option(),
-    gate_default: Optional[GateDefault] = _gate_default_option(),
-    strict: bool = typer.Option(False, "--strict"),
-    dry_run: bool = typer.Option(False, "--dry-run"),
-    parallel: bool = typer.Option(False, "--parallel"),
-    force_model: bool = typer.Option(
-        False,
-        "--force-model",
-        help="Accept the author==judge model warning in review/fix (review-and-fix, prompt-to-fix).",
-    ),
-    max_iterations: int = typer.Option(10, "--max-iterations"),
-    allow_incomplete_prereqs: bool = typer.Option(
-        False,
-        "--allow-incomplete-prereqs",
-        help=(
-            "task-to-pr/prompt-to-fix: forward to the prompt stage's own flag — author "
-            "even when earlier tasks in the same phase file are unticked."
-        ),
+        help="A configured chain name: a `chains:` entry of the target's config.",
     ),
     list_chains: bool = typer.Option(
         False,
@@ -1094,6 +1047,9 @@ def run_chain(
             "record at that step."
         ),
     ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print the ordered plan and write nothing (§11)."
+    ),
 ) -> None:
     """List the configured chains, or run one workflow chain (``docs/chain-contract.md`` §11).
 
@@ -1102,38 +1058,30 @@ def run_chain(
     configured chain, whose inputs arrive only through repeatable ``--set k=v``. Since
     07-C4.2 the run is the chain engine's — ``aidw.workflows.chain.run_chain`` executes the
     declared ``workflow`` steps in order and returns the first non-zero step exit unchanged
-    (``docs/chain-contract.md`` §3.1, §10; design §8.6). A legacy-only flag beside a
-    configured chain's name is refused at exit 2 (Req 3): gate authority is a step's
-    ``gates:`` policy's and inputs are ``--set``'s.
+    (``docs/chain-contract.md`` §3.1, §10; design §8.6).
 
     ``--resume`` and ``--from <step-id>`` are the chain layer's own (``docs/chain-contract.md``
     §9, 07-C6.1): ``--resume`` adopts the newest chain record for this chain and run branch
     and re-runs the first step that is not ``succeeded``; ``--from`` names a **chain step id**
     (never a workflow stage name) and starts a new record at it unless ``--resume`` continues
-    the adopted one. A legacy chain has no chain record, so both are refused for it through
-    one ``MESSAGES`` row before anything is dispatched (H13: the pair is never forwarded).
+    the adopted one. Neither is ever forwarded into the workflow a step dispatches (H13).
 
-    The three legacy chains are unchanged by 07-C3.3: ``prompt-to-fix`` is the full cycle
-    (prompt, implement, review, approve-followups, fix); its ``approve-followups`` gate is
-    auto-approved unless ``--deny-gates approve-followups`` refuses it, and every other
-    gate keeps normal semantics. C7.1 removes this dispatch.
-
-    A **declared** chain of a legacy name is not a legacy chain (design §17 Z69): the
-    target's ``chains:`` entry wins, so a config declaring ``task-to-pr``,
-    ``review-and-fix`` or ``prompt-to-fix`` runs it through the chain engine with ``--set``
-    inputs, a chain record and ``--resume``/``--from``. The positional form and the ten
-    legacy flags are then refused exactly as for any other configured chain.
+    Since 07-C7.1b there is **one** surface: ``<chain>`` is a name the target's ``chains:``
+    block declares, and any other name — including the three historical compositions the
+    reference config happens to use — is the same exit-2 unknown-chain refusal (§10). Gate
+    authority is a step's declared ``gates:`` policy (§7.2) and inputs are ``--set`` only
+    (§4.1), so ``aidw run`` declares no per-stage option at all.
     """
     if json_output and not list_chains:
         typer.echo("--json requires --list: use `aidw run --list --json`", err=True)
         raise typer.Exit(EXIT_USAGE)
 
     # §11's two invocation forms are exclusive. `<chain>` is itself positional, so the
-    # refusal is about the *other* positionals and `--set`: `--list` describes, it never
-    # runs, so an input to run with or a chain to run cannot accompany it.
-    if list_chains and (chain is not None or phase or epic or task):
+    # refusal is about that positional and `--set`: `--list` describes, it never runs, so
+    # an input to run with or a chain to run cannot accompany it.
+    if list_chains and chain is not None:
         typer.echo(
-            "--list takes no <chain> or positional arguments: "
+            "--list takes no <chain>: "
             "`aidw run --list [--json]` lists; `aidw run <chain> [--set k=v ...]` runs",
             err=True,
         )
@@ -1158,176 +1106,40 @@ def run_chain(
     if chain is None:
         typer.echo(
             "aidw run requires a chain name or --list: `aidw run <chain> [--set k=v ...]` "
-            "or `aidw run --list [--json]` (the legacy chains are "
-            f"{' | '.join(LEGACY_CHAINS)})",
+            "or `aidw run --list [--json]`",
             err=True,
         )
         raise typer.Exit(EXIT_USAGE)
 
-    # A **declared** chain shadows the same-named legacy dispatch (design §17 Z69): §11's
-    # `<chain>` is a declared name, so a target whose `aidw/config.yaml` re-expresses
-    # `task-to-pr`/`prompt-to-fix`/`review-and-fix` — what the shipped reference config
-    # declares — must reach the chain engine with `--set`, not the positional legacy form
-    # with a refusal.
-    # The distinction is made by reading the config, so a config refusal is a refusal for a
-    # legacy name too: falling back to the legacy dispatch would silently ignore a broken
-    # `chains:` block, which is the bypass §10 forbids.
-    legacy = False
-    if chain in LEGACY_CHAINS:
-        legacy = chain not in _configured_chains(repo)
-
-    # A legacy chain is a positional *command*, not a configured chain: it has no declared
-    # inputs, so a `--set` would be silently ignored if it were allowed through.
-    if legacy and set_inputs:
-        typer.echo(
-            f"chain `{chain}` is one of the legacy chains and takes no `--set` inputs; "
-            "`--set` supplies a configured chain's declared inputs",
-            err=True,
-        )
-        raise typer.Exit(EXIT_USAGE)
-
-    if legacy:
-        # §9: a legacy chain writes no chain record, so `--resume` has nothing to adopt and a
-        # chain `--from` (a **step id**) cannot be the workflow's own `--from <stage>` — H13
-        # forbids forwarding the pair. One `MESSAGES` row, same pre-dispatch seat as the
-        # `--set` refusal above, so nothing is dispatched and no record exists (§10).
-        refused_resume = chain_workflow.legacy_resume_refusal(
-            chain, resume=resume, from_step=from_step
-        )
-        if refused_resume is not None:
-            raise typer.Exit(refused_resume)
-
-    if legacy and chain == "task-to-pr":
-        if not (phase and epic and task):
-            typer.echo("task-to-pr requires <phase> <epic> <task>", err=True)
-            raise typer.Exit(EXIT_USAGE)
-        code = run_workflow.task_to_pr(
-            phase=phase,
-            epic=epic,
-            task=task,
+    # The declared block is loaded under the same discovery ladder as `--list`, so both
+    # forms read one file (§2.1). An unknown name raises UnknownChainError (Z41) and every
+    # refusal here happens at exit 2 *before* a chain record could exist (§10).
+    try:
+        definition = _configured_chain(_configured_chains(repo), chain)
+        inputs = _resolve_chain_inputs(definition, set_inputs, repo.root)
+    except (UnknownChainError, ChainFieldError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(EXIT_USAGE) from None
+    # The engine (07-C4.2, design §8.6, `docs/chain-contract.md` §3.1): steps in declared
+    # order, one whole workflow run each, the first non-zero exit returned unchanged
+    # (§10). `--dry-run` prints the plan and writes nothing (§11). `--resume`/`--from`
+    # are the **chain** layer's (C6.1, contract §9): the engine's keyword is `from_step`
+    # because a chain `--from` takes a step id, never a workflow stage name — and neither
+    # flag is ever forwarded into the workflow a step dispatches. The chain holds no
+    # worktree lock: each workflow acquires and releases its own.
+    raise typer.Exit(
+        chain_workflow.run_chain(
+            definition,
+            inputs,
             repo=repo,
             aidt=aidt,
             workspace=workspace,
-            approve_all=yes,
-            skip_gates=list(skip_gates),
-            deny_gates=list(deny_gates),
-            gate_default=_gate_default_value(gate_default),
-            strict=strict,
             dry_run=dry_run,
-            parallel=parallel,
-            allow_incomplete_prereqs=allow_incomplete_prereqs,
             stream=bool(_state["verbose"]),
+            resume=resume,
+            from_step=from_step,
         )
-    elif legacy and chain == "prompt-to-fix":
-        if not (phase and epic and task):
-            typer.echo("prompt-to-fix requires <phase> <epic> <task>", err=True)
-            raise typer.Exit(EXIT_USAGE)
-        code = run_workflow.prompt_to_fix(
-            phase=phase,
-            epic=epic,
-            task=task,
-            repo=repo,
-            aidt=aidt,
-            workspace=workspace,
-            pr=pr,
-            approve_all=yes,
-            skip_gates=list(skip_gates),
-            deny_gates=list(deny_gates),
-            gate_default=_gate_default_value(gate_default),
-            strict=strict,
-            dry_run=dry_run,
-            parallel=parallel,
-            force_model=force_model,
-            max_iterations=max_iterations,
-            allow_incomplete_prereqs=allow_incomplete_prereqs,
-            stream=bool(_state["verbose"]),
-        )
-    elif legacy and chain == "review-and-fix":
-        if pr is None:
-            typer.echo("review-and-fix requires --pr <n>", err=True)
-            raise typer.Exit(EXIT_USAGE)
-        code = run_workflow.review_and_fix(
-            pr=pr,
-            repo=repo,
-            aidt=aidt,
-            workspace=workspace,
-            approve_all=yes,
-            skip_gates=list(skip_gates),
-            deny_gates=list(deny_gates),
-            gate_default=_gate_default_value(gate_default),
-            strict=strict,
-            dry_run=dry_run,
-            force_model=force_model,
-            max_iterations=max_iterations,
-            stream=bool(_state["verbose"]),
-        )
-    else:
-        # A declared config chain (07-C3.3/C4.2). Its inputs are `--set` only: the three
-        # positionals that follow `<chain>` are the *legacy* form's, so a value in one of
-        # them would otherwise be silently ignored (§4.1: `--set` is the only input
-        # channel).
-        if phase or epic or task:
-            typer.echo(
-                f"chain `{chain}` is a configured chain: its inputs are supplied with "
-                "`--set k=v`, never positionally",
-                err=True,
-            )
-            raise typer.Exit(EXIT_USAGE)
-        # 07-C4.2 Req 3: this command still declares the three historical chains' flags, so
-        # an operator can pass one beside a configured chain's name. A configured chain
-        # takes gate authority from its declared `gates:` policy (§7.2; C5.3) and inputs
-        # from `--set` only (§4.1, §11), so a non-default value here would be silently
-        # dropped — and an operator passing `--deny-gates` believes a protection is active.
-        # The rule and its one message are the engine's (`aidw/workflows/chain.py`); this is
-        # the spelling table only, refused at exit 2 before anything is loaded or written.
-        refused = chain_workflow.legacy_flag_refusal(
-            chain,
-            {
-                "--pr": pr,
-                "--yes": yes,
-                "--skip-gates": list(skip_gates),
-                "--deny-gates": list(deny_gates),
-                "--gate-default": gate_default,
-                "--strict": strict,
-                "--parallel": parallel,
-                "--force-model": force_model,
-                "--max-iterations": max_iterations,
-                "--allow-incomplete-prereqs": allow_incomplete_prereqs,
-            },
-        )
-        if refused is not None:
-            raise typer.Exit(refused)
-        # The declared block is loaded under the same discovery ladder as `--list`, so both
-        # forms read one file (§2.1). An unknown name raises UnknownChainError (Z41) and
-        # every refusal here happens at exit 2 *before* a chain record could exist (§10).
-        try:
-            definition = _configured_chain(_configured_chains(repo), chain)
-            inputs = _resolve_chain_inputs(definition, set_inputs, repo.root)
-        except (UnknownChainError, ChainFieldError) as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(EXIT_USAGE) from None
-        # The engine (07-C4.2, design §8.6, `docs/chain-contract.md` §3.1): steps in declared
-        # order, one whole workflow run each, the first non-zero exit returned unchanged
-        # (§10). `--dry-run` prints the plan and writes nothing (§11). `--resume`/`--from`
-        # are the **chain** layer's (C6.1, contract §9): the engine's keyword is `from_step`
-        # because a chain `--from` takes a step id, never a workflow stage name — and neither
-        # flag is ever forwarded into the workflow a step dispatches. The chain holds no
-        # worktree lock: each workflow acquires and releases its own.
-        raise typer.Exit(
-            chain_workflow.run_chain(
-                definition,
-                inputs,
-                repo=repo,
-                aidt=aidt,
-                workspace=workspace,
-                dry_run=dry_run,
-                stream=bool(_state["verbose"]),
-                resume=resume,
-                from_step=from_step,
-            )
-        )
-
-    raise typer.Exit(code)
+    )
 
 
 # --------------------------------------------------------------------------- #

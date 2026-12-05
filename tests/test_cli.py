@@ -7,6 +7,7 @@ import random
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,18 @@ from aidw.workflows import (
 )
 
 runner = CliRunner()
+
+#: ANSI styling escapes. Typer paints its rich error panel — and forces the console into
+#: terminal mode — as soon as it sees `GITHUB_ACTIONS`, `FORCE_COLOR` or `PY_COLORS`
+#: (`typer/rich_utils.py`), so the same usage error is bare on a laptop and painted in CI.
+#: Painted, it splits an option spelling across escapes (`\x1b[1m-\x1b[0m\x1b[1m-pr`), so a
+#: test reading CLI text strips styling first and then means the same thing in both.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """``text`` without ANSI styling, so an assertion reads the message, not its paint."""
+    return _ANSI_ESCAPE.sub("", text)
 
 ROADMAP_FIXTURE = """# Phase 3: Test Phase
 
@@ -186,18 +199,6 @@ def test_help_lists_workflow_groups() -> None:
         assert command in result.stdout
 
 
-def test_run_chain_requires_arguments() -> None:
-    result = runner.invoke(app, ["run", "task-to-pr"])
-    assert result.exit_code == 2
-    assert "requires" in result.stderr
-
-
-def test_run_chain_prompt_to_fix_requires_arguments() -> None:
-    result = runner.invoke(app, ["run", "prompt-to-fix"])
-    assert result.exit_code == 2
-    assert "prompt-to-fix requires" in result.stderr
-
-
 def test_run_chain_rejects_unknown_name(tmp_path: Path) -> None:
     """Re-baselined by 07-C3.3: the refusal is config-driven, not the legacy three only."""
     target = _init_chain_repo(tmp_path)
@@ -207,10 +208,10 @@ def test_run_chain_rejects_unknown_name(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "Traceback" not in result.output
     assert "unknown chain `unknown-chain`" in result.stderr
-    # The configured chains are named, and so are the legacy names that `--list` cannot
-    # show until C7.1 deletes them.
+    # The configured chains are named, and nothing else: since 07-C7.1b a name is either
+    # declared in `chains:` or unknown, so no other name can be suggested as a way to run.
     assert "`zulu`" in result.stderr
-    assert "prompt-to-fix" in result.stderr
+    assert "configured chains are `zulu`, `alpha`" in result.stderr
     _assert_no_chain_record(target)
 
 
@@ -230,15 +231,6 @@ def _plain_help(args: list[str], *, width: int = 120) -> str:
 
     assert result.exit_code == 0, result.output
     return _ANSI.sub("", result.stdout)
-
-
-def test_run_chain_accepts_allow_incomplete_prereqs() -> None:
-    """H13: the ordering override L1.2's refusal names must exist on `aidw run` too.
-
-    A chain runs `prompt` first, so its preflight's "re-run with
-    `--allow-incomplete-prereqs`" advice is only actionable if the chain accepts it.
-    """
-    assert "--allow-incomplete-prereqs" in _plain_help(["run"])
 
 
 # --------------------------------------------------------------------------- #
@@ -569,7 +561,6 @@ def test_a_chain_invocation_reads_the_pointer_config_and_never_falls_back(
     [
         (["run", "--json"], "--json requires --list"),
         (["run", "--list", "zulu"], "--list takes no <chain>"),
-        (["run", "--list", "zulu", "07", "C3", "C3.3"], "--list takes no <chain>"),
         (["run", "--list", "--set", "phase=07"], "--list takes no `--set`"),
     ],
 )
@@ -587,14 +578,19 @@ def test_the_two_invocation_forms_are_exclusive(
 
 
 def test_a_configured_chain_refuses_inputs_carried_positionally(tmp_path: Path) -> None:
-    """Requirement 3/§4.1: `--set` is the only input channel for a configured chain."""
+    """Requirement 3/§4.1: `--set` is the only input channel for a configured chain.
+
+    Since 07-C7.1b there is no second positional to carry a value in, so `<chain>` is the
+    only one accepted and Click refuses the extra argument itself — the value is still never
+    read as an input, which is the property §4.1 requires.
+    """
     target = _init_chain_repo(tmp_path)
 
     result = runner.invoke(app, ["--repo", str(target), "run", "zulu", "07"])
 
     assert result.exit_code == 2
-    assert "`--set k=v`" in result.stderr
-    assert "never positionally" in result.stderr
+    assert "unexpected extra argument" in result.stderr
+    assert "(07)" in result.stderr  # the value that must never become an input
     _assert_no_chain_record(target)
 
 
@@ -829,85 +825,43 @@ def test_a_path_input_accepts_an_absolute_value(
     assert calls[0]["task_prompt_path"] == outside.resolve()
 
 
-#: The ten flags `aidw run` still declares for the three legacy chains, each with a
-#: non-default value (`aidw/workflows/chain.py:LEGACY_FLAG_DEFAULTS`).
-LEGACY_FLAG_ARGV: tuple[tuple[str, list[str]], ...] = (
-    ("--pr", ["--pr", "7"]),
-    ("--yes", ["--yes"]),
-    ("--skip-gates", ["--skip-gates", "approve-task-prompt"]),
-    ("--deny-gates", ["--deny-gates", "approve-followups"]),
-    ("--gate-default", ["--gate-default", "deny"]),
-    ("--strict", ["--strict"]),
-    ("--parallel", ["--parallel"]),
-    ("--force-model", ["--force-model"]),
-    ("--max-iterations", ["--max-iterations", "3"]),
-    ("--allow-incomplete-prereqs", ["--allow-incomplete-prereqs"]),
+#: The ten options `aidw run` declared for the three legacy chains and no longer does
+#: (07-C7.1b Req 1). Each belonged to a workflow orchestrator, never to a chain.
+RETIRED_RUN_OPTIONS: tuple[str, ...] = (
+    "--pr",
+    "--yes",
+    "--skip-gates",
+    "--deny-gates",
+    "--gate-default",
+    "--strict",
+    "--parallel",
+    "--force-model",
+    "--max-iterations",
+    "--allow-incomplete-prereqs",
 )
 
 
-@pytest.mark.parametrize(("flag", "argv"), LEGACY_FLAG_ARGV)
-def test_a_configured_chain_refuses_every_legacy_only_flag(
-    flag: str,
-    argv: list[str],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("flag", RETIRED_RUN_OPTIONS)
+def test_a_retired_chain_option_is_an_unknown_option(
+    flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """07-C4.2 Req 3: exit 2 naming the flag, no chain record, and the engine never runs.
+    """07-C7.1b Req 1: the ten legacy-only options are gone, refused by the CLI itself.
 
-    The refusal is not cosmetic: a configured chain takes gate authority from its declared
-    `gates:` policy (§7.2, C5.3) and inputs from `--set` only (§4.1, §11), so an operator
-    passing `--deny-gates approve-followups` would believe a protection is active while
-    nothing honoured it. The engine fake records every dispatch, so "the engine never ran"
-    is asserted rather than inferred from an empty output.
+    The protection did not move, only its author: `--deny-gates approve-followups` on
+    `aidw run` is still exit 2 **before** any chain is loaded, so a flag can never be
+    silently ignored — which is the failure C5.3's refusal existed to prevent. Chain
+    authority comes from a step's declared `gates:` policy (§7.2) and inputs from `--set`
+    only (§4.1, §11), so there is nothing for a workflow flag to describe.
     """
     target = _init_chain_repo(tmp_path)
     calls = _fake_chain_workflows(monkeypatch)
 
-    result = runner.invoke(app, ["--repo", str(target), "run", "zulu", *argv])
+    result = runner.invoke(app, ["--repo", str(target), "run", "zulu", flag])
 
     assert result.exit_code == 2, result.output
-    assert flag in result.stderr
-    assert "configured chain" in result.stderr
-    assert "`gates:`" in result.stderr and "`--set`" in result.stderr
+    assert f"No such option: {flag}" in _plain(result.stderr)
     assert calls == []
     _assert_no_chain_record(target)
-
-
-@pytest.mark.parametrize("word", ["true", "false"])
-def test_the_legacy_flag_defaults_are_tolerated_on_a_configured_chain(
-    word: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Req 3 is about *passed* flags: spelling the default value runs the chain normally.
-
-    `--gate-default`/`--max-iterations` are the two whose default a `--set`-only chain could
-    plausibly be given, so they are the ones a naive "flag present ⇒ refuse" rule would
-    break. The engine runs and the record is written.
-    """
-    target = _init_chain_repo(tmp_path)
-    (target / "task.md").write_text("x", encoding="utf-8")
-    calls = _fake_chain_workflows(monkeypatch)
-
-    result = runner.invoke(
-        app,
-        [
-            "--repo",
-            str(target),
-            "run",
-            "zulu",
-            "--max-iterations",
-            "10",
-            "--set",
-            "phase=07",
-            "--set",
-            "prompt_file=task.md",
-            "--set",
-            f"unattended={word}",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert len(calls) == 1
-    assert _chain_record(target)["steps"][0]["exit_code"] == 0
 
 
 def test_a_failing_step_code_is_the_cli_exit_code(
@@ -1004,29 +958,6 @@ def test_a_v1_config_declaring_chains_refuses_through_the_loader(tmp_path: Path)
     _assert_no_chain_record(target)
 
 
-def test_legacy_chains_keep_their_positional_form_and_take_no_set(tmp_path: Path) -> None:
-    """Requirement 7: C3.3 leaves the three legacy chains' own dispatch untouched."""
-    target = _init_chain_repo(tmp_path)
-
-    for argv, expected in (
-        (["run", "task-to-pr"], "task-to-pr requires"),
-        (["run", "prompt-to-fix"], "prompt-to-fix requires"),
-        (["run", "review-and-fix"], "review-and-fix requires --pr"),
-    ):
-        result = runner.invoke(app, ["--repo", str(target), *argv])
-        assert result.exit_code == 2
-        assert expected in result.stderr
-
-    # A legacy chain has no declared inputs, so a `--set` is refused, never ignored.
-    refused = runner.invoke(
-        app, ["--repo", str(target), "run", "task-to-pr", "--set", "phase=07"]
-    )
-    assert refused.exit_code == 2
-    assert "legacy" in refused.stderr
-    assert "takes no `--set`" in refused.stderr
-    _assert_no_chain_record(target)
-
-
 def test_a_declared_chain_shadows_the_same_named_legacy_dispatch(tmp_path: Path) -> None:
     """Z69: a declared `task-to-pr` runs through the chain engine, taking `--set` inputs.
 
@@ -1063,60 +994,16 @@ def test_a_declared_chain_shadows_the_same_named_legacy_dispatch(tmp_path: Path)
     _assert_no_chain_record(target)
 
 
-def test_a_declared_legacy_name_refuses_the_positional_form(tmp_path: Path) -> None:
-    """Z69/§4.1: the positional form belongs to the legacy chain, never the declared one."""
-    target = _init_chain_repo(tmp_path, DECLARED_LEGACY_CHAINS_CONFIG)
+def test_a_broken_config_refuses_a_formerly_legacy_name_too(tmp_path: Path) -> None:
+    """Z69: the config is read before anything is dispatched, so a refusal is one for all.
 
-    result = runner.invoke(app, ["--repo", str(target), "run", "task-to-pr", "07", "C7", "C7.1a"])
-
-    assert result.exit_code == 2, result.output
-    assert "configured chain" in result.stderr
-    assert "never positionally" in result.stderr
-    _assert_no_chain_record(target)
-
-
-def test_a_declared_legacy_name_refuses_the_legacy_flags(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Z69: `--pr` is refused, not required — the declared chain takes `pr_number` (§5.4).
-
-    The discriminator is the direction of the refusal: the legacy `review-and-fix`
-    *requires* `--pr`, so a target that declares the chain must not fall into that branch.
-    """
-    target = _init_chain_repo(tmp_path, DECLARED_LEGACY_CHAINS_CONFIG)
-    calls = _fake_chain_workflows(monkeypatch)
-
-    result = runner.invoke(
-        app,
-        [
-            "--repo",
-            str(target),
-            "run",
-            "review-and-fix",
-            "--pr",
-            "7",
-            "--set",
-            "phase=07",
-            "--set",
-            "task=C7.1a",
-        ],
-    )
-
-    assert result.exit_code == 2, result.output
-    assert "configured chain" in result.stderr and "`--pr`" in result.stderr
-    assert calls == []
-    _assert_no_chain_record(target)
-
-
-def test_a_broken_config_refuses_a_legacy_name_too(tmp_path: Path) -> None:
-    """Z69: the precedence is decided by reading the config, so a refusal is one for both.
-
-    Falling back to the legacy dispatch on a config refusal would silently ignore a broken
-    `chains:` block — the bypass `docs/chain-contract.md` §10 forbids.
+    A name that used to reach a hardcoded chain is an ordinary declared name now, so a
+    broken `chains:` block refuses it at exit 2 rather than falling back to anything — the
+    bypass `docs/chain-contract.md` §10 forbids.
     """
     target = _init_chain_repo(tmp_path, BROKEN_CHAINS_CONFIG)
 
-    result = runner.invoke(app, ["--repo", str(target), "run", "task-to-pr", "07", "C7", "C7.1a"])
+    result = runner.invoke(app, ["--repo", str(target), "run", "task-to-pr"])
 
     assert result.exit_code == 2, result.output
     assert "chains.broken" in result.stderr
@@ -1124,14 +1011,36 @@ def test_a_broken_config_refuses_a_legacy_name_too(tmp_path: Path) -> None:
     _assert_no_chain_record(target)
 
 
-def test_run_help_advertises_the_list_and_set_forms() -> None:
-    """§11's surface is discoverable in `--help`, beside the legacy names C7.1 removes."""
-    help_text = _plain_help(["run"], width=200)
+def _run_options() -> list[str]:
+    """`aidw run --help`'s own **Options** block, one option name per row, in order.
 
-    for token in ("--list", "--json", "--set"):
-        assert token in help_text, token
-    for legacy in ("task-to-pr", "prompt-to-fix", "review-and-fix"):
-        assert legacy in help_text, legacy
+    `--help` itself and the `Global options` epilog every subcommand appends
+    (`aidw/cli.py:_command`) are always there, so they are not part of the block this
+    reads: the assertion using it is about the options `aidw run` itself declares.
+    """
+    help_text = _plain_help(["run"], width=200)
+    start = help_text.index("─ Options ─")
+    end = help_text.index("Global options", start)
+    return re.findall(r"^\W*(--[a-z-]+)", help_text[start:end], re.M)
+
+
+def test_run_help_advertises_the_list_and_set_forms() -> None:
+    """§11's surface is discoverable in `--help`'s own Options block.
+
+    Since 07-C7.1b that block is the **whole** `aidw run` surface: the ten legacy-only
+    options and the three positionals are gone, so the six kept options are all of it
+    (`--help` and the `Global options` epilog are excluded by `_run_options_block`).
+    """
+    options = [option for option in _run_options() if option != "--help"]
+
+    assert options == [
+        "--list",
+        "--json",
+        "--set",
+        "--resume",
+        "--from",
+        "--dry-run",
+    ]
 
 
 def test_run_help_advertises_the_chain_resume_and_from_options() -> None:
@@ -1180,6 +1089,95 @@ def test_a_configured_chain_forwards_resume_and_from_to_the_chain_layer(
     assert refused.exit_code == 2, refused.output
     assert "`--from nope`" in refused.stderr
     assert calls == []
+    _assert_no_chain_record(target)
+
+
+# --------------------------------------------------------------------------- #
+# 07-C7.1b: one `aidw run` surface — no hardcoded chain survives in `aidw/`
+# --------------------------------------------------------------------------- #
+
+#: The three hardcoded chains 07-C7.1b retired. They remain valid *declared* chain ids
+#: (`chains.example.yaml` uses them), so the sweep is about the toolkit naming them as a
+#: dispatch, never about the strings existing anywhere in the repository.
+RETIRED_CHAIN_NAMES: tuple[str, ...] = ("task-to-pr", "review-and-fix", "prompt-to-fix")
+
+
+def _modules_naming(
+    root: Path, names: Sequence[str] = RETIRED_CHAIN_NAMES
+) -> list[tuple[str, str]]:
+    """Every ``*.py`` under ``root`` that names one of ``names``: ``(module, name)`` pairs.
+
+    The shape `tests/test_chains_example.py`'s reference test already uses —
+    ``Path.rglob("*.py")`` — and that is what puts three neighbours out of scope by
+    construction rather than by an exclusion list: a `__pycache__` entry is a ``.pyc``, the
+    `aidw/aidw` entry point is an extensionless shim, and `aidw/conventions.md` is not Python
+    at all.
+    """
+    return sorted(
+        (path.relative_to(root).as_posix(), name)
+        for path in root.rglob("*.py")
+        for name in names
+        if name in path.read_text(encoding="utf-8")
+    )
+
+
+def test_no_aidw_module_names_a_retired_chain() -> None:
+    """Requirement 3: the retirement is total, proven over the real package tree.
+
+    `docs/chain-contract.md` §11 makes `<chain>` a *declared* name, so the toolkit cannot
+    name a chain it does not ship: a docstring that says `aidw run <one of the three>` is
+    the same stale claim as a dispatch branch, and this is the sweep that keeps the next one
+    from being written. `tests/` is deliberately not swept — the retired names are legal
+    fixture data there.
+    """
+    assert _modules_naming(toolkit_root() / "aidw") == []
+
+
+def test_the_retired_chain_sweep_catches_a_module_that_names_one(tmp_path: Path) -> None:
+    """Requirement 3's fail side: the sweep must go red on a module that names one.
+
+    A synthetic package proves the assertion is not vacuous — one module per retired name,
+    each named the way the deleted `run.py` did — while the three neighbours the sweep
+    excludes are present *with* a retired name in them, so an over-broad ``rglob`` pattern
+    (`*`, `**/*`, ``*.pyc``) fails here instead of passing silently.
+    """
+    package = tmp_path / "aidw"
+    (package / "workflows").mkdir(parents=True)
+    (package / "cli.py").write_text("CHAIN = 'declared'\n", encoding="utf-8")
+    for name in RETIRED_CHAIN_NAMES:
+        (package / "workflows" / f"{name.replace('-', '_')}.py").write_text(
+            f'"""Runs `aidw run {name}`."""\n', encoding="utf-8"
+        )
+    # The three neighbours, each carrying a retired name and each out of scope:
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "task_to_pr.cpython-312.pyc").write_text(
+        "task-to-pr", encoding="utf-8"
+    )
+    (package / "aidw").write_text("#!/usr/bin/env python\n# task-to-pr\n", encoding="utf-8")
+    (package / "conventions.md").write_text("run prompt-to-fix\n", encoding="utf-8")
+
+    assert _modules_naming(package) == [
+        ("workflows/prompt_to_fix.py", "prompt-to-fix"),
+        ("workflows/review_and_fix.py", "review-and-fix"),
+        ("workflows/task_to_pr.py", "task-to-pr"),
+    ]
+
+
+@pytest.mark.parametrize("name", RETIRED_CHAIN_NAMES)
+def test_each_retired_chain_name_is_now_an_unknown_chain(name: str, tmp_path: Path) -> None:
+    """Requirement 1's `Done when`: `aidw run <retired name>` is the plain unknown-chain exit 2.
+
+    One case per retired name, because the failure this closes is a *name-specific* dispatch
+    branch: the same argv must reach the configured-chain path (design §17 Z69's outcome) and
+    be refused there for being undeclared, with `--dry-run` changing nothing about that.
+    """
+    target = _init_chain_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", name, "--dry-run"])
+
+    assert result.exit_code == 2, result.output
+    assert f"unknown chain `{name}`" in result.stderr
+    assert "requires" not in result.stderr
     _assert_no_chain_record(target)
 
 

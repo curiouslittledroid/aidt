@@ -40,7 +40,7 @@ Six boundaries are deliberate, each bought by an earlier task's decision:
   is exit 4 in a real run (§10: the definition is not malformed — a malformed token is exit
   2 at load) and ``unknown (dry-run)`` under ``--dry-run`` (§11), whichever family reported
   it. The built-ins' repo-state discovery itself lives in :mod:`aidw.discovery`, never here,
-  because ``run.py``'s same four helpers move there for C7.1.
+  so a token's repo read has one home and the engine stays a dispatcher.
 * **A ``script`` step never sees a shell and never inherits the environment** (contract §3.3):
   its declared ``run:`` argv list is handed to :func:`subprocess.run` as a list, and the child
   environment is exactly :data:`aidw.chain_registry.SCRIPT_ENV_RESERVED`'s four names plus the
@@ -199,11 +199,6 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
         # and never as a success banner — a chain whose every step succeeded prints its last
         # outcome row and nothing more (§13's third rule).
         "complete": "chain complete.",
-        "legacy_flag": (
-            "chain `{chain}` is a configured chain and takes no {flags}: it takes gate "
-            "authority from its declared `gates:` policy (§7.2; 07-C5.3) and inputs from "
-            "`--set` only (§4.1, §11); nothing was run"
-        ),
         # C6.1's resume surface (§9). C6.2 pins these bytes; the wording is this task's.
         "resume_adopted": (
             "chain:  resume  {chain_run_id}  (the newest chain record for chain `{chain}` "
@@ -223,33 +218,8 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
             "chain `{chain}`: `--from {step}` names no step of this chain (steps: {steps}); "
             "nothing was run"
         ),
-        "legacy_resume": (
-            "chain `{chain}` is one of the legacy chains and has no chain record, so it takes "
-            "no {flags}: a chain `--resume` adopts a chain record and a chain `--from` names "
-            "a step id (§9); nothing was run"
-        ),
     }
 )
-
-#: The legacy-only flags ``aidw run`` still declares for the three historical chains, with
-#: the value each must keep for a configured chain (Req 3). Gate authority comes from a
-#: step's declared ``gates:`` policy and inputs from ``--set`` only, so a non-default value
-#: here would be **silently ignored** — and an operator passing ``--deny-gates`` believes a
-#: protection is active. The defaults are ``aidw.cli.run_chain``'s own option defaults; the
-#: CLI passes what it received and this table decides, so the rule has one home.
-LEGACY_FLAG_DEFAULTS: tuple[tuple[str, Any], ...] = (
-    ("--pr", None),
-    ("--yes", False),
-    ("--skip-gates", []),
-    ("--deny-gates", []),
-    ("--gate-default", None),
-    ("--strict", False),
-    ("--parallel", False),
-    ("--force-model", False),
-    ("--max-iterations", 10),
-    ("--allow-incomplete-prereqs", False),
-)
-
 
 class UnresolvableToken(ChainError):
     """A well-formed token whose value this build cannot produce (§5.2, §10's exit 4).
@@ -278,11 +248,6 @@ def _say(event: str, *, error: bool = False, **fields: Any) -> None:
     to pin and three step types cannot grow three drifting stop lines.
     """
     print(MESSAGES[event].format(**fields), file=sys.stderr if error else sys.stdout)
-
-
-def _format_flags(flags: Sequence[str]) -> str:
-    """A flag list for a message: ``"`--yes`, `--deny-gates`"``."""
-    return ", ".join(f"`{flag}`" for flag in flags)
 
 
 # --------------------------------------------------------------------------- #
@@ -616,10 +581,9 @@ def engine_supplied(
       ``gates:`` policy, compiled by :func:`compile_gate_policy` at the dispatch call site
       and **only** into ``skip_gates``/``deny_gates`` (§7.2, 07-C5.3). ``approve_all`` is
       never set from a policy — it would approve gates the step did not name — and
-      ``gate_default`` stays ``None``. The CLI's legacy ``--yes``/``--skip-gates``/… are
-      refused on a configured chain rather than threaded in (Req 3): an operator believing
-      a gate was approved when it was not is exactly the failure §7.3's authority rule
-      exists to prevent;
+      ``gate_default`` stays ``None``. ``aidw run`` declares no per-stage option at all
+      (Req 3), so nothing is threaded in: an operator believing a gate was approved when it
+      was not is exactly the failure §7.3's authority rule exists to prevent;
     * ``dry_run`` and ``stream``, from the invocation. A dispatch only ever happens on a real
       run (§11 returns after printing the plan), so ``dry_run`` is ``False`` here; it is
       still supplied because §4.2 makes the pair the caller's, never config's.
@@ -719,35 +683,6 @@ def produced_run_id(
         if run.run_id not in seen and run.workflow == workflow
     ]
     return fresh[-1].run_id if fresh else None
-
-
-# --------------------------------------------------------------------------- #
-# The two preflight refusals (Req 3, Req 5)
-# --------------------------------------------------------------------------- #
-
-
-def legacy_flag_refusal(
-    chain: str, passed: Mapping[str, Any]
-) -> int | None:
-    """Refuse a legacy-only flag on a configured chain: exit 2, before any record (Req 3).
-
-    ``aidw.cli.run_chain`` declares the three historical chains' flags alongside the chain
-    surface, so an operator can pass one with a configured chain's name. Dropping it silently
-    is the failure this refuses: ``--deny-gates approve-followups`` would leave the operator
-    believing a protection is active while the chain took its gate authority from nowhere.
-    ``passed`` is what the invocation received, keyed by flag spelling; a value equal to
-    :data:`LEGACY_FLAG_DEFAULTS` is the default and harmless. Returns ``None`` when nothing
-    was passed, else :data:`EXIT_USAGE` after printing the one message naming every flag.
-    """
-    offending = [
-        flag
-        for flag, default in LEGACY_FLAG_DEFAULTS
-        if passed.get(flag, default) != default
-    ]
-    if not offending:
-        return None
-    _say("legacy_flag", error=True, chain=chain, flags=_format_flags(offending))
-    return EXIT_USAGE
 
 
 # --------------------------------------------------------------------------- #
@@ -897,25 +832,6 @@ def recorded_artifacts(record: ChainRecord) -> dict[str, dict[str, Path]]:
             str(name): Path(str(path)) for name, path in row.artifacts.items()
         }
     return seeded
-
-
-def legacy_resume_refusal(
-    chain: str, *, resume: bool, from_step: str | None
-) -> int | None:
-    """Refuse ``--resume``/``--from`` on a legacy chain: exit 2, before any dispatch (§9).
-
-    The three historical chains are positional commands with **no chain record**, so there is
-    nothing to adopt, and H13 forbids forwarding their flags into a workflow (a chain
-    ``--from`` is a step id; a workflow ``--from`` is a stage runtime name). Same pre-dispatch
-    seat and same return convention as :func:`legacy_flag_refusal`: ``None`` when neither flag
-    was given, else :data:`EXIT_USAGE` after the one message naming them.
-    """
-    given = {"--resume": resume, "--from": from_step is not None}
-    flags = [flag for flag, passed in given.items() if passed]
-    if not flags:
-        return None
-    _say("legacy_resume", error=True, chain=chain, flags=_format_flags(flags))
-    return EXIT_USAGE
 
 
 # --------------------------------------------------------------------------- #
@@ -1362,7 +1278,7 @@ def run_chain(
     Returns the chain's exit code (§10): ``0`` when every step succeeded, or the **first**
     non-zero step exit **unchanged** — a step's ``1``/``2``/``3``/``4`` keep design §14's
     meaning and a ``script`` step's arbitrary code is returned as it is. The chain layer's own
-    codes are :data:`EXIT_USAGE` (a legacy flag on a configured chain) and :data:`EXIT_REFUSED`
+    codes are :data:`EXIT_USAGE` (a `--set` or resume-surface refusal) and :data:`EXIT_REFUSED`
     (an unmet ``requires:`` entry, a step whose ``args:`` cannot resolve, a ``script`` step
     whose declared ``cwd`` cannot be resolved, or one that could not be launched), each before
     or instead of dispatching the step; an all-``end`` unmet set returns ``0`` (§6).

@@ -364,7 +364,7 @@ def test_approve_followups_prints_the_auto_approving_line_exactly_once(
 ) -> None:
     """Requirement 5/§7.3 I1: one announcement, formatted by the engine's one `MESSAGES` row.
 
-    The prefix is the one ``aidw/workflows/run.py`` prints for the legacy chain
+    The prefix is the one the retired hardcoded chain printed for this approval
     (``chain:  auto-approving `approve-followups``), so the configured chain reproduces
     decision I1's observable behaviour; the tail is C6.2's to pin.
     """

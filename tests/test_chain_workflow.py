@@ -559,9 +559,10 @@ def test_the_engine_supplies_exactly_the_contracts_nine_keywords(
     """Req 3/§4.2: :data:`ENGINE_SUPPLIED` by equality, with the gate defaults intact.
 
     The four gate parameters sit at their **workflow** defaults until C5.3 compiles a step's
-    ``gates:`` policy, and the CLI's legacy gate flags never reach them (an operator passing
-    one is refused at exit 2 — :func:`chain.legacy_flag_refusal`). A name added to
-    ``ENGINE_SUPPLIED`` fails here rather than being silently left out of every dispatch.
+    ``gates:`` policy, and nothing else reaches them: ``aidw run`` declares no per-stage
+    option at all since 07-C7.1b, so there is no CLI gate flag to thread or to refuse. A name
+    added to ``ENGINE_SUPPLIED`` fails here rather than being silently left out of every
+    dispatch.
     """
     repo, aidt, workspace = _paths(tmp_path)
 
@@ -944,56 +945,8 @@ def test_the_engine_never_takes_a_worktree_lock(
 
 
 # --------------------------------------------------------------------------- #
-# Req 3 (the CLI half) and purity
+# Purity
 # --------------------------------------------------------------------------- #
-
-
-def test_legacy_flags_are_refused_on_a_configured_chain(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Req 3: a non-default legacy flag is exit 2 naming it, and defaults are harmless.
-
-    A configured chain takes gate authority from its declared ``gates:`` policy (§7.2, C5.3)
-    and inputs from ``--set`` only (§4.1, §11), so ``--deny-gates``/``--yes`` here would be
-    silently dropped — the failure the refusal exists to prevent.
-    """
-    assert chain.legacy_flag_refusal("deliver", dict(chain.LEGACY_FLAG_DEFAULTS)) is None
-    assert chain.legacy_flag_refusal("deliver", {}) is None
-    capsys.readouterr()
-
-    assert chain.legacy_flag_refusal("deliver", {"--yes": True}) == chain.EXIT_USAGE
-    stderr = capsys.readouterr().err
-    assert "chain `deliver`" in stderr
-    assert "`--yes`" in stderr
-    assert "`gates:`" in stderr and "`--set`" in stderr
-    assert "nothing was run" in stderr
-
-    refused = chain.legacy_flag_refusal(
-        "deliver", {"--yes": True, "--deny-gates": ["approve-followups"]}
-    )
-    assert refused == chain.EXIT_USAGE
-    both = capsys.readouterr().err
-    assert "`--yes`" in both and "`--deny-gates`" in both
-
-
-def test_the_legacy_flag_table_is_the_surface_a_configured_chain_cannot_use() -> None:
-    """Req 3: the ten legacy-only flags, with the defaults a configured chain tolerates."""
-    assert [flag for flag, _default in chain.LEGACY_FLAG_DEFAULTS] == [
-        "--pr",
-        "--yes",
-        "--skip-gates",
-        "--deny-gates",
-        "--gate-default",
-        "--strict",
-        "--parallel",
-        "--force-model",
-        "--max-iterations",
-        "--allow-incomplete-prereqs",
-    ]
-    defaults = dict(chain.LEGACY_FLAG_DEFAULTS)
-    assert defaults["--max-iterations"] == 10
-    assert defaults["--pr"] is None and defaults["--gate-default"] is None
-    assert defaults["--skip-gates"] == [] and defaults["--deny-gates"] == []
 
 
 def test_the_engine_does_not_mutate_its_inputs(tmp_path: Path) -> None:
