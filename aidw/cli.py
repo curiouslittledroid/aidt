@@ -807,7 +807,12 @@ def approve_followups(
 #: The three hardcoded chains ``aidw run`` shipped before the config chain layer, and still
 #: ships until C7.1 deletes ``aidw/workflows/run.py`` (07-C3.3 req 7; epic C7's intro keeps
 #: the two surfaces coexisting). They are **not** configured chains: they keep their own
-#: ``phase epic task`` (``--pr``) form, never appear in ``--list``, and take no ``--set``.
+#: ``phase epic task`` (``--pr``) form, never appear in ``--list``, and take no ``--set`` —
+#: unless the target **declares** a chain of that name, in which case the declared chain wins
+#: (:func:`run`; design §17 Z69). Without that precedence a target config could not re-express
+#: the historical compositions under the names the shipped reference config uses (§11's
+#: ``<chain>`` is a *declared* name), so `--list` would advertise chains `run` could never
+#: dispatch.
 LEGACY_CHAINS: tuple[str, ...] = ("task-to-pr", "prompt-to-fix", "review-and-fix")
 
 
@@ -1112,6 +1117,12 @@ def run_chain(
     (prompt, implement, review, approve-followups, fix); its ``approve-followups`` gate is
     auto-approved unless ``--deny-gates approve-followups`` refuses it, and every other
     gate keeps normal semantics. C7.1 removes this dispatch.
+
+    A **declared** chain of a legacy name is not a legacy chain (design §17 Z69): the
+    target's ``chains:`` entry wins, so a config declaring ``task-to-pr``,
+    ``review-and-fix`` or ``prompt-to-fix`` runs it through the chain engine with ``--set``
+    inputs, a chain record and ``--resume``/``--from``. The positional form and the ten
+    legacy flags are then refused exactly as for any other configured chain.
     """
     if json_output and not list_chains:
         typer.echo("--json requires --list: use `aidw run --list --json`", err=True)
@@ -1153,9 +1164,21 @@ def run_chain(
         )
         raise typer.Exit(EXIT_USAGE)
 
+    # A **declared** chain shadows the same-named legacy dispatch (design §17 Z69): §11's
+    # `<chain>` is a declared name, so a target whose `aidw/config.yaml` re-expresses
+    # `task-to-pr`/`prompt-to-fix`/`review-and-fix` — what the shipped reference config
+    # declares — must reach the chain engine with `--set`, not the positional legacy form
+    # with a refusal.
+    # The distinction is made by reading the config, so a config refusal is a refusal for a
+    # legacy name too: falling back to the legacy dispatch would silently ignore a broken
+    # `chains:` block, which is the bypass §10 forbids.
+    legacy = False
+    if chain in LEGACY_CHAINS:
+        legacy = chain not in _configured_chains(repo)
+
     # A legacy chain is a positional *command*, not a configured chain: it has no declared
     # inputs, so a `--set` would be silently ignored if it were allowed through.
-    if chain in LEGACY_CHAINS and set_inputs:
+    if legacy and set_inputs:
         typer.echo(
             f"chain `{chain}` is one of the legacy chains and takes no `--set` inputs; "
             "`--set` supplies a configured chain's declared inputs",
@@ -1163,7 +1186,7 @@ def run_chain(
         )
         raise typer.Exit(EXIT_USAGE)
 
-    if chain in LEGACY_CHAINS:
+    if legacy:
         # §9: a legacy chain writes no chain record, so `--resume` has nothing to adopt and a
         # chain `--from` (a **step id**) cannot be the workflow's own `--from <stage>` — H13
         # forbids forwarding the pair. One `MESSAGES` row, same pre-dispatch seat as the
@@ -1174,7 +1197,7 @@ def run_chain(
         if refused_resume is not None:
             raise typer.Exit(refused_resume)
 
-    if chain == "task-to-pr":
+    if legacy and chain == "task-to-pr":
         if not (phase and epic and task):
             typer.echo("task-to-pr requires <phase> <epic> <task>", err=True)
             raise typer.Exit(EXIT_USAGE)
@@ -1195,7 +1218,7 @@ def run_chain(
             allow_incomplete_prereqs=allow_incomplete_prereqs,
             stream=bool(_state["verbose"]),
         )
-    elif chain == "prompt-to-fix":
+    elif legacy and chain == "prompt-to-fix":
         if not (phase and epic and task):
             typer.echo("prompt-to-fix requires <phase> <epic> <task>", err=True)
             raise typer.Exit(EXIT_USAGE)
@@ -1219,7 +1242,7 @@ def run_chain(
             allow_incomplete_prereqs=allow_incomplete_prereqs,
             stream=bool(_state["verbose"]),
         )
-    elif chain == "review-and-fix":
+    elif legacy and chain == "review-and-fix":
         if pr is None:
             typer.echo("review-and-fix requires --pr <n>", err=True)
             raise typer.Exit(EXIT_USAGE)

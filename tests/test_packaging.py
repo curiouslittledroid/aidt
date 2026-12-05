@@ -3,9 +3,16 @@
 ``aidw/paths.py:toolkit_root()`` is ``Path(__file__).parent.parent``: it works installed
 only if ``prompts/``, ``agent-configs/`` and ``agents/`` land *beside* ``aidw/`` inside
 site-packages, exactly as they are siblings of the package in the checkout (§3.12). The
-wheel therefore force-includes those three repo-root dirs to the wheel root, and the sdist —
-which hatchling fills with every git-tracked file — is what the wheel is assembled from, so
-the force-included dirs must be tracked and complete (Requirements 2-4).
+wheel therefore force-includes those three repo-root dirs to the wheel root — plus
+``chains.example.yaml``, the one repo-root *file* that ships as copy-paste reference for a
+target repo's `chains:` block (07-C7.1a, design §3/§8.6) — and the sdist, which hatchling
+fills with every git-tracked file, is what the wheel is assembled from, so the
+force-included dirs and file must be tracked and complete (Requirements 2-4).
+
+Payload membership is therefore "a tracked file under one of the three runtime dirs, **or**
+one of the named repo-root files" — :func:`_is_bundled` is that one predicate, used by the
+completeness check, the wheel/sdist equality and the seeded property run, so widening the
+payload is one edit and cannot leave a predicate behind.
 
 The observable proof (Requirement 5) is ``aidw doctor``'s ``toolkit root`` check
 (:func:`aidw.doctor._check_toolkit_root`): it reports ``OK`` for a site-packages-shaped
@@ -45,16 +52,32 @@ from aidw.paths import ToolkitPaths, toolkit_root
 PROJECT_ROOT = toolkit_root()
 PYPROJECT = PROJECT_ROOT / "pyproject.toml"
 
-#: Requirement 2/§3.12: the repo-root siblings of ``aidw/`` that are runtime assets, mapped
-#: to their wheel destination (the wheel root). Exactly three — nothing else is bundled.
+#: Requirement 2/§3.12: the repo-root **directories** beside ``aidw/`` that are runtime
+#: assets, mapped to their wheel destination (the wheel root). Exactly three.
 RUNTIME_ASSET_DIRS = {
     "prompts": "prompts",
     "agent-configs": "agent-configs",
     "agents": "agents",
 }
 
-#: The same dirs as payload prefixes, for membership tests over wheel/sdist entry names.
+#: The one repo-root **file** that ships, mapped to its wheel destination. It is not a
+#: runtime asset ``toolkit_root()`` resolves — nothing in ``aidw/`` reads it — but it is
+#: shipped, copy-pasteable reference config (07-C7.1a, design §3/§8.6), so it belongs to
+#: the payload contract without belonging to :data:`RUNTIME_ASSET_DIRS`.
+ROOT_FILES = {"chains.example.yaml": "chains.example.yaml"}
+
+#: The force-include table as the wheel declares it: the runtime dirs plus the root file.
+FORCE_INCLUDED = {**RUNTIME_ASSET_DIRS, **ROOT_FILES}
+
+#: The runtime dirs as payload prefixes, for membership tests over wheel/sdist entry names.
+#: Derived from the dirs **only** — a file key would yield the match-nothing prefix
+#: ``chains.example.yaml/`` and silently narrow every assertion that uses it.
 ASSET_PREFIXES = tuple(f"{name}/" for name in RUNTIME_ASSET_DIRS)
+
+
+def _is_bundled(rel: str) -> bool:
+    """The payload predicate: under a runtime dir, or one of the shipped root files."""
+    return rel.startswith(ASSET_PREFIXES) or rel in ROOT_FILES
 
 #: Requirement 3's exclusion list: dev-time content that must never become wheel payload.
 #: ``README.md`` is deliberately absent — it ships as wheel *metadata* (``readme``).
@@ -179,8 +202,17 @@ def _tracked_files() -> tuple[str, ...]:
 
 #: What a build reads and force-includes — the tree it must not rewrite while packaging it.
 #: Scoped deliberately: the suite is parallel, so a whole-tree snapshot would also observe
-#: unrelated modules' scratch state and flake.
-BUILD_SCOPE = ("aidw", "prompts", "agent-configs", "agents", "pyproject.toml", "uv.lock")
+#: unrelated modules' scratch state and flake. The root file is listed by name, beside the
+#: dirs, because a build that rewrote it would otherwise go unobserved.
+BUILD_SCOPE = (
+    "aidw",
+    "prompts",
+    "agent-configs",
+    "agents",
+    "chains.example.yaml",
+    "pyproject.toml",
+    "uv.lock",
+)
 
 
 def _git_state() -> str:
@@ -271,16 +303,21 @@ def test_wheel_metadata_carries_that_identity(distribution: Distribution) -> Non
 
 
 # ---------------------------------------------------------------------------
-# Requirement 2/3: exactly the three runtime asset dirs are force-included
+# Requirement 2/3: exactly the three runtime asset dirs and the one root file ship
 # ---------------------------------------------------------------------------
 
 
-def test_wheel_force_includes_exactly_the_three_runtime_asset_dirs() -> None:
+def test_wheel_force_includes_exactly_the_three_runtime_asset_dirs_and_the_root_file() -> None:
     wheel_target = _pyproject()["tool"]["hatch"]["build"]["targets"]["wheel"]
 
     assert wheel_target["packages"] == ["aidw"]
-    assert wheel_target["force-include"] == RUNTIME_ASSET_DIRS
+    assert wheel_target["force-include"] == FORCE_INCLUDED
     assert not set(wheel_target["force-include"]).intersection(DEV_TIME_PAYLOAD_PREFIXES)
+    # The root-file exception is a file, never a dir key (see ASSET_PREFIXES).
+    assert set(ROOT_FILES).isdisjoint(RUNTIME_ASSET_DIRS)
+    assert all(not name.endswith("/") for name in ROOT_FILES)
+    for source in ROOT_FILES:
+        assert (PROJECT_ROOT / source).is_file(), f"missing shipped root file: {source}"
 
 
 def test_wheel_ships_the_task_prompt_under_prompts(distribution: Distribution) -> None:
@@ -326,12 +363,35 @@ def test_wheel_ships_agent_configs_and_agent_context(distribution: Distribution)
 
 
 def test_wheel_ships_every_tracked_runtime_asset(distribution: Distribution) -> None:
-    """Bundling is complete, not a sample: every tracked file in the three dirs ships."""
-    expected = {rel for rel in _tracked_files() if rel.startswith(ASSET_PREFIXES)}
+    """Bundling is complete, not a sample: every tracked runtime asset and root file ships."""
+    expected = {rel for rel in _tracked_files() if _is_bundled(rel)}
 
     assert expected
     missing = sorted(expected - set(distribution.wheel_entries))
     assert missing == []
+
+
+def test_wheel_ships_the_chains_example_at_the_wheel_root(
+    distribution: Distribution,
+) -> None:
+    """07-C7.1a: the example config is wheel payload at the **wheel root**, verbatim.
+
+    At the root, not under a dir: an operator copies it out of an installed toolkit, so a
+    nested path would make the reference depend on where site-packages put it.
+    ``docs/`` staying out is asserted by the dev-time-payload cases above.
+    """
+    with zipfile.ZipFile(distribution.wheel) as archive:
+        assert archive.read(ROOT_FILES["chains.example.yaml"]) == (
+            PROJECT_ROOT / "chains.example.yaml"
+        ).read_bytes()
+
+    assert "chains.example.yaml" in distribution.wheel_entries
+    assert "chains.example.yaml" in distribution.sdist_entries
+    assert not [
+        entry
+        for entry in distribution.wheel_entries
+        if entry.endswith("/chains.example.yaml")
+    ]
 
 
 def test_wheel_ships_the_import_package(distribution: Distribution) -> None:
@@ -379,6 +439,8 @@ def test_sdist_carries_the_same_runtime_assets(distribution: Distribution) -> No
         assert any(
             entry.startswith(f"{dirname}/") for entry in distribution.sdist_entries
         ), f"sdist carries no {dirname}/"
+    for source in ROOT_FILES:
+        assert source in distribution.sdist_entries, f"sdist carries no {source}"
 
     assert "prompts/task-prompt.md" in distribution.sdist_entries
     expected = {f"prompts/{rel}" for rel in inventory.REQUIRED_SCRIPTS}
@@ -386,10 +448,10 @@ def test_sdist_carries_the_same_runtime_assets(distribution: Distribution) -> No
 
 
 def test_wheel_assets_match_the_sdist_assets(distribution: Distribution) -> None:
-    """`uv build` assembles the wheel from the sdist: the same three dirs, file for file."""
+    """`uv build` assembles the wheel from the sdist: the same payload, file for file."""
 
     def assets(entries: tuple[str, ...]) -> set[str]:
-        return {entry for entry in entries if entry.startswith(ASSET_PREFIXES)}
+        return {entry for entry in entries if _is_bundled(entry)}
 
     assert assets(distribution.wheel_entries) == assets(distribution.sdist_entries)
 
@@ -506,27 +568,30 @@ def test_build_is_location_independent_and_writes_nothing_to_the_tree(
 
 
 # ---------------------------------------------------------------------------
-# Seeded property run: bundling is "tracked file under the three dirs", both directions
+# Seeded property run: bundling is "under the three dirs or a shipped root file"
 # ---------------------------------------------------------------------------
 
 #: Pinned seed and run count (AGENTS.md "Tests": pytest only, no ``hypothesis``, so a
-#: reproducible sample is the generator and there is no shrinking).
+#: reproducible sample is the generator and there is no shrinking). The root file is in
+#: the candidate list — and accepted by the predicate — so the shipped example is a
+#: sampled case, not a path the sweep could miss.
 PACKAGING_PROPERTY_SEED = 8101
 PACKAGING_PROPERTY_RUNS = 40
 PACKAGING_PROPERTY_SAMPLE = 6
 
 
-def test_bundling_property_is_the_three_tracked_asset_dirs(
+def test_bundling_property_is_the_three_tracked_asset_dirs_and_the_root_file(
     distribution: Distribution,
 ) -> None:
-    """Seeded property run (seed/runs pinned above): payload == the three asset dirs.
+    """Seeded property run (seed/runs pinned above): payload == dirs or root file.
 
     For every sampled git-tracked path outside ``aidw/``:
 
     * the **sdist** carries it (Requirement 4's premise: hatchling ships the tracked tree,
       which is why the wheel can be assembled from the sdist at all);
     * the **wheel** carries it exactly when it lives under one of the three force-included
-      dirs — never a subset (the missing-assets bug) and never an extra (Requirement 3);
+      dirs **or** is one of the shipped root files — never a subset (the missing-assets
+      bug) and never an extra (Requirement 3);
     * when it is carried, the wheel bytes equal the checkout's — bundling is a verbatim
       copy, so the shipped prompts and scripts cannot drift from the tested ones.
     """
@@ -541,7 +606,7 @@ def test_bundling_property_is_the_three_tracked_asset_dirs(
         for case in range(PACKAGING_PROPERTY_RUNS):
             for rel in rng.sample(candidates, PACKAGING_PROPERTY_SAMPLE):
                 label = (case, rel)
-                bundled = rel.startswith(ASSET_PREFIXES)
+                bundled = _is_bundled(rel)
 
                 assert rel in sdist, label
                 assert (rel in wheel) is bundled, label
