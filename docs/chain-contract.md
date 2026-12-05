@@ -570,7 +570,14 @@ aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
   form prints `default`). This output is the discoverability replacement for the three chains
   that used to appear in `--help`, so it is complete, not best-effort.
 - `<chain>` is a declared chain name and the only positional argument accepted; `--set` is the
-  only input channel (§4.1).
+  only input channel (§4.1). A **declared** chain also wins over the transitional legacy
+  dispatch of the same name (design §17 Z69): a target whose config declares `task-to-pr`,
+  `review-and-fix` or `prompt-to-fix` runs that declaration — `--set` inputs, a chain record,
+  `--resume`/`--from` — and the legacy positional form and the ten legacy flags are refused
+  exactly as for any other configured chain. The legacy form is reached only for a legacy name
+  the target does **not** declare, and the precedence is decided by reading the config, so a
+  config refusal (§10's row 2) is a refusal for a legacy name too rather than a silent fall
+  back to the legacy dispatch.
 - `--dry-run` prints the ordered plan — step id, type, workflow, resolved arguments or
   `unknown (dry-run)` for anything needing the network — spawns nothing, writes no chain record
   and exits 0.

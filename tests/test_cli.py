@@ -290,6 +290,44 @@ chains:
     nonsense: true
 """
 
+#: A config declaring chains whose ids are the transitional legacy names (design §17 Z69):
+#: `task-to-pr` in the shipped reference config's shape, and a `review-and-fix` whose one step
+#: binds a literal `pr` so it loads with no built-in token.
+DECLARED_LEGACY_CHAINS_CONFIG = """\
+schema_version: 2
+chains:
+  task-to-pr:
+    inputs:
+      phase:
+        type: string
+      epic:
+        type: string
+      task:
+        type: string
+    steps:
+      - id: prompt
+        workflow: prompt
+        args:
+          phase: $input.phase
+          epic: $input.epic
+          task: $input.task
+      - id: implement
+        workflow: implement
+        args:
+          task_prompt_path: task_prompt
+  review-and-fix:
+    inputs:
+      phase:
+        type: string
+      task:
+        type: string
+    steps:
+      - id: review
+        workflow: review
+        args:
+          pr: 7
+"""
+
 #: A pointer repo's `<aidw_dir>/config.yaml`: one chain the default location does not have.
 POINTER_CHAINS_CONFIG = """\
 schema_version: 2
@@ -986,6 +1024,103 @@ def test_legacy_chains_keep_their_positional_form_and_take_no_set(tmp_path: Path
     assert refused.exit_code == 2
     assert "legacy" in refused.stderr
     assert "takes no `--set`" in refused.stderr
+    _assert_no_chain_record(target)
+
+
+def test_a_declared_chain_shadows_the_same_named_legacy_dispatch(tmp_path: Path) -> None:
+    """Z69: a declared `task-to-pr` runs through the chain engine, taking `--set` inputs.
+
+    Before this rule the three ids were shadowed by the legacy dispatch whatever the
+    target declared, so `--list` advertised a chain `run` could never dispatch and
+    `--set` — the only input channel §4.1/§11 give a configured chain — was refused. The
+    reference config ships exactly these ids, which is what makes this load-bearing.
+    """
+    target = _init_chain_repo(tmp_path, DECLARED_LEGACY_CHAINS_CONFIG)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "task-to-pr",
+            "--set",
+            "phase=07",
+            "--set",
+            "epic=C7",
+            "--set",
+            "task=C7.1a",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "takes no `--set`" not in result.stderr
+    rows = [line for line in result.stdout.splitlines() if line.startswith("chain:")]
+    # The declared composition, in declaration order (§11's plan row).
+    assert [row.split()[2] for row in rows] == ["prompt", "implement"]
+    assert "phase='07'" in rows[0] and "epic='C7'" in rows[0] and "task='C7.1a'" in rows[0]
+    _assert_no_chain_record(target)
+
+
+def test_a_declared_legacy_name_refuses_the_positional_form(tmp_path: Path) -> None:
+    """Z69/§4.1: the positional form belongs to the legacy chain, never the declared one."""
+    target = _init_chain_repo(tmp_path, DECLARED_LEGACY_CHAINS_CONFIG)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "task-to-pr", "07", "C7", "C7.1a"])
+
+    assert result.exit_code == 2, result.output
+    assert "configured chain" in result.stderr
+    assert "never positionally" in result.stderr
+    _assert_no_chain_record(target)
+
+
+def test_a_declared_legacy_name_refuses_the_legacy_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Z69: `--pr` is refused, not required — the declared chain takes `pr_number` (§5.4).
+
+    The discriminator is the direction of the refusal: the legacy `review-and-fix`
+    *requires* `--pr`, so a target that declares the chain must not fall into that branch.
+    """
+    target = _init_chain_repo(tmp_path, DECLARED_LEGACY_CHAINS_CONFIG)
+    calls = _fake_chain_workflows(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "review-and-fix",
+            "--pr",
+            "7",
+            "--set",
+            "phase=07",
+            "--set",
+            "task=C7.1a",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "configured chain" in result.stderr and "`--pr`" in result.stderr
+    assert calls == []
+    _assert_no_chain_record(target)
+
+
+def test_a_broken_config_refuses_a_legacy_name_too(tmp_path: Path) -> None:
+    """Z69: the precedence is decided by reading the config, so a refusal is one for both.
+
+    Falling back to the legacy dispatch on a config refusal would silently ignore a broken
+    `chains:` block — the bypass `docs/chain-contract.md` §10 forbids.
+    """
+    target = _init_chain_repo(tmp_path, BROKEN_CHAINS_CONFIG)
+
+    result = runner.invoke(app, ["--repo", str(target), "run", "task-to-pr", "07", "C7", "C7.1a"])
+
+    assert result.exit_code == 2, result.output
+    assert "chains.broken" in result.stderr
+    assert "nonsense" in result.stderr
     _assert_no_chain_record(target)
 
 

@@ -23,6 +23,12 @@ The table is asserted to be a **total** description of the file, not a sample:
 must fail it, and the seeded property run mutates the document randomly and requires every
 sampled mutation either to be refused at load or to change the table.
 
+Dispatchability is pinned separately (:func:`test_the_shipped_ids_are_dispatchable_by_name`):
+the table asserts what the file *means*, and that test asserts an operator can reach it —
+copy the file to a target's ``aidw/config.yaml``, name a chain, get the plan. It exists because
+the 07-C7.1a integration run found the three ids shadowed by the legacy positional dispatch
+even though ``--list`` showed them (design §17 Z69).
+
 Two gate policies and only two, and they are the point (§7.2, §7.3, decision I1):
 ``review-and-fix`` keeps the human path (``approve-fix-pr: ask`` and no
 ``approve-followups`` policy), while ``prompt-to-fix`` is the one chain that approves a
@@ -34,11 +40,15 @@ from __future__ import annotations
 
 import copy
 import random
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
 import pytest
 import yaml
+
+from typer.testing import CliRunner
 
 from aidw import chain_wiring
 from aidw.chain_registry import (
@@ -46,6 +56,7 @@ from aidw.chain_registry import (
     ChainDefinition,
     load_chains,
 )
+from aidw.cli import app
 from aidw.config import ERROR
 from aidw.paths import toolkit_root
 from aidw.target_config import TargetConfig, load_target_config
@@ -215,6 +226,47 @@ def test_the_shipped_example_is_a_complete_v2_target_config() -> None:
     assert config.allow_unattended_gates is None
     # Declaration order, not alphabetical — §11's `--list` order.
     assert tuple(chains) == EXPECTED_ORDER
+
+
+def test_the_shipped_ids_are_dispatchable_by_name(tmp_path: Path) -> None:
+    """Requirement 1 as an operator exercises it: copy the file, name a chain, get a plan.
+
+    `load_chains` green is not runnable green (module docstring), and `--list` green is not
+    dispatchable either: before design §17 Z69 the three ids were shadowed by the legacy
+    positional chains, so `aidw run task-to-pr --set …` was refused while `--list` showed
+    it. This is the whole copy-paste story the file ships for, asserted through the real
+    CLI with the real engine — `--dry-run` spawns nothing and writes no record.
+    """
+    target = tmp_path / "target"
+    target.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=target, check=True)
+    (target / "aidw").mkdir()
+    shutil.copyfile(EXAMPLE, target / "aidw" / "config.yaml")
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "--repo",
+            str(target),
+            "run",
+            "prompt-to-fix",
+            "--set",
+            "phase=07",
+            "--set",
+            "epic=C7",
+            "--set",
+            "task=C7.1a",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "takes no `--set`" not in result.stderr
+    rows = [line for line in result.stdout.splitlines() if line.startswith("chain:")]
+    # The full cycle, in declaration order — §11's plan rows, built-ins unresolved.
+    assert [row.split()[2] for row in rows] == ["prompt", "implement", "review", "fix"]
+    assert "pr='unknown (dry-run)'" in rows[2]
+    assert list(target.rglob("chain.json")) == []
 
 
 def test_the_file_is_reference_and_nothing_in_aidw_reads_it() -> None:

@@ -33,6 +33,15 @@ Two facts about `paths.*` you need before the first step: this repo resolves
 matter for the scenarios are `paths.implementation_results_dir` (where the build results live) and
 `paths.task_prompts_dir` (where the task prompt lives).
 
+**Follow-up on this branch (design §17 Z69).** Running this guide found scenario B2 failing: the
+example's three chain ids were shadowed by the legacy `aidw run` dispatch, so the file was
+listable (`--list` reads the config directly) but not dispatchable (`aidw run task-to-pr --set …`
+exited 2, and every configured-chain path for those names was unreachable). The fix is the rule
+the scenarios below now assume — **a declared chain wins over the same-named legacy dispatch** —
+and it adds `aidw/cli.py`, `docs/chain-contract.md` §11, one `design.md` §17 row and five test
+cases to this branch's change set. A1's counts therefore record both the build's number and the
+post-Z69 number; B2 carries the failure it found and the result that replaces it.
+
 ---
 
 ## 2. Scenarios
@@ -71,15 +80,18 @@ uv run --frozen pytest tests/test_chains_example.py tests/test_packaging.py test
 **Expected observable result**
 
 - `uv sync --frozen`: exit 0, no resolution change, `uv.lock` unmodified afterwards.
-- `uv run --frozen pytest`: the full suite passes (the build results record 3331 passed). The
-  new file contributes 11 cases and `tests/test_packaging.py` 24 tests in the recorded run.
+- `uv run --frozen pytest`: the full suite passes — 3331 at the build (the new file
+  contributes 11 cases and `tests/test_packaging.py` 24 tests), **3336** on a tree that also
+  carries the Z69 follow-up (its five dispatch cases). The exact total is not the check; no
+  `failed`/`error` line is.
 - `uv run --frozen aidw doctor`: prints `26 checks: 0 failed, 2 warning(s)` and exits 0. The two
   warnings are expected on this branch and are not a failure: `git` (branch `07-C7.1a`, dirty
   working tree) and `mcp config` (missing `.mcp.json`).
 - `uv run --frozen aidw agents validate --strict`: `12 agent config(s): 0 error(s), 0 warning(s)`,
   exit 0.
 - `uv run --frozen aidw prompts check`: `resolved repo prompts: 0 error(s), 0 warning(s)`, exit 0.
-- The scoped run: 103 passed, exit 0.
+- The scoped run: 103 passed at the build, **104** with Z69 (the example suite's twelfth case,
+  `test_the_shipped_ids_are_dispatchable_by_name`), exit 0.
 
 **How to tell pass from fail**
 
@@ -264,11 +276,22 @@ invocation, and no chain record created anywhere.
 - `prompt-to-fix`: four lines, `prompt`, `implement`, `review`, `fix`.
 - No file is written under the state root, and no `runs/` directory appears in `$SCRATCH`.
 
+**Why these three names dispatch at all (design §17 Z69).** A chain the target **declares** wins
+over the transitional legacy dispatch of the same name: it runs through the chain engine with
+`--set` inputs, a chain record and `--resume`/`--from`, and the positional form and the ten legacy
+flags are refused exactly as for any other configured chain. The legacy form is reached only for
+a legacy name the target does not declare. **Recorded finding:** the first run of this scenario
+(07-C7.1a, before Z69) failed — all three invocations exited 2 with
+``chain `<name>` is one of the legacy chains and takes no `--set` inputs`` — so the expected
+result above is the post-Z69 behaviour, not what the build's tree did.
+
 **How to tell pass from fail**
 
 Pass = exit 0, the exact step sequence above per chain (this is the composition the whole change
-is about), and no chain record on disk. Fail = a non-zero exit, a missing/extra/reordered step
-line, a chain not found at exit 2, or a chain record directory appearing after a `--dry-run`.
+is about), and no chain record on disk. Fail = a non-zero exit, the legacy refusal
+(`… takes no `--set` inputs`, which means the declared chain was shadowed again), a
+missing/extra/reordered step line, a chain not found at exit 2, or a chain record directory
+appearing after a `--dry-run`.
 Do not fail a run merely because a built-in rendered `unknown (dry-run)`: under `--dry-run` an
 unresolvable token is a plan value, not an error (`aidw/workflows/chain.py`, §11).
 
@@ -476,6 +499,10 @@ needs credentials or spend, and is called out as such rather than as covered:
   configured, and `gh auth status` green. This guide therefore cannot confirm that a real
   dispatch of the example's steps succeeds — the build results do not record one either; they
   record the loader pair returning zero issues and the plan/composition being pinned by tests.
+  The Z69 follow-up adds the dispatch half: `tests/test_chains_example.py`
+  `::test_the_shipped_ids_are_dispatchable_by_name` copies the shipped file to a target's
+  `aidw/config.yaml` and plans all four `prompt-to-fix` steps through the real CLI, so what stays
+  unconfirmed is the run that spends tokens and writes a branch and a PR.
 - **`chain complete.` after a graceful I2 end, against the example specifically.** Exercising it
   honestly requires a `fix`-bearing chain whose review published no follow-ups, i.e. a prior
   recorded `implement` run and a real review — so it needs C1's credentials and spend. The
