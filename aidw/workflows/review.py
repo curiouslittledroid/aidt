@@ -16,8 +16,8 @@ Publishing is deliberately **ungated**: the human decision happens on GitHub bef
 finding that cannot be parsed into a manifest stops the workflow before publication.
 
 The run state records ``pr.followups_published`` on both successful exits (decision I2),
-so ``aidw run prompt-to-fix`` can end the chain after an approving review that published
-nothing — there is no review-follow-up parent issue for the fix loop to work on.
+so a chain can end after an approving review that published nothing — there is no
+review-follow-up parent issue for the fix loop to work on.
 
 The run lock (``aidw.lock``, EXTRACTION.md §3.2/§3.10) is keyed on ``repo.root``, acquired
 immediately before ``create_run`` and released on every exit path. The preflight's
@@ -365,8 +365,8 @@ def _locate_worktree(
 
     Since E2.6 the task branch lives in its own worktree, so the control root a chain
     invokes us from is on `main` while the PR head is checked out in a sibling directory: a
-    ``git.current_branch(repo.root) == headRefName`` test could never pass for
-    ``aidw run prompt-to-fix`` right after its ``implement`` stage. A known head with no
+    ``git.current_branch(repo.root) == headRefName`` test could never pass for a chain
+    running this workflow right after its ``implement`` step. A known head with no
     local worktree is a preflight refusal (exit 4, design §14) with the same
     copy-pasteable command ``implement``/``fix`` print; a dry run prints it as planned
     output and keeps planning against ``repo.root``.

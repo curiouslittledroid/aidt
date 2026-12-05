@@ -25,8 +25,11 @@ The sections, in requirement order:
 7. **artifact seeding** — a skipped ``succeeded`` ``script`` step still feeds a later token,
    and a vanished recorded path is §6's exit 4;
 8. **never forwarded** — neither flag reaches a workflow's ``run()``;
-9. **legacy** — one message, exit 2, nothing dispatched;
-10. a seeded property run and the §17 Z64 row.
+9. a seeded property run and the §17 Z64 row.
+
+07-C7.1b retired the section this file carried for the three hardcoded chains (one message,
+exit 2, nothing dispatched): there is no recordless chain to refuse the flags for any more,
+because `--resume`/`--from` reach one code path — a declared name resolving to a record.
 """
 
 from __future__ import annotations
@@ -1162,7 +1165,7 @@ def test_the_resume_flags_are_never_forwarded_into_a_workflow(
 
 
 # --------------------------------------------------------------------------- #
-# 9. Legacy chains (contract §9, H13; C7.1 deletes them, not this refusal)
+# The real CLI pair (Done when): fail, resume, then `--from` a later step
 # --------------------------------------------------------------------------- #
 
 
@@ -1170,48 +1173,6 @@ def _init_repo(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=path, check=True)
     return path
-
-
-@pytest.mark.parametrize("argv", [["--resume"], ["--from", "implement"]])
-def test_a_legacy_chain_refuses_resume_and_from_at_exit_2(
-    argv: list[str], tmp_path: Path
-) -> None:
-    """§9/§10: a legacy chain has no chain record — one message, exit 2, nothing dispatched.
-
-    The refusal sits in ``aidw/cli.py`` beside the existing ``--set`` one, so it precedes the
-    legacy dispatch: C7.1 must delete the dispatch, never this refusal, and nothing is
-    forwarded into the workflow the legacy chain would have run.
-    """
-    target = _init_repo(tmp_path / "target")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        app, ["--repo", str(target), "run", "task-to-pr", *argv, "07", "C6", "C6.1"]
-    )
-
-    assert result.exit_code == 2, result.output
-    assert argv[0] in result.stderr  # the flag the operator actually passed
-    assert "legacy chain" in result.stderr and "nothing was run" in result.stderr
-    state_root = WorkspacePaths.resolve(TargetRepo.resolve(target)).state_root
-    assert list(state_root.rglob("chains")) == []
-
-
-def test_the_legacy_resume_refusal_is_silent_when_neither_flag_is_given() -> None:
-    """The same convention as ``legacy_flag_refusal``: no flag, nothing to refuse."""
-    assert chain.legacy_resume_refusal("task-to-pr", resume=False, from_step=None) is None
-    assert (
-        chain.legacy_resume_refusal("task-to-pr", resume=True, from_step=None)
-        == chain.EXIT_USAGE
-    )
-    assert (
-        chain.legacy_resume_refusal("task-to-pr", resume=False, from_step="a")
-        == chain.EXIT_USAGE
-    )
-
-
-# --------------------------------------------------------------------------- #
-# The real CLI pair (Done when): fail, resume, then `--from` a later step
-# --------------------------------------------------------------------------- #
 
 
 CHAINS_CONFIG = """\
@@ -1464,7 +1425,6 @@ def test_the_section_17_row_records_the_resume_choices() -> None:
         "from_step",
         "archive_attempt",
         "recorded_artifacts",
-        "legacy_resume_refusal",
         "null",
         "succeeded",
         "tests/test_chain_resume.py",

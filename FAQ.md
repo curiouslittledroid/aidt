@@ -58,7 +58,7 @@
 | `docs/schema/aidw-config.schema.json` | The machine-readable form of that contract | Validating an editor setup |
 | `docs/roadmap-format.md` | The roadmap format AIDT owns, with the canonical example | Writing or parsing a roadmap |
 | `docs/releasing.md` | Tag-based release process and the two install forms | Shipping a version |
-| `docs/prompt-to-fix-stage-gating.md` | What each stage of the `prompt → … → fix` chain checks before the next may run | Debugging a chain that stopped |
+| `docs/prompt-to-fix-stage-gating.md` | **Historical** (pre-07-C7.1b): what each stage of the retired hardcoded `prompt → … → fix` chain checked; `docs/chain-contract.md` is the live contract | Understanding a run from before the chain layer |
 | `docs/onboarding-overview.md` | Generated architecture tour (knowledge graph) | First week on the repo |
 | `docs/migration/` | The extraction plan of record (historical) and prompt classification | Provenance questions; "which bucket is this prompt" |
 | `docs/implementation-results/` | Per-task `build-results.md` written by the record stage (`TEMPLATE.md` is required) | Proving a task's gates really ran |

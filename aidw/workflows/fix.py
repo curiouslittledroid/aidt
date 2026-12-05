@@ -43,7 +43,7 @@ lives:
   that half through :func:`_post_loop_specs`), or it would run — and dry-run print — once
   per iteration instead of once per run;
 * the task id comes from the newest ``implement`` run's recorded ``state.task`` for the
-  PR-head branch (``run.py:find_pr_number``'s re-read-the-run-state trade-off: no new ``gh``
+  PR-head branch (``aidw.discovery.find_pr_number``'s re-read-the-run-state trade-off: no new ``gh``
   query, never the PR title), falling back to reversing ``repo.branch_pattern``. When neither
   yields exactly one roadmap entry the stage is **skipped with a reason** and the run still
   succeeds, because ``fix`` must keep working on PRs that are not AIDT tasks;
@@ -515,7 +515,7 @@ def _recorded_task_identity(
 
     ``implement`` records ``state.task = {phase, task, prompt_path}`` at ``create_run``;
     this re-reads that instead of asking ``gh`` or parsing the PR title — the same trade-off
-    ``run.py:find_pr_number`` makes for the PR number (H3.3 req 3). Newest wins, so a re-run
+    ``aidw.discovery.find_pr_number`` makes for the PR number (H3.3 req 3). Newest wins, so a re-run
     on the same branch supersedes an older record; a run with no ``branch`` recorded (a
     ``--dry-run``) or no usable ``state.task`` is skipped over.
     """

@@ -1,9 +1,10 @@
 # Chain contract (`aidw run`)
 
 **Status:** design of record for phase 07 (`docs/tasks/07 - Configurable chains.md`). The layer
-this document specifies is built by tasks C2.1–C7.1b of that phase; until C7.1b deletes
-`aidw/workflows/run.py`, the three historical chains (`task-to-pr`, `review-and-fix`,
-`prompt-to-fix`) remain the compatibility path and are evidence for nothing stated here.
+this document specifies is built by tasks C2.1–C7.1b of that phase and shipped. No chain ships
+with AIDT: the three historical compositions (`task-to-pr`, `review-and-fix`, `prompt-to-fix`)
+exist only as entries in `chains.example.yaml`, the copy-paste reference config nothing in
+`aidw/` reads, and they are evidence for nothing stated here.
 **Companion documents:** `design.md` §8.6 states the three invariants a chain layer must
 preserve and points here; `docs/target-repo-config.md` owns every config key's type, default
 and provenance; `docs/workflow-stages.md` owns the stages a `workflow` step runs. This document
@@ -549,7 +550,7 @@ step is the workflow's own `--resume` where that workflow has one (`prompt` and 
 | **n ≠ 0** | a `workflow` or `script` step that exited `n` | **Passed through unchanged**: the chain returns the first non-zero step exit as its own. A `workflow` step's `1`/`2`/`3`/`4` keep `design.md` §14's meaning, and a `script` step's arbitrary code is returned as it is. |
 | **3** | a denied `gate` step | The chain is blocked and needs a human. |
 | **4** | an unmet precondition with `on_unmet: fail` (the default) | A preflight/safety refusal: a required token or artifact is absent or unresolvable. |
-| **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, `--resume` with no record or a record whose chain, branch, inputs or step plan do not match (§9), or either flag on a legacy chain, which has no chain record. |
+| **2** | the chain layer itself | Usage or config error, always **before** any chain record exists except the mismatched `--resume`: an unknown chain, an invalid chain definition, an unknown `--set` input or an unparseable/missing required input, an unknown `--from` step id, or `--resume` with no record or a record whose chain, branch, inputs or step plan do not match (§9). |
 
 `--dry-run` exits 0 after printing the plan. There is no other exit code: the chain layer never
 invents one, and a step's own code is never rewritten.
@@ -567,17 +568,15 @@ aidw run <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
   re-sorted, so the output follows the config the operator reads. `--list --json` emits exactly
   the same content and order as one JSON object:
   `{"chains": [{"name": …, "inputs": [{"name": …, "type": …, "required": …}]}]}` (neither
-  form prints `default`). This output is the discoverability replacement for the three chains
-  that used to appear in `--help`, so it is complete, not best-effort.
-- `<chain>` is a declared chain name and the only positional argument accepted; `--set` is the
-  only input channel (§4.1). A **declared** chain also wins over the transitional legacy
-  dispatch of the same name (design §17 Z69): a target whose config declares `task-to-pr`,
-  `review-and-fix` or `prompt-to-fix` runs that declaration — `--set` inputs, a chain record,
-  `--resume`/`--from` — and the legacy positional form and the ten legacy flags are refused
-  exactly as for any other configured chain. The legacy form is reached only for a legacy name
-  the target does **not** declare, and the precedence is decided by reading the config, so a
-  config refusal (§10's row 2) is a refusal for a legacy name too rather than a silent fall
-  back to the legacy dispatch.
+  form prints `default`). This output is the discoverability surface that replaced the
+  hardcoded chains once listed in `--help`, so it is complete, not best-effort.
+- `<chain>` is a declared chain name and the only positional argument accepted — there is no
+  hardcoded chain and no second invocation form (design §17 Z69, Z71). `--set` is the only
+  input channel (§4.1), and `--pr`/`--yes`/`--skip-gates`/`--deny-gates`/`--gate-default`/
+  `--strict`/`--parallel`/`--force-model`/`--max-iterations`/`--allow-incomplete-prereqs` are
+  not options of `aidw run` at all, so passing one is the CLI's own exit-2 usage error before
+  any chain is loaded. A broken or mis-versioned `chains:` block refuses at exit 2 (§10's row
+  2) rather than falling back to anything.
 - `--dry-run` prints the ordered plan — step id, type, workflow, resolved arguments or
   `unknown (dry-run)` for anything needing the network — spawns nothing, writes no chain record
   and exits 0.
@@ -626,8 +625,8 @@ step types each printing their own line is how formats drift (`design.md` §17 Z
 | `chain:  resume  <chain-run-id>  (the newest chain record …)` | `--resume` adopted a record (§9) | stdout |
 | `chain:  <id>  (<workflow>)  skipped (already succeeded)` | `--resume` skipped a `succeeded` row (§9) | stdout |
 
-The rest of the table — the `--resume`/`--from` refusals, the legacy-chain refusals and the two
-`script` launch failures — is the same shape: the row name is the event, the text is the line.
+The rest of the table — the `--resume`/`--from` refusals and the two `script` launch failures —
+is the same shape: the row name is the event, the text is the line.
 A refusal is never printed to stdout.
 
 Four rules make this section the contract rather than a sample:

@@ -120,9 +120,9 @@ def test_doctor_and_the_prompt_workflow_share_the_one_object() -> None:
 def test_no_aidw_module_imports_a_symbol_from_the_prompt_workflow() -> None:
     """The roadmap Notes' grep: no ``from aidw.workflows.prompt import ...`` anywhere in ``aidw/``.
 
-    ``aidw/cli.py`` and ``aidw/workflows/run.py`` do import the *module* to invoke its
-    ``run`` — that is the composition seam, not an inspection of its internals — so this pin
-    is the literal symbol-level import the move removes, and it must stay absent.
+    ``aidw/cli.py`` imports the *module* to invoke its ``run`` — that is the composition
+    seam, not an inspection of its internals — so this pin is the literal symbol-level import
+    the move removes, and it must stay absent.
     """
     offenders = [
         path.relative_to(REPO_ROOT).as_posix()

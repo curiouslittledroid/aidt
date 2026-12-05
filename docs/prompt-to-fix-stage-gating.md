@@ -1,11 +1,19 @@
-# Prompt-to-fix stage gating
+# Prompt-to-fix stage gating — **historical**
 
-What is examined at the end of each stage before the next stage in the
-`aidw run prompt-to-fix` chain may run.
+> **Historical, pre-07-C7.1b.** Until 07-C7.1b `aidw run` dispatched three hardcoded chains
+> (`task-to-pr`, `review-and-fix`, `prompt-to-fix`) from `aidw/workflows/run.py`; that module
+> and the dispatch are gone, and a chain is now declared by the target repo under `chains:`.
+> `docs/chain-contract.md` is the live execution contract and `docs/workflow-stages.md`
+> lists every workflow's stages and checks, so read every `run.py:*` pointer below as "the
+> retired hardcoded chain". The per-workflow guards it walks through are still accurate.
 
-The chain runs the five orchestrators in order — `prompt → implement → review →
-approve-followups → fix` — and stops at the first non-zero exit. Each orchestrator owns its
-own preflight, gates, state and resumability (`aidw/workflows/run.py`). The interesting
+What is examined at the end of each stage before the next stage in the retired
+`prompt-to-fix` chain could run.
+
+The chain ran the five orchestrators in order — `prompt → implement → review →
+approve-followups → fix` — and stopped at the first non-zero exit. Each orchestrator owned its
+own preflight, gates, state and resumability; the chain glue was `aidw/workflows/run.py`,
+deleted in 07-C7.1b. The interesting
 behaviour is not the chain glue but the two layers of checks that decide whether a stage,
 loop round, or successor may proceed.
 

@@ -149,9 +149,8 @@ verification gate: per §12, verification gates stay inside workflows (`aidw gat
 "is it red?" evidence belongs in the TDD stage's own prompt, not in a `script` step.
 
 **Status note:** as of this commit the chain engine is not yet built — `docs/tasks/07 -
-Configurable chains.md` marks C2.1/C2.2/C3.1/C3.2 done, C3.3 onward open, and
-`aidw/workflows/run.py` is deleted only in C7.1. The repo-added-stage mechanism in §4 is
-already-shipped behaviour and works without any of that.
+Configurable chains.md` marks C2.1/C2.2/C3.1/C3.2 done, C3.3 onward open. The
+repo-added-stage mechanism in §4 is already-shipped behaviour and works without any of that.
 
 ## 6. What the toolkit enforces vs. what it trusts
 

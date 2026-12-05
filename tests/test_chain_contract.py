@@ -15,7 +15,7 @@ exact line(s) on the exact stream:
 4. ``3`` — a denied ``gate`` step: its own line on stderr, no later step dispatched;
 5. ``4`` — an unmet ``on_unmet: fail`` precondition and an unresolvable ``args:`` token;
 6. ``2`` — the chain layer itself: an unknown ``--from`` id, ``--resume`` with no record and
-   the two legacy refusals.
+   both resume flags refused on a recordless invocation.
 
 The rest of the module is the contract those tests share: the byte-for-byte ``--dry-run``
 plan golden (§11), the purity/fail-closed properties (nothing dispatched is mutated, an
@@ -493,10 +493,11 @@ def test_exit_code_row_6_the_chain_layer_refuses_at_exit_2_before_any_record(
 ) -> None:
     """§10 row 6: every representative case is exit 2, one ``MESSAGES`` line on stderr.
 
-    Four hand-calculated cases and no traceback: an unknown ``--from`` step id, ``--resume``
-    with no record, a legacy-only flag on a configured chain (``--yes``) and ``--resume``/
-    ``--from`` on one of the three legacy chains. §10 places all of them **before** any chain
-    record exists, so nothing is written and nothing reaches stdout.
+    Two hand-calculated cases and no traceback: an unknown ``--from`` step id and ``--resume``
+    with no record. §10 places both **before** any chain record exists, so nothing is
+    written and nothing reaches stdout. 07-C7.1b retired the other two — a legacy-only flag
+    and the legacy chains' ``--resume``/``--from`` — because neither surface exists any more:
+    a retired name is the *unknown chain* refusal, which the CLI pins.
     """
     definition = _definition(_step("author", "prompt"), _step("build", "implement"))
 
@@ -520,30 +521,6 @@ def test_exit_code_row_6_the_chain_layer_refuses_at_exit_2_before_any_record(
     ]
     assert not _chains_root(resume_paths).exists()
 
-    # A legacy-only flag on a **configured** chain, and the two record-flag refusals on a
-    # legacy chain: same exit code, same single-line-on-stderr shape, nothing dispatched.
-    assert chain.legacy_flag_refusal(CHAIN, {"--yes": True}) == chain.EXIT_USAGE == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines() == [
-        "chain `deliver` is a configured chain and takes no `--yes`: it takes gate "
-        "authority from its declared `gates:` policy (§7.2; 07-C5.3) and inputs from "
-        "`--set` only (§4.1, §11); nothing was run"
-    ]
-
-    refusal = chain.legacy_resume_refusal("task-to-pr", resume=True, from_step="ship")
-    assert refusal == chain.EXIT_USAGE == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines() == [
-        "chain `task-to-pr` is one of the legacy chains and has no chain record, so it "
-        "takes no `--resume`, `--from`: a chain `--resume` adopts a chain record and a "
-        "chain `--from` names a step id (§9); nothing was run"
-    ]
-
-    # The refusals are a positive answer only for a value that differs from the default.
-    assert chain.legacy_flag_refusal(CHAIN, {}) is None
-    assert chain.legacy_resume_refusal("task-to-pr", resume=False, from_step=None) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -741,13 +718,12 @@ def test_chain_complete_is_printed_only_after_the_graceful_end(
 # --------------------------------------------------------------------------- #
 
 #: The ``MESSAGES`` rows §13's "rest of the table" paragraph covers without enumerating them:
-#: the ``--resume``/``--from`` refusals, the legacy-chain refusals and the two ``script``
-#: launch failures. A closed set: a new row that is neither a §13 table row nor listed here
-#: fails the drift test below, so no operator line can be added without deciding its home.
+#: the ``--resume``/``--from`` refusals and the two ``script`` launch failures. A closed set:
+#: a new row that is neither a §13 table row nor listed here fails the drift test below, so
+#: no operator line can be added without deciding its home. 07-C7.1b removed the two
+#: legacy-chain rows from both sides — the table and this set — and nothing else.
 REST_OF_THE_TABLE: frozenset[str] = frozenset(
     {
-        "legacy_flag",
-        "legacy_resume",
         "resume_mismatch",
         "resume_no_record",
         "script_cwd",
