@@ -72,7 +72,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aidw import discovery, gates, state
+from aidw import discovery, gates, git, state
 from aidw.chain_registry import (
     GATE_NAMES,
     ChainDefinition,
@@ -92,6 +92,7 @@ from aidw.paths import (
     WorkspacePaths,
 )
 from aidw.state import ChainRecord, ChainStepPlan, ChainStepRow
+from aidw.workflows.implement import derive_branch_name
 
 #: ``docs/chain-contract.md`` §10's chain-layer codes — the ones this module can raise. A
 #: step's own code is never rewritten: it is returned unchanged, so ``1``/``2``/``3``/``4``
@@ -194,6 +195,30 @@ MESSAGES: Mapping[str, str] = MappingProxyType(
             "chain `{chain}` is a configured chain and takes no {flags}: it takes gate "
             "authority from its declared `gates:` policy (§7.2; 07-C5.3) and inputs from "
             "`--set` only (§4.1, §11); nothing was run"
+        ),
+        # C6.1's resume surface (§9). C6.2 pins these bytes; the wording is this task's.
+        "resume_adopted": (
+            "chain:  resume  {chain_run_id}  (the newest chain record for chain `{chain}` "
+            "on branch {branch})"
+        ),
+        "resume_skipped": (
+            "chain:  {step}  ({workflow})  skipped (already `succeeded`)"
+        ),
+        "resume_no_record": (
+            "chain `{chain}`: no chain record to resume on branch {branch} — `--resume` "
+            "adopts the newest record for its chain and branch (§9); nothing was run"
+        ),
+        "resume_mismatch": (
+            "chain `{chain}`: cannot resume `{chain_run_id}` — {reason}; nothing was run"
+        ),
+        "unknown_from_step": (
+            "chain `{chain}`: `--from {step}` names no step of this chain (steps: {steps}); "
+            "nothing was run"
+        ),
+        "legacy_resume": (
+            "chain `{chain}` is one of the legacy chains and has no chain record, so it takes "
+            "no {flags}: a chain `--resume` adopts a chain record and a chain `--from` names "
+            "a step id (§9); nothing was run"
         ),
     }
 )
@@ -718,6 +743,174 @@ def legacy_flag_refusal(
 
 
 # --------------------------------------------------------------------------- #
+# The resume surface (contract §9, design §17 Z63/Z64)
+# --------------------------------------------------------------------------- #
+
+#: The two §4.1-reserved input names the run branch is derived from (contract §9). A chain
+#: declaring **both** is branch-identified by ``repo.branch_pattern``; one declaring neither
+#: is identified by the invoking worktree's branch.
+BRANCH_INPUTS: tuple[str, str] = ("phase", "task")
+
+
+def chain_branch(
+    repo: TargetRepo, definition: ChainDefinition, inputs: Mapping[str, Any]
+) -> str | None:
+    """The **run branch** a chain record carries (contract §9, design §17 Z63 (a)).
+
+    ``derive_branch_name(repo.branch_pattern, phase, task)`` — the formatter ``prompt`` and
+    ``implement`` already use — when the chain declares both §4.1-reserved inputs; else
+    :func:`aidw.git.current_branch` of the invoking worktree; else ``None``. A
+    ``derive_branch_name`` returning ``None`` (a malformed ``branch_pattern``) records
+    ``None`` too, and never falls back to the worktree: the branch is provenance, and ``null``
+    is the fail-closed direction — :func:`aidw.state.latest_chain_for_branch` never adopts a
+    record with no recorded branch (§9), so a chain whose branch cannot be derived simply
+    cannot be resumed rather than being resumed against a sibling worktree's run.
+
+    Pure: reads the definition, the inputs and (in the fallback) git state; writes nothing.
+    """
+    if all(name in definition.inputs for name in BRANCH_INPUTS):
+        phase = inputs.get("phase")
+        task = inputs.get("task")
+        if not isinstance(phase, str) or not isinstance(task, str):
+            # A declared-but-supplied value is a ``string`` by §4.1, so this is the hand-built
+            # caller case; formatting a ``None`` into the pattern would invent a branch name.
+            return None
+        return derive_branch_name(repo.branch_pattern, phase=phase, task=task)
+    return git.current_branch(repo.root)
+
+
+def branch_label(branch: str | None) -> str:
+    """A run branch for a message: the backticked name, or the fail-closed ``null`` case."""
+    if branch is None:
+        return "none (`null` never adopts, §9)"
+    return f"`{branch}`"
+
+
+def _render_inputs(inputs: Mapping[str, Any]) -> str:
+    """A chain's inputs for a refusal: ``phase='07', task='C6.1'`` or ``none``."""
+    if not inputs:
+        return "none"
+    return ", ".join(f"{name}={value!r}" for name, value in inputs.items())
+
+
+def _render_plan(entries: Sequence[tuple[str, str, str | None]]) -> str:
+    """A step plan for a refusal: ``[a:workflow/implement, b:gate]``.
+
+    The three fields the resume match compares (§9: step ids, types and workflows, in order)
+    and that ``_row`` keys on, so a drift names itself — a changed id, a changed type, a
+    changed workflow or a changed count all show up as a different bracketed list.
+    """
+    if not entries:
+        return "[no steps]"
+    return "[" + ", ".join(
+        f"{step_id}:{step_type}" + (f"/{workflow}" if workflow else "")
+        for step_id, step_type, workflow in entries
+    ) + "]"
+
+
+def resume_mismatch(
+    record: ChainRecord,
+    chain: str,
+    plans: Sequence[ChainStepPlan],
+    inputs: Mapping[str, Any],
+) -> str | None:
+    """Why ``record`` cannot be resumed by this invocation, or ``None`` (contract §9).
+
+    The chain, the resolved **inputs** and the **recorded step plan** are part of the match,
+    so an engine refuses a record it cannot line up row for row rather than resuming it and
+    failing at :func:`_row`'s ``ChainFieldError`` (design §17 Z63 (c)). Every comparison is
+    against a *published* form — :func:`aidw.state.published_inputs` for inputs (a ``path``
+    input is a :class:`pathlib.Path` at the CLI and a string in the record, Z50), and
+    ``id``/``type``/``workflow`` in order for the plan — so a valid resume never mismatches
+    and a drifted one always does. Pure: reads its arguments, formats a reason, calls no tool.
+    """
+    if record.chain != chain:
+        return f"its record is for chain `{record.chain}`, not `{chain}`"
+    supplied = state.published_inputs(inputs)
+    if record.inputs != supplied:
+        return (
+            f"its recorded inputs {_render_inputs(record.inputs)} differ from this "
+            f"invocation's {_render_inputs(supplied)}"
+        )
+    recorded = [(row.id, row.type, row.workflow) for row in record.steps]
+    expected = [(plan.id, plan.type, plan.workflow) for plan in plans]
+    if recorded != expected:
+        return (
+            f"its recorded step plan {_render_plan(recorded)} differs from the chain's "
+            f"{_render_plan(expected)}"
+        )
+    return None
+
+
+def from_step_index(definition: ChainDefinition, step_id: str) -> int | None:
+    """The index of the step ``--from`` names, or ``None`` when the chain has no such step.
+
+    A chain ``--from`` takes a **step id**, never a workflow stage name (§9): the two are
+    different namespaces and the pair must never be passed through to a workflow, which is
+    why this engine's own keyword is named ``from_step`` and not ``from_stage``.
+    """
+    for index, step in enumerate(definition.steps):
+        if step.id == step_id:
+            return index
+    return None
+
+
+def first_not_succeeded(record: ChainRecord) -> int | None:
+    """The index of the first row whose recorded status is not ``succeeded`` (§9).
+
+    ``ChainStepRow.succeeded`` is the one predicate: a ``running`` row left by a killed
+    process, a ``failed`` row, a ``skipped`` row and a ``planned`` row all resume, and only a
+    recorded :data:`aidw.state.SUCCEEDED` is skipped (§12: ``--resume`` skipping succeeded
+    rows is the chain layer's *only* skip). ``None`` means every row succeeded — the exit-0
+    no-op of §10.
+    """
+    for index, row in enumerate(record.steps):
+        if not row.succeeded:
+            return index
+    return None
+
+
+def recorded_artifacts(record: ChainRecord) -> dict[str, dict[str, Path]]:
+    """Every artifact the record already carries, keyed by step id (contract §6/§9).
+
+    A resumed chain must seed :attr:`ChainContext.artifacts` from the record: the ``step``
+    resolver reads **the recorded path** and nothing else, so without the seed every later
+    ``<step>.output.<key>`` on a resume is exit 4 ("has recorded no artifacts in this run")
+    even though the step succeeded. Seeding is not trusting: ``_resolve_step_token`` still
+    re-evaluates ``Path.exists()`` on the recorded path (§6's re-evaluation — a vanished
+    artifact stops the chain again at exit 4 rather than resolving a silent path). Pure: the
+    record is read, never mutated, and no path is stat-ed here.
+    """
+    seeded: dict[str, dict[str, Path]] = {}
+    for row in record.steps:
+        if row.artifacts is None:
+            continue
+        seeded[row.id] = {
+            str(name): Path(str(path)) for name, path in row.artifacts.items()
+        }
+    return seeded
+
+
+def legacy_resume_refusal(
+    chain: str, *, resume: bool, from_step: str | None
+) -> int | None:
+    """Refuse ``--resume``/``--from`` on a legacy chain: exit 2, before any dispatch (§9).
+
+    The three historical chains are positional commands with **no chain record**, so there is
+    nothing to adopt, and H13 forbids forwarding their flags into a workflow (a chain
+    ``--from`` is a step id; a workflow ``--from`` is a stage runtime name). Same pre-dispatch
+    seat and same return convention as :func:`legacy_flag_refusal`: ``None`` when neither flag
+    was given, else :data:`EXIT_USAGE` after the one message naming them.
+    """
+    given = {"--resume": resume, "--from": from_step is not None}
+    flags = [flag for flag, passed in given.items() if passed]
+    if not flags:
+        return None
+    _say("legacy_resume", error=True, chain=chain, flags=_format_flags(flags))
+    return EXIT_USAGE
+
+
+# --------------------------------------------------------------------------- #
 # The engine
 # --------------------------------------------------------------------------- #
 
@@ -1150,6 +1343,8 @@ def run_chain(
     stream: bool = False,
     workflows: Mapping[str, Any] | None = None,
     decide: Callable[..., gates.GateOutcome] | None = None,
+    resume: bool = False,
+    from_step: str | None = None,
 ) -> int:
     """Run one configured chain's steps in declared order (Req 1).
 
@@ -1173,6 +1368,23 @@ def run_chain(
     (contract §8). ``--dry-run`` builds the same record through
     :func:`aidw.state.planned_chain_run` and publishes neither it nor its directory (§11,
     design §9.4), so a plan can never become a ``--resume`` target.
+
+    ``resume`` adopts the **newest** chain record whose chain and run branch both match
+    (:func:`aidw.state.latest_chain_for_branch`) and starts at its first row that is not
+    ``succeeded`` (:func:`first_not_succeeded`); a record whose chain, inputs or published
+    step plan do not match, or no record at all, is exit 2 before any dispatch
+    (:func:`resume_mismatch`). ``from_step`` names a **step id** — never a workflow stage
+    name, so this keyword is deliberately not called ``from_stage`` and is never forwarded
+    into a workflow (H13, contract §9): with ``resume`` it continues the adopted record in
+    that run id, without it a **new** record starts with the steps before the named one left
+    ``planned``. The named step is **forced** to run again even when its row is ``succeeded``
+    (it takes precedence over the first-not-succeeded rule); every later row keeps §12's rule,
+    so only a ``succeeded`` row is skipped. A resumed or ``--from``-started step is a fresh
+    workflow run, its failed attempt archived first
+    (:meth:`aidw.state.ChainStepRow.archive_attempt`). The run branch
+    (``derive_branch_name`` over the chain's reserved ``phase``/``task`` inputs, else the
+    worktree's branch, else ``None``) is recorded on every new record, so a later resume can
+    select by it (§9, Z63 (a)).
 
     A ``gate`` step (:func:`_run_gate_step`, contract §3.2) pauses at its checkpoint and
     returns :data:`EXIT_DENIED` on a denial — §10's blocked-needs-a-human code — after
@@ -1208,6 +1420,25 @@ def run_chain(
     root = chains_root(workspace)
     plans = _plan_steps(definition)
 
+    # §9: a chain `--from` names a **step id** — never a workflow stage name — and is
+    # validated before anything runs or is written, under `--dry-run` too (validation is not
+    # dry-run-gated, so a plan is never printed for a step the chain does not have).
+    start_index = 0
+    if from_step is not None:
+        named = from_step_index(definition, from_step)
+        if named is None:
+            _say(
+                "unknown_from_step",
+                error=True,
+                chain=definition.name,
+                step=from_step,
+                steps=_render_plan(
+                    [(step.id, step.type, step.workflow) for step in definition.steps]
+                ),
+            )
+            return EXIT_USAGE
+        start_index = named
+
     # One frozen context for the whole chain: the roots and inputs a built-in resolves
     # against, plus the mode (§5.4). Resolving a token reads it, never writes it.
     context = ChainContext(
@@ -1218,7 +1449,15 @@ def run_chain(
         # §11: the plan prints and nothing is written. `planned_chain_run` mints no id and
         # creates no directory, and it is the same record shape a real run publishes — so a
         # dry run can never disagree with the record about what a chain carries.
-        planned = state.planned_chain_run(root, definition.name, inputs, plans)
+        # `--resume` adopts nothing here (Req 9 / H1.2's "no matching run plans fresh"): a plan
+        # prints the fresh ordered plan and writes nothing, so it can never become an
+        # adoption target or disturb the record a later resume adopts. The run branch is
+        # deliberately **not** computed: §11 says a plan spawns nothing, and the fallback
+        # costs a `git branch --show-current` process. A plan records no branch, and it
+        # writes no record for one to be missing from.
+        planned = state.planned_chain_run(
+            root, definition.name, inputs, plans, branch=None
+        )
         for row, step in zip(planned.steps, definition.steps, strict=True):
             if step.type == "script":
                 # §3.3/§11: argv, cwd and the environment additions are **printed** and
@@ -1261,11 +1500,95 @@ def run_chain(
             )
         return EXIT_OK
 
-    record = state.create_chain_run(root, definition.name, inputs, plans)
+    # §9's run branch, computed once for the record a real run writes and for the resume
+    # selection: `derive_branch_name` over the chain's reserved `phase`/`task` inputs, else
+    # the invoking worktree's branch, else `None` (a `null` branch never adopts).
+    branch = chain_branch(repo, definition, inputs)
+
+    record: ChainRecord
+    adopted: ChainRecord | None = None
+    if resume:
+        # §9's selection: the newest record whose chain **and branch** both match. The lookup
+        # never matches a `null` branch, so a detached invocation with only a `null`-branch
+        # record finds nothing and refuses below rather than adopting a sibling's run.
+        adopted = state.latest_chain_for_branch(root, definition.name, branch)
+        if adopted is None:
+            _say(
+                "resume_no_record",
+                error=True,
+                chain=definition.name,
+                branch=branch_label(branch),
+            )
+            return EXIT_USAGE
+        mismatch = resume_mismatch(adopted, definition.name, plans, inputs)
+        if mismatch is not None:
+            # §9/§10: a record whose chain, inputs or published step plan do not match is the
+            # same exit-2 mismatch as "no record" — never `_row`'s ChainFieldError traceback,
+            # and never a re-dispatch of rows this invocation cannot line up (Z63 (c)).
+            _say(
+                "resume_mismatch",
+                error=True,
+                chain=definition.name,
+                chain_run_id=adopted.chain_run_id,
+                reason=mismatch,
+            )
+            return EXIT_USAGE
+        _say(
+            "resume_adopted",
+            chain=definition.name,
+            chain_run_id=adopted.chain_run_id,
+            branch=branch_label(branch),
+        )
+        if from_step is None:
+            position = first_not_succeeded(adopted)
+            if position is None:
+                # §10: every row `succeeded` — an exit-0 no-op. The adoption line is the whole
+                # output: nothing is re-dispatched and the record is not rewritten.
+                return EXIT_OK
+            start_index = position
+        record = adopted
+        # §6/§9: the recorded artifacts are the **only** source for a later
+        # `<step>.output.<key>`; without this seed every one of them is exit 4 on a resume
+        # even though the step succeeded. `_resolve_step_token` still re-evaluates the path.
+        context = replace(context, artifacts=recorded_artifacts(adopted))
+    else:
+        # `--from` alone mints a **new** record (§9): the steps before the named one stay
+        # `planned` in it (they were not attempted) and any earlier record stays on disk,
+        # uncontinued.
+        record = state.create_chain_run(
+            root, definition.name, inputs, plans, branch=branch
+        )
     directory = state.chain_dir(root, record.chain_run_id)
     runs_root = workspace.state_root / "runs"
 
-    for step in definition.steps:
+    # `--from` **forces** the named step to run again even when its row is `succeeded`
+    # (§9's "taking precedence over the first-not-succeeded rule"; design §9.4's force rule
+    # applies to the named step only). Every row **after** it keeps §12's rule: only a
+    # `succeeded` row is skipped, so the chain layer's single memoization skip is unchanged.
+    forced_index = start_index if from_step is not None else None
+
+    for index, step in enumerate(definition.steps):
+        if index < start_index:
+            # Before the resumed/named step: not attempted in this record and never
+            # dispatched (the rows stay `planned` for `--from`, `succeeded` for a resume).
+            continue
+        row = _row(record, step.id)
+        if row.succeeded and index != forced_index:
+            # §12: a `succeeded` row is the chain layer's **only** skip, and only a resume can
+            # reach one. Its recorded artifacts were seeded above, so a later step's
+            # `<step>.output.<key>` still resolves — and is re-evaluated on `Path.exists()`.
+            _say(
+                "resume_skipped",
+                chain=definition.name,
+                step=step.id,
+                workflow=row.workflow or step.type,
+            )
+            continue
+        # §8: a resumed chain **appends**. Archiving before the re-dispatch keeps the failed
+        # attempt visible beside the new one; it returns `None` for a `planned` row with no
+        # observation, which is correct and must not be fabricated (Z50's `archive_attempt`).
+        row.archive_attempt()
+
         unmet = unmet_precondition(definition, step, context)
         if unmet is not None and unmet.on_unmet == ON_UNMET_END:
             # §6/§10: the chain ends early **by design** at exit 0 — the "there is nothing

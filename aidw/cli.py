@@ -1072,6 +1072,23 @@ def run_chain(
             "The only input channel — there are no per-input flags."
         ),
     ),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help=(
+            "Resume the newest chain record for this chain and run branch: re-run the "
+            "first step whose recorded status is not `succeeded`."
+        ),
+    ),
+    from_step: Optional[str] = typer.Option(
+        None,
+        "--from",
+        help=(
+            "Start at this chain step id (a step id, never a workflow stage name). "
+            "Alone it starts a new chain record; with `--resume` it continues the adopted "
+            "record at that step."
+        ),
+    ),
 ) -> None:
     """List the configured chains, or run one workflow chain (``docs/chain-contract.md`` §11).
 
@@ -1083,6 +1100,13 @@ def run_chain(
     (``docs/chain-contract.md`` §3.1, §10; design §8.6). A legacy-only flag beside a
     configured chain's name is refused at exit 2 (Req 3): gate authority is a step's
     ``gates:`` policy's and inputs are ``--set``'s.
+
+    ``--resume`` and ``--from <step-id>`` are the chain layer's own (``docs/chain-contract.md``
+    §9, 07-C6.1): ``--resume`` adopts the newest chain record for this chain and run branch
+    and re-runs the first step that is not ``succeeded``; ``--from`` names a **chain step id**
+    (never a workflow stage name) and starts a new record at it unless ``--resume`` continues
+    the adopted one. A legacy chain has no chain record, so both are refused for it through
+    one ``MESSAGES`` row before anything is dispatched (H13: the pair is never forwarded).
 
     The three legacy chains are unchanged by 07-C3.3: ``prompt-to-fix`` is the full cycle
     (prompt, implement, review, approve-followups, fix); its ``approve-followups`` gate is
@@ -1138,6 +1162,17 @@ def run_chain(
             err=True,
         )
         raise typer.Exit(EXIT_USAGE)
+
+    if chain in LEGACY_CHAINS:
+        # §9: a legacy chain writes no chain record, so `--resume` has nothing to adopt and a
+        # chain `--from` (a **step id**) cannot be the workflow's own `--from <stage>` — H13
+        # forbids forwarding the pair. One `MESSAGES` row, same pre-dispatch seat as the
+        # `--set` refusal above, so nothing is dispatched and no record exists (§10).
+        refused_resume = chain_workflow.legacy_resume_refusal(
+            chain, resume=resume, from_step=from_step
+        )
+        if refused_resume is not None:
+            raise typer.Exit(refused_resume)
 
     if chain == "task-to-pr":
         if not (phase and epic and task):
@@ -1250,7 +1285,10 @@ def run_chain(
             raise typer.Exit(EXIT_USAGE) from None
         # The engine (07-C4.2, design §8.6, `docs/chain-contract.md` §3.1): steps in declared
         # order, one whole workflow run each, the first non-zero exit returned unchanged
-        # (§10). `--dry-run` prints the plan and writes nothing (§11). The chain holds no
+        # (§10). `--dry-run` prints the plan and writes nothing (§11). `--resume`/`--from`
+        # are the **chain** layer's (C6.1, contract §9): the engine's keyword is `from_step`
+        # because a chain `--from` takes a step id, never a workflow stage name — and neither
+        # flag is ever forwarded into the workflow a step dispatches. The chain holds no
         # worktree lock: each workflow acquires and releases its own.
         raise typer.Exit(
             chain_workflow.run_chain(
@@ -1261,6 +1299,8 @@ def run_chain(
                 workspace=workspace,
                 dry_run=dry_run,
                 stream=bool(_state["verbose"]),
+                resume=resume,
+                from_step=from_step,
             )
         )
 

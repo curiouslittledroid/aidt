@@ -742,6 +742,53 @@ def latest_for_branch(runs_root: Path, branch: str) -> RunState | None:
     return matches[-1] if matches else None
 
 
+def list_chains(chains_root: Path) -> list[ChainRecord]:
+    """Every readable chain record under ``chains_root``, in directory sort order.
+
+    :func:`list_runs`' chain-record twin (contract §8): a chain-run id begins with its UTC
+    stamp (design §17 Z49 (b)), so the sorted order is chronological and the **last** match is
+    the newest. An unreadable record is skipped rather than raised on — one torn or
+    hand-damaged directory must not make every other run unresumable — and a missing chains
+    tree is the empty list, exactly as an absent ``runs/`` is.
+    """
+    if not chains_root.is_dir():
+        return []
+    records: list[ChainRecord] = []
+    for directory in sorted(chains_root.iterdir()):
+        if not chain_path(directory).is_file():
+            continue
+        try:
+            records.append(load_chain(directory))
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    return records
+
+
+def latest_chain_for_branch(
+    chains_root: Path, chain: str, branch: str | None
+) -> ChainRecord | None:
+    """The newest chain record for ``chain`` **and** ``branch``, or ``None`` (§9).
+
+    :func:`latest_for_branch`'s chain-record twin, with two rules that make it a resume
+    selection rather than a lookup. Every worktree of a repository shares one
+    ``<state root>/<repo-slug>/chains/``, so a chain-name-only match could adopt a sibling
+    worktree's run and skip steps that never ran there; the branch is therefore part of the
+    equality (design §17 Z63 (a)). And because records written before the key existed carry
+    ``null``, a record with **no** recorded branch never matches — even when the
+    invocation's branch is also ``null``: plain ``==`` would let ``None == None`` adopt a
+    detached sibling's run, which is precisely the fail-closed case §9 names. ``--resume``
+    with no match is exit 2, never a fresh run.
+    """
+    if branch is None:
+        return None
+    matches = [
+        record
+        for record in list_chains(chains_root)
+        if record.chain == chain and record.branch == branch
+    ]
+    return matches[-1] if matches else None
+
+
 def resume_line(run_id: str, workflow: str, branch: str) -> str:
     """The line a workflow prints when it adopts an existing run (X3.2 req 5).
 
@@ -813,6 +860,18 @@ def _object_list(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
         raise ValueError(f"malformed chain record: {key!r} must be a list of objects")
     return value
+
+
+def published_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """A chain's resolved inputs in the record's **published** form (design §17 Z50).
+
+    A ``path`` input is a :class:`pathlib.Path` at the CLI and a string in ``chain.json``, so
+    comparing an invocation's inputs against a record's must compare the form the record
+    actually stored or a valid ``--resume`` would mismatch on every ``path`` input. One
+    function, used by the writer (:func:`_new_chain_record`) and by C6.1's resume match, so
+    the two can never disagree about what an input's published form is.
+    """
+    return {str(name): _json_value(value) for name, value in dict(inputs).items()}
 
 
 def _json_value(value: Any) -> Any:
@@ -995,12 +1054,20 @@ class ChainRecord:
     inputs: dict[str, Any] = field(default_factory=dict)
     schema_version: int = CHAIN_SCHEMA_VERSION
     steps: list[ChainStepRow] = field(default_factory=list)
+    #: The chain run's **run branch** (``derive_branch_name`` when the chain declares
+    #: ``phase``/``task``, else the invoking worktree's branch, else ``null``), recorded so a
+    #: ``--resume`` can adopt the newest record for *this* worktree rather than a sibling's
+    #: (design §17 Z63 (a), contract §9). Additive at the same ``schema_version`` (§8): a
+    #: record written before it carries ``null``, and ``null`` never adopts — the fail-closed
+    #: direction, because a detached sibling's run must not be taken over.
+    branch: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
             "chain": self.chain,
             "chain_run_id": self.chain_run_id,
+            "branch": self.branch,
             "inputs": _json_value(self.inputs),
             "steps": [row.to_dict() for row in self.steps],
         }
@@ -1025,12 +1092,19 @@ class ChainRecord:
             if inputs is not None:
                 raise ValueError("malformed chain record: 'inputs' must be an object")
             inputs = {}
+        branch = data.get("branch")
+        if branch is not None and not isinstance(branch, str):
+            # Like ``inputs``: an absent key (or an explicit null) keeps the ``None`` default,
+            # any other shape is a wrong shape rather than an omission. A resume selecting on
+            # a silently mangled branch would adopt a record it cannot place (§9).
+            raise ValueError("malformed chain record: 'branch' must be a string or null")
         return cls(
             chain=data["chain"],
             chain_run_id=data["chain_run_id"],
             inputs=dict(inputs),
             schema_version=data.get("schema_version", CHAIN_SCHEMA_VERSION),
             steps=[ChainStepRow.from_dict(row) for row in _object_list(data, "steps")],
+            branch=branch,
         )
 
     def step(self, step_id: str) -> ChainStepRow | None:
@@ -1056,6 +1130,10 @@ class ChainRecord:
             inputs=dict(self.inputs),
             schema_version=self.schema_version,
             steps=list(steps),
+            # Field-by-field, so every field must be named here: a rebuilt record that forgot
+            # ``branch`` would drop the key on the very next ``save_chain`` (Z63 (a)'s
+            # half-idiom, pinned by ``tests/test_chain_state.py``).
+            branch=self.branch,
         )
 
 
@@ -1172,6 +1250,8 @@ def _new_chain_record(
     chain: str,
     inputs: Mapping[str, Any],
     steps: Sequence[ChainStepPlan],
+    *,
+    branch: str | None = None,
 ) -> ChainRecord:
     """The one chain-record construction :func:`create_chain_run` and
     :func:`planned_chain_run` share.
@@ -1196,7 +1276,8 @@ def _new_chain_record(
     return ChainRecord(
         chain=chain,
         chain_run_id=chain_run_id,
-        inputs={str(name): _json_value(value) for name, value in dict(inputs).items()},
+        inputs=published_inputs(inputs),
+        branch=branch,
         steps=[
             ChainStepRow(
                 id=plan.id,
@@ -1208,11 +1289,53 @@ def _new_chain_record(
     )
 
 
+#: Same-second collisions one chain name tolerates before its id space is exhausted:
+#: ``<utc-stamp>-<chain>-chain`` plus ``-002`` … ``-999`` (design §17 Z65).
+CHAIN_RUN_ID_COLLISION_LIMIT = 999
+
+
+def _claim_chain_directory(chains_root: Path, chain: str) -> Path:
+    """Create a chain run directory whose id no other record already holds (design §17 Z65).
+
+    The chain run id is ``new_run_id(chain, "chain")`` — a UTC-**second** stamp — so two
+    invocations inside one second mint the same id. Sharing one directory is not a harmless
+    merge: ``save_chain`` accepts a record whose ``chain_run_id`` matches the one on disk, so
+    the second run would publish over the first, and contract §9's "``--from`` alone starts a
+    new chain record — the previous record stays on disk, uncontinued" would be false. The id
+    is therefore disambiguated by digits on the **end** (``…-chain-002``): the stamp stays
+    first, so directory sort order stays chronological, which is what C6.1's
+    :func:`latest_chain_for_branch` reads the newest record from — a suffix that sorted
+    before the id it extends would adopt an older run. Hence the zero padding: unpadded
+    ``-10`` sorts before ``-2``.
+
+    ``mkdir(exist_ok=False)`` is the claim rather than a ``Path.exists`` test, so it is atomic:
+    two processes racing inside the same second cannot pick one id, and the loser never writes
+    a partial record. The directory is allocated **before** the record is published, so the
+    winner's ``save_chain`` write lands in a directory it owns.
+    """
+    base = new_run_id(chain, "chain")
+    for suffix in range(1, CHAIN_RUN_ID_COLLISION_LIMIT + 1):
+        candidate = base if suffix == 1 else f"{base}-{suffix:03d}"
+        directory = chain_dir(chains_root, candidate)
+        try:
+            directory.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            continue
+        return directory
+    raise RuntimeError(
+        f"cannot mint a chain run id for `{chain}`: {CHAIN_RUN_ID_COLLISION_LIMIT} "
+        f"ids are taken for `{base}` (the same UTC second, plus every suffix), so this "
+        f"run cannot be recorded under {chains_root}"
+    )
+
+
 def create_chain_run(
     chains_root: Path,
     chain: str,
     inputs: Mapping[str, Any],
     steps: Sequence[ChainStepPlan],
+    *,
+    branch: str | None = None,
 ) -> ChainRecord:
     """Create a chain run's record **before its first step** (contract §8).
 
@@ -1222,7 +1345,13 @@ def create_chain_run(
     ``new_run_id(chain, "chain")`` (design §17 Z49 (b)), whose leading ``<utc-stamp>`` keeps
     the directory order chronological for C6.1's newest-record selection, and it is carried
     **inside** the payload as well as in the directory name so a record is never identified by
-    its path alone.
+    its path alone. A second invocation inside the same UTC second mints the same stamp, so
+    :func:`_claim_chain_directory` adds a numeric suffix instead of sharing the directory —
+    otherwise this create would silently continue the previous record (design §17 Z65).
+
+    ``branch`` is the run branch the resume selection matches on (contract §9, design §17
+    Z63 (a)); it is a keyword with a ``None`` default, so every pre-C6.1 caller keeps working
+    and a caller that cannot name a branch records the fail-closed ``null``.
 
     One ``planned`` row per step: the declared workflow name is recorded from the start on a
     ``workflow`` row and is ``None`` on a ``gate``/``script`` row, which has no workflow to
@@ -1235,8 +1364,9 @@ def create_chain_run(
     output that does not exist yet, so the dispatch-side :func:`save_chain` update records the
     resolved value and C6.1's provenance read depends on that distinction.
     """
-    record = _new_chain_record(new_run_id(chain, "chain"), chain, inputs, steps)
-    save_chain(chain_dir(chains_root, record.chain_run_id), record)
+    directory = _claim_chain_directory(chains_root, chain)
+    record = _new_chain_record(directory.name, chain, inputs, steps, branch=branch)
+    save_chain(directory, record)
     return record
 
 
@@ -1245,6 +1375,8 @@ def planned_chain_run(
     chain: str,
     inputs: Mapping[str, Any],
     steps: Sequence[ChainStepPlan],
+    *,
+    branch: str | None = None,
 ) -> ChainRecord:
     """A ``--dry-run``'s chain record: :func:`create_chain_run`'s arguments, no record.
 
@@ -1257,7 +1389,7 @@ def planned_chain_run(
     needs (its published path), and dropping it would make the two calls differ at every call
     site.
     """
-    return _new_chain_record(PLANNED_CHAIN_RUN_ID, chain, inputs, steps)
+    return _new_chain_record(PLANNED_CHAIN_RUN_ID, chain, inputs, steps, branch=branch)
 
 
 def _load_chain_if_present(directory: Path) -> ChainRecord | None:

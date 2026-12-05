@@ -33,6 +33,20 @@ from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
 from aidw.workflows import chain
 
 
+@pytest.fixture(autouse=True)
+def _run_branch_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C6.1's run-branch fallback must not be mistaken for a step's spawn.
+
+    The engine records the chain run's branch (contract §9): ``derive_branch_name`` when the
+    chain declares ``phase``/``task``, else ``git.current_branch``, which costs one
+    ``subprocess.run``. These tests patch ``subprocess.run`` itself — to capture a script's
+    argv/cwd/env and to assert a dry run spawns nothing — so that fallback would be captured
+    by their fakes or refused by them. Injected here (the chains below declare no
+    ``phase``/``task``); the fallback itself is pinned by ``tests/test_chain_resume.py``.
+    """
+    monkeypatch.setattr(chain.git, "current_branch", lambda *_args, **_kwargs: "probe")
+
+
 def _paths(tmp_path: Path) -> tuple[TargetRepo, ToolkitPaths, WorkspacePaths]:
     target = tmp_path / "target"
     target.mkdir()

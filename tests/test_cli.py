@@ -999,6 +999,55 @@ def test_run_help_advertises_the_list_and_set_forms() -> None:
         assert legacy in help_text, legacy
 
 
+def test_run_help_advertises_the_chain_resume_and_from_options() -> None:
+    """C6.1/§9: the chain layer's `--resume`/`--from <step-id>` are declared on `run`.
+
+    `--from` is named for a **chain step id** in its help text, not a workflow stage name:
+    the two namespaces are the whole reason the CLI parameter is `from_step`.
+    """
+    help_text = _plain_help(["run"], width=200)
+
+    for token in ("--resume", "--from"):
+        assert token in help_text, token
+    assert "step id" in help_text
+    assert "stage name" in help_text
+
+
+def test_a_configured_chain_forwards_resume_and_from_to_the_chain_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C6.1 Req 3/Req 4: both flags reach the engine, which refuses them before dispatch.
+
+    `--resume` with no matching record and an unknown `--from` step id are the two §10 exit-2
+    refusals the CLI must surface unchanged: nothing is dispatched and no chain record exists
+    afterwards, so neither can leave half-run state behind.
+    """
+    target = _init_chain_repo(tmp_path)
+    (target / "task.md").write_text("x", encoding="utf-8")
+    calls = _fake_chain_workflows(monkeypatch)
+    base = [
+        "--repo",
+        str(target),
+        "run",
+        "zulu",
+        "--set",
+        "phase=07",
+        "--set",
+        "prompt_file=task.md",
+    ]
+
+    resumed = runner.invoke(app, [*base, "--resume"])
+    assert resumed.exit_code == 2, resumed.output
+    assert "no chain record to resume" in resumed.stderr
+    _assert_no_chain_record(target)
+
+    refused = runner.invoke(app, [*base, "--from", "nope"])
+    assert refused.exit_code == 2, refused.output
+    assert "`--from nope`" in refused.stderr
+    assert calls == []
+    _assert_no_chain_record(target)
+
+
 def test_doctor_runs(fake_external_clis: None) -> None:  # noqa: ARG001
     result = runner.invoke(app, ["doctor"])
     # Unknown environment issues are warnings; doctor fails only on FAIL checks.
