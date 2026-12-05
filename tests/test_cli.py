@@ -39,6 +39,18 @@ from aidw.workflows import (
 
 runner = CliRunner()
 
+#: ANSI styling escapes. Typer paints its rich error panel — and forces the console into
+#: terminal mode — as soon as it sees `GITHUB_ACTIONS`, `FORCE_COLOR` or `PY_COLORS`
+#: (`typer/rich_utils.py`), so the same usage error is bare on a laptop and painted in CI.
+#: Painted, it splits an option spelling across escapes (`\x1b[1m-\x1b[0m\x1b[1m-pr`), so a
+#: test reading CLI text strips styling first and then means the same thing in both.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """``text`` without ANSI styling, so an assertion reads the message, not its paint."""
+    return _ANSI_ESCAPE.sub("", text)
+
 ROADMAP_FIXTURE = """# Phase 3: Test Phase
 
 ## Epic E4: Defensive Combat
@@ -847,7 +859,7 @@ def test_a_retired_chain_option_is_an_unknown_option(
     result = runner.invoke(app, ["--repo", str(target), "run", "zulu", flag])
 
     assert result.exit_code == 2, result.output
-    assert f"No such option: {flag}" in result.stderr
+    assert f"No such option: {flag}" in _plain(result.stderr)
     assert calls == []
     _assert_no_chain_record(target)
 
