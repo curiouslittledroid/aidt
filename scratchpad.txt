@@ -1,0 +1,8 @@
+There is an AIDW workflow that creates the new task prompt prior to implimentation.
+The creation of that task prompt is derived from the actions and template in this
+prompt: @prompts/task-prompt.md.
+I want this prompt to take into account of a preflight check document for the
+relevant task if it exists. When this task prompt is run, check first if the
+preflight doc exists in ./docs/implementation-results/<phase>-<task>/preflight.md.
+If it doesnt exist, dont look anywhere else and carry on.
+If it does exist, read it,
