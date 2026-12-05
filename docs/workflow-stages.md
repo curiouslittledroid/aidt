@@ -352,8 +352,9 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
   the stage unless it would now *find* the parent instead of planning to create it.
 
 Both successful exits record `pr.followups_published` in the run state (`true` only when `R2`
-published), which is how `aidw run prompt-to-fix` tells "published" from "approved with nothing to
-publish" without a second `gh` query. `review` has **no gate**.
+published), which is how the `review_followups` built-in — the token a declared chain's `fix`
+step requires with `on_unmet: end` — tells "published" from "approved with nothing to publish"
+without a second `gh` query. `review` has **no gate**.
 
 ## `aidw fix` — fix approved review follow-ups
 
@@ -536,10 +537,12 @@ and every other exit's summary is unchanged.
 | `fix` | `approve-followups`, `approve-fix-pr` | `approve-followups` at entry and after every round that published new findings; `approve-fix-pr` when a re-review approves. A denial is exit 3 (`blocked`). |
 | `approve` | `approve-followups` | Before `A1`, always. |
 
-Every gate is skippable/deniable from the CLI (`--yes`, `--skip-gates <name>`, `--deny-gates
-<name>`, `--gate-default approve|deny`); `deny` wins over `skip`. `aidw run prompt-to-fix`
-auto-approves exactly one gate, `approve-followups`, so the cycle is unattended — `--deny-gates
-approve-followups` still refuses it.
+Every gate is skippable/deniable from the workflow commands' CLI (`--yes`, `--skip-gates
+<name>`, `--deny-gates <name>`, `--gate-default approve|deny`); `deny` wins over `skip`. A
+chain approves by config, never by flag: the reference `prompt-to-fix` chain declares `gates:
+{approve-followups: approve}` on its `fix` step, which auto-approves exactly one gate,
+`approve-followups`, so the cycle is unattended — `aidw fix --pr <n> --deny-gates
+approve-followups` still refuses it on the workflow command.
 
 ## Runtime records and artifacts
 
@@ -604,15 +607,45 @@ workflows:
 
 ## Chains (`aidw run`)
 
-Chains are code, not configuration (`aidw/workflows/run.py`): each composes whole workflows, and
-each workflow keeps its own preflight, gates, state and resumability. The chain stops at the first
-non-zero exit.
+Chains are **configuration**, not code: a target repo declares an ordered `chains:` block in
+its `aidw/config.yaml` (or in the relocated `<dir>/config.yaml` an `aidw.config.yaml` pointer
+names) and nothing in `aidw/` ships one. The layer orders whole runs — a
+`workflow` step is one workflow run, keeping its own preflight, gates, state, `--resume` and
+worktree lock — so the chain holds no worktree lock, and a non-zero step exit stops the chain
+and is returned unchanged. `chains.example.yaml` is the copy-paste reference config (design
+§8.6); the two tables below are the vocabulary a chain is written in, and the reference for
+it is [`docs/chain-contract.md`](./chain-contract.md).
 
-| Chain | Runs | Note |
+### Step types
+
+Each step declares exactly one step type, `aidw.chain_registry.STEP_TYPES` in its declared
+order below. The execution model is summarised here; the **load-time refusal table** for each
+type is the contract's own — §3.1, §3.2 and §3.3 — and is never reprinted here, because
+`tests/test_chain_contract_tables.py` already pins those tables in both directions.
+
+| Step type | Execution model | Load-time refusals |
 |---|---|---|
-| `task-to-pr <phase> <epic> <task>` | `prompt` → `implement` | Uses the branch the prompt workflow created. |
-| `review-and-fix --pr <n>` | `review` → `fix` | Ends gracefully (exit 0) when the review published no follow-ups. |
-| `prompt-to-fix <phase> <epic> <task> [--pr <n>]` | `prompt` → `implement` → `review` → `fix` | The PR number comes from the `implement` run's state; `approve-followups` is auto-approved. |
+| `workflow` | Runs one of the five registered workflows **in-process** in declared order; `args:` supplies that workflow's keyword arguments, validated against its `run()` signature, and the step is exactly one workflow run with its own gates and state. | [`docs/chain-contract.md` §3.1 `workflow` step's load-time refusals](./chain-contract.md#31-workflow-step), plus §4.2's `args:` rule and §7.2/§7.3's gate-policy refusals |
+| `gate` | A standalone human approval checkpoint: calls `gates.decide` in-process with a free-form `gate:` name and pauses; a denial stops the chain at exit 3. | [`docs/chain-contract.md` §3.2 `gate` step's load-time refusals](./chain-contract.md#32-gate-step) |
+| `script` | Runs a repo-owned **argv list** out-of-process (never a shell) in one of the three declared `cwd` worktrees, with an allowlisted environment and captured output; its declared `artifacts` become typed `path` tokens for later steps. | [`docs/chain-contract.md` §3.3 `script` step's load-time refusals](./chain-contract.md#33-script-step) |
+
+### Token families
+
+`aidw.workflows.chain.RESOLVERS` registers exactly one resolver per token family; the engine
+looks a token's family up there, so the three rows below are the whole vocabulary. A token is
+**atomic** — one whole value per `args:` value, a declared input or a `requires:` entry — and
+its shape, type and resolution rules are contract §5's.
+
+| Token family | Form | Resolved from |
+|---|---|---|
+| `input` | `$input.<name>` | A chain input declared under `inputs:` (§4.1), at the input's declared type. |
+| `builtin` | bare name: `task_worktree`, `pr_worktree`, `pr_number`, `task_prompt`, `review_followups` | Repo state and earlier chain steps, never a step the chain declares. Each token's `Unmet when` is [`docs/chain-contract.md` §5.4](./chain-contract.md#54-built-in-tokens)'s own row — one per token, never one rule for the family. |
+| `step` | `<step>.output.<key>` | A named output of an **earlier** step (§5.3); a `script` step's declared artifact, resolved under its `cwd`, is the `path`-typed case. |
+
+The five built-ins are `aidw.chain_registry.BUILTIN_TOKENS`; a chain that declares neither
+reserved input (`phase`, `task`) cannot use one, because each resolves against the task branch
+those two format. A chain's steps, its inputs and its `--set` channel are the contract's §3–§6;
+`--list`, `--set`, `--resume`, `--from <step-id>` and `--dry-run` are §11's CLI surface.
 
 ## Planned workflows (**not implemented**)
 
@@ -668,8 +701,9 @@ exits `0`.
 
 ## Keeping this document true
 
-`tests/test_workflow_stages_doc.py` parses the tables above and asserts them against
-`aidw.stage_registry`:
+`tests/test_workflow_stages_doc.py` parses the tables above and asserts them against the
+definitions they document — `aidw.stage_registry`, and the chain layer's own
+`aidw.chain_registry` / `aidw.workflows.chain` for the two chain tables:
 
 - the workflow set is exactly `stage_registry.DEFAULTS`;
 - each workflow's inventory rows — id, runtime-name template, agent, prompt, variables, `when=`
@@ -680,7 +714,16 @@ exits `0`.
 - the condition and context tables name exactly the tokens the registry can emit;
 - the gates table matches each workflow module's gate constants;
 - every prompt file named here is in `inventory.REQUIRED_PROMPTS`, so a prompt rename cannot
-  leave a stale reference.
+  leave a stale reference;
+- the chain section's step-type table is exactly `chain_registry.STEP_TYPES` **in declared
+  order**, one row per type, each pointing at its contract §3.x refusal table rather than
+  reprinting it;
+- the chain section's token-family table is exactly `chain.RESOLVERS`' three keys, and its
+  `builtin` row names all five `chain_registry.BUILTIN_TOKENS` in declared order while
+  deferring each token's `Unmet when` to contract §5.4.
+
+Both chain-table checks run a seeded drop/rename mutation over their own definitions, so a
+table that merely listed plausible names fails rather than passing vacuously.
 
 The **`## Planned workflows`** section is deliberately outside all of that: its heading does not
 match the `### `<workflow>` — stage inventory` shape and its workflow is absent from `DEFAULTS`,

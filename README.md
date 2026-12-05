@@ -447,45 +447,97 @@ Approval flow: after `review` publishes children, review them on GitHub and reco
 
 ### `aidw run` — chains
 
+AIDT ships the chain **layer** and no chain: a chain is configuration a target repo declares
+under `chains:` in its `aidw/config.yaml`, so running one is a two-part setup followed by a
+command whose surface is small on purpose.
+
+**1. Copy the reference config.** `chains.example.yaml` is the copy-paste reference — a
+complete target config (`schema_version: 2` at the top level, not a bare `chains:` fragment)
+carrying the three historical compositions, `task-to-pr`, `review-and-fix` and
+`prompt-to-fix`, written in the configured step vocabulary:
+
 ```bash
-aidw run task-to-pr 03 E4 E4.1       # prompt, then implement
-aidw run prompt-to-fix 03 E4 E4.1    # prompt, implement, review, follow-ups, fix
-aidw run review-and-fix --pr 42      # review, then fix
+cp chains.example.yaml /path/to/target-repo/aidw/config.yaml   # or merge its chains: block
 ```
 
-A chain stops at the first non-zero exit and returns that code. For `review-and-fix`, the
-`fix` approval gate still enforces the human GitHub decision; do **not** pass `--yes`
-unless the decisions are already on GitHub.
+Nothing in `aidw/` reads the example; the copy is what makes the chains exist. This repository
+has no `aidw/config.yaml` of its own until C7.2, so `aidw run --list` here prints
+`no chains configured` — that is the empty state, not an error. The vocabulary a chain is
+written in is the contract's, not this guide's: [`docs/chain-contract.md`](./docs/chain-contract.md)
+§3 for the three step types and §5 for the tokens, and
+[`docs/workflow-stages.md`](./docs/workflow-stages.md#chains-aidw-run) for the reference tables.
 
-`prompt-to-fix` is the whole cycle, in the four orchestrators' own order:
+**2. List what is configured.**
+
+```bash
+aidw run --list            # every chain with its declared inputs, in declaration order
+aidw run --list --json     # the same content and order, as one JSON object
+```
+
+**3. Run one.** `<chain>` is the only positional argument and `--set` is the only input
+channel, so the inputs a chain declares are exactly what it takes:
+
+```bash
+aidw run task-to-pr --set phase=07 --set epic=C7 --set task=C7.1c
+```
+
+`--dry-run` prints the ordered plan — each step's id, type, workflow and resolved arguments —
+spawns nothing, writes no chain record and exits `0`:
+
+```bash
+aidw run prompt-to-fix --set phase=07 --set epic=C7 --set task=C7.1c --dry-run
+```
+
+`--resume` continues an interrupted chain: it adopts the newest chain record for this chain and
+branch and re-runs the first step that is not recorded `succeeded`. `--from <step-id>` starts a
+new record at that step, where the id is a **chain step id** (`review`, `fix`), never a workflow
+stage name. Neither flag is forwarded into a workflow: a resumed or `--from`-started step
+begins a fresh workflow run, and stage-level recovery inside a step stays that workflow's own
+`--resume`/`--from <stage>`:
+
+```bash
+aidw run prompt-to-fix --set phase=07 --set epic=C7 --set task=C7.1c --resume
+aidw run prompt-to-fix --set phase=07 --set epic=C7 --set task=C7.1c --from review
+```
+
+A chain stops at the first non-zero step exit and returns that code unchanged. Gates are the
+config's business, not the command line's: `aidw run` has no gate flags at all, so an approval
+is a step's `gates:` policy (contract §7.2). The shipped `prompt-to-fix` declares
+`approve-followups: approve` on its `fix` step, which is decision I1's one approvable gate and
+prints its line when that step runs:
 
 ```text
-prompt → implement → review → approve-followups (auto-approved) → fix
+chain:  auto-approving `approve-followups` for step `fix` (recorded as `--skip-gates approve-followups`)
 ```
 
-It discovers the PR number from the `implement` run's state (`--pr <n>` overrides, and a
-`--dry-run` uses a placeholder). Because `approve-followups` would otherwise stop an
-unattended chain, this chain adds it to the `fix` stage's skip set and prints
-`chain:  auto-approving \`approve-followups\` …` when it does. That is the **only**
-gate the chain approves for you: `approve-implementation-pr` and `approve-fix-pr` keep
-their normal `--yes`/interactive behaviour, and `--deny-gates approve-followups` refuses
-the auto-approval (deny wins over skip), so the fix loop stops at the gate instead.
+That is the **only** gate a chain may approve by config (design §8.6 I1). The three protected
+gates keep their human semantics — `review-and-fix` declares `approve-fix-pr: ask` on purpose —
+and widening that boundary is the repo-wide `allow_unattended_gates: true` line `aidw doctor`
+warns about. On the workflow command, `aidw fix --pr 42 --deny-gates approve-followups` still
+refuses the approval, because deny is checked before skip.
 
 An `Approve` review that publishes no findings ends the chain there, with exit code 0:
 
 ```text
 verdict: Approve
 review approved with no findings; nothing to publish
-chain:  review published no follow-ups for PR #72; nothing for the fix loop to approve or fix.
+chain `prompt-to-fix` step `fix`: precondition `review_followups` is unmet — it resolves to `false` (§6: a `bool` token is unmet on `false` as well as absence); there is nothing to do, so the chain ends here (`on_unmet: end`)
 chain complete.
 ```
 
-There is no review-follow-up parent issue in that case, so the fix loop would have nothing
-to approve or fix — and running it would fail its entry postcondition. `review` records the
-outcome in its run state (`pr.followups_published`), and the chain reads it: follow-ups
-published by an earlier round of the same PR keep the loop, and if no record is readable
-(a `--dry-run`, or a state root the chain did not write) the chain runs `fix` as before.
-`aidw fix --pr <n>` on its own is unchanged and still fails closed.
+The first two lines are the `review` workflow's own, on **stdout**. The chain layer then prints
+two lines and they sit on different streams: decision I2's end line on **stderr** — `fix`'s
+declared `requires: [{token: review_followups, on_unmet: end}]` — and then `chain complete.` on
+**stdout**. The capture above is therefore mixed-stream, and `chain complete.` is the only line
+a reader piping stdout sees.
+
+There is no review-follow-up parent issue in that case, so the fix loop would have nothing to
+approve or fix — and running it would fail its entry postcondition. `review` records the
+outcome in its run state (`pr.followups_published`) and the `review_followups` built-in reads
+that record, never a second GitHub query: follow-ups published by an earlier round of the same
+PR keep the loop, and an absent record (a `--dry-run`, or a state root the chain did not write)
+resolves `true` and runs `fix` as before. `aidw fix --pr <n>` on its own is unchanged and still
+fails closed.
 
 ### Roadmap inspection
 
@@ -686,12 +738,8 @@ aidw fix       --pr <n> [--max-iterations N] [--dry-run]
               [--gate-default approve|deny] [--skip-gates ...] [--deny-gates ...]
 aidw approve-followups --pr <n> [--dry-run] [--yes] [--strict]
               [--gate-default approve|deny] [--skip-gates ...] [--deny-gates ...]
-aidw run       task-to-pr <phase> <epic> <task> | prompt-to-fix <phase> <epic> <task> [--pr <n>]
-               | review-and-fix --pr <n>
-              [--dry-run] [--yes] [--strict] [--parallel] [--force-model]
-              [--max-iterations N] [--skip-gates ...]
-              [--gate-default approve|deny] [--deny-gates ...]
-              [--allow-incomplete-prereqs]
+aidw run       --list [--json]
+               | <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
 aidw tasks     [--todo] [--phase NN] [--epic X] [--next]
 aidw agents    list | show <id> | validate
 aidw runs      list | show <id> | resume <id>
@@ -718,7 +766,7 @@ verification gate runs a command. Both record their decisions in `state.json`.
 |---|---|---|
 | `approve-task-prompt` | prompt | Optional (off by default; enable with `--require-approval`). On approval, commits the reviewed task prompt on the task branch |
 | `approve-implementation-pr` | implement | Allows `/pr` to commit, push, and open the PR |
-| `approve-followups` | fix, approve-followups, prompt-to-fix (auto-approved) | Runs `/approve-review-followups` (applies GitHub decisions) |
+| `approve-followups` | fix, approve-followups; a declared chain auto-approves it with `gates: {approve-followups: approve}` | Runs `/approve-review-followups` (applies GitHub decisions) |
 | `approve-fix-pr` | fix | Records a clean re-review for one fixed child |
 
 Every gate is skippable (`--yes`, or `--skip-gates <name>`), refusable (`--deny-gates <name>`,

@@ -25,7 +25,12 @@ Pinned here, table by table:
   cannot leave a stale reference in the reference document;
 - ``README.md``'s ``aidw implement`` stage block lists exactly the registry's ``implement``
   static chain in order — it had drifted by two stages (``I8``, ``I7``) before this test, and
-  the same check is what keeps X1.2's ``I9`` in its run position (between ``I8`` and ``I7``).
+  the same check is what keeps X1.2's ``I9`` in its run position (between ``I8`` and ``I7``);
+- the chain section's **step-type** table is exactly ``chain_registry.STEP_TYPES`` in declared
+  order, each row pointing at its contract §3.x refusal table instead of reprinting it, and its
+  **token-family** table is exactly ``chain.RESOLVERS``' three keys with the ``builtin`` row
+  naming all five ``chain_registry.BUILTIN_TOKENS`` and deferring each token's ``Unmet when``
+  to contract §5.4 — both under a seeded drop/rename sweep, so neither passes vacuously.
 
 Deliberately *not* tested: the prose ("what each stage does"), which is semantic and belongs to
 ``design.md`` §8 and the prompt files; the ASCII flow blocks, which are notation rather than
@@ -34,7 +39,9 @@ data; and the behaviour of any stage — the workflows' own tests own that.
 
 from __future__ import annotations
 
+import random
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -466,6 +473,222 @@ def test_fix_inventory_names_the_commit_stage_after_the_tick() -> None:
     body = _doc()[_doc().index("### `fix` — stage inventory") :]
     assert "`F5` is the only stage of `fix` that commits" in body
     assert "stays uncommitted" not in body.split("## `aidw approve-followups`")[0]
+
+
+# --------------------------------------------------------------------------- #
+# The chain section (07-C7.1c): step types and token families are the definitions'
+# --------------------------------------------------------------------------- #
+
+CHAIN_HEADING = "## Chains (`aidw run`)"
+
+STEP_TYPE_HEADER = ["step type", "execution model", "load-time refusals"]
+TOKEN_FAMILY_HEADER = ["token family", "form", "resolved from"]
+
+#: The contract section each step type's load-time refusal table lives in (§3.1–§3.3). The
+#: chain section **points** at these and never reprints them: the tables themselves are pinned
+#: in both directions by ``tests/test_chain_contract_tables.py``.
+STEP_TYPE_REFUSAL_ANCHOR: dict[str, str] = {
+    "workflow": "./chain-contract.md#31-workflow-step",
+    "gate": "./chain-contract.md#32-gate-step",
+    "script": "./chain-contract.md#33-script-step",
+}
+
+#: Seeded drop/rename sweep for the two chain tables (AGENTS.md "Tests": pytest only, no
+#: ``hypothesis``), the shape of ``tests/test_chain_contract_tables.py``'s dropped-row case.
+CHAIN_DOC_PROPERTY_SEED = 20270103
+CHAIN_DOC_PROPERTY_RUNS = 24
+
+#: The contract's refusal tables are seat-keyed; a seat or that header in the chain section is
+#: a reprint, which is what this section must never become (contract §3.1–§3.3 own them).
+REFUSAL_TABLE_HEADER = "| rule | seat | exit | pinned by |"
+REFUSAL_TABLE_SEAT = "chains.<chain>.steps[i]"
+
+
+def _chain_section(doc: str) -> str:
+    """The ``## Chains`` section **including** its ``###`` subsections, up to the next ``##``."""
+    lines = doc.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == CHAIN_HEADING:
+            break
+    else:  # pragma: no cover - a missing heading is the failure, named
+        pytest.fail(f"docs/workflow-stages.md has no heading {CHAIN_HEADING!r}")
+    body: list[str] = []
+    for line in lines[index + 1 :]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _tables(section: str) -> list[list[list[str]]]:
+    """Every markdown table in ``section`` as rows of raw cells, each header included."""
+    tables: list[list[list[str]]] = []
+    rows: list[list[str]] = []
+    for line in section.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            if all(cell and set(cell) <= set("-: ") for cell in cells):
+                continue
+            rows.append(cells)
+            continue
+        if rows:
+            tables.append(rows)
+            rows = []
+    if rows:
+        tables.append(rows)
+    return tables
+
+
+def _table_for(section: str, header: Sequence[str]) -> list[list[str]]:
+    """The one table in ``section`` whose header row is ``header``, data rows only."""
+    for table in _tables(section):
+        if [cell.lower() for cell in table[0]] == [cell.lower() for cell in header]:
+            return table[1:]
+    pytest.fail(
+        "docs/workflow-stages.md's chain section has no table headed "
+        f"{list(header)!r}"
+    )
+
+
+def _step_type_violations(section: str, step_types: Sequence[str]) -> list[str]:
+    """What the step-type table gets wrong against ``STEP_TYPES`` (pure, no I/O)."""
+    rows = _table_for(section, STEP_TYPE_HEADER)
+    documented = [_plain(row[0]) for row in rows]
+    violations: list[str] = []
+    if documented != list(step_types):
+        violations.append(
+            f"documented step types {documented} != chain_registry.STEP_TYPES {list(step_types)}"
+        )
+    for row in rows:
+        name = _plain(row[0])
+        cells = " ".join(row[1:])
+        if not _plain(row[1]):
+            violations.append(f"`{name}` row carries no execution model")
+        anchor = STEP_TYPE_REFUSAL_ANCHOR.get(name)
+        if anchor is None or anchor not in cells:
+            violations.append(f"`{name}` row does not point at its contract §3.x refusal table")
+        if "refusal" not in cells.lower():
+            violations.append(f"`{name}` row does not name the refusal table it defers to")
+    # Never a reprint: the contract's tables are seat-keyed, and no seat is this document's.
+    if REFUSAL_TABLE_HEADER in section or REFUSAL_TABLE_SEAT in section:
+        violations.append("the chain section reprints a contract refusal table")
+    return violations
+
+
+def _token_family_violations(
+    section: str, families: Sequence[str], builtins: Sequence[str]
+) -> list[str]:
+    """What the token-family table gets wrong against ``RESOLVERS``/``BUILTIN_TOKENS``."""
+    rows = _table_for(section, TOKEN_FAMILY_HEADER)
+    documented = [_plain(row[0]) for row in rows]
+    violations: list[str] = []
+    if documented != list(families):
+        violations.append(
+            f"documented token families {documented} != chain.RESOLVERS keys {list(families)}"
+        )
+    for row in rows:
+        if not _plain(row[1]) or not _plain(row[2]):
+            violations.append(f"`{_plain(row[0])}` row has an empty form or source cell")
+
+    builtin_rows = [row for row in rows if _plain(row[0]) == "builtin"]
+    if len(builtin_rows) != 1:
+        violations.append(
+            f"the token table carries {len(builtin_rows)} `builtin` rows; expected exactly one"
+        )
+        return violations
+
+    builtin_row = builtin_rows[0]
+    named = [
+        candidate
+        for cell in builtin_row
+        for candidate in re.findall(r"`([^`]+)`", cell)
+        if candidate in set(builtins)
+    ]
+    if named != list(builtins):
+        violations.append(
+            f"the `builtin` row names {named} != BUILTIN_TOKENS {list(builtins)}"
+        )
+    deferral = " ".join(builtin_row[1:])
+    if "Unmet when" not in deferral:
+        violations.append("the `builtin` row does not name the contract's `Unmet when` column")
+    if "§5.4" not in deferral or "chain-contract.md" not in deferral:
+        violations.append("the `builtin` row does not defer `Unmet when` to contract §5.4")
+    return violations
+
+
+def _drop_first_column_row(section: str, name: str) -> str:
+    """``section`` with the table row whose first cell is ``name`` removed (the mutation)."""
+    lines = section.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        if _plain(stripped.strip("|").split("|")[0]) == name:
+            return "\n".join(lines[:index] + lines[index + 1 :])
+    pytest.fail(f"docs/workflow-stages.md's chain section has no row for `{name}`")
+
+
+def test_chain_step_type_table_is_step_types_in_declared_order() -> None:
+    """One row per step type, in ``STEP_TYPES`` order, pointing at §3.x — never a reprint."""
+    from aidw.chain_registry import STEP_TYPES
+
+    section = _chain_section(_doc())
+    violations = _step_type_violations(section, STEP_TYPES)
+    assert not violations, (
+        "docs/workflow-stages.md's chain step-type table drifted from "
+        f"aidw/chain_registry.py:STEP_TYPES: {violations}"
+    )
+
+
+def test_chain_token_family_table_is_the_resolver_registration() -> None:
+    """Three rows, one per ``RESOLVERS`` family, the `builtin` one naming all five tokens."""
+    from aidw.chain_registry import BUILTIN_TOKENS
+    from aidw.workflows.chain import RESOLVERS
+
+    section = _chain_section(_doc())
+    violations = _token_family_violations(section, tuple(RESOLVERS), BUILTIN_TOKENS)
+    assert not violations, (
+        "docs/workflow-stages.md's chain token-family table drifted from "
+        f"aidw/workflows/chain.py:RESOLVERS or BUILTIN_TOKENS: {violations}"
+    )
+
+
+def test_the_chain_tables_are_not_vacuous_under_a_seeded_drop_or_rename() -> None:
+    """Seeded sweep (``seed``, ``numRuns`` pinned): both checks are sensitive at every row.
+
+    For a sampled table and row, dropping the documented row *and* renaming the definition it
+    documents must each report a violation. A table that merely listed plausible names would
+    pass the equality checks above and fail here. The checkers are also pure: they take the
+    section text and the definitions, answer the same way twice and mutate neither.
+    """
+    from aidw.chain_registry import BUILTIN_TOKENS, STEP_TYPES
+    from aidw.workflows.chain import RESOLVERS
+
+    section = _chain_section(_doc())
+    step_types = tuple(STEP_TYPES)
+    families = tuple(RESOLVERS)
+    assert _step_type_violations(section, step_types) == []
+    assert _token_family_violations(section, families, BUILTIN_TOKENS) == []
+    assert _step_type_violations(section, step_types) == []
+    assert step_types == tuple(STEP_TYPES) and families == tuple(RESOLVERS)
+
+    rng = random.Random(CHAIN_DOC_PROPERTY_SEED)
+    for _ in range(CHAIN_DOC_PROPERTY_RUNS):
+        if rng.random() < 0.5:
+            index = rng.randrange(len(step_types))
+            dropped = _drop_first_column_row(section, step_types[index])
+            assert _step_type_violations(dropped, step_types), ("dropped", index)
+            renamed = list(step_types)
+            renamed[index] = renamed[index] + "-renamed"
+            assert _step_type_violations(section, renamed), ("renamed", index)
+            continue
+        index = rng.randrange(len(families))
+        dropped = _drop_first_column_row(section, families[index])
+        assert _token_family_violations(dropped, families, BUILTIN_TOKENS), ("dropped", index)
+        renamed = list(families)
+        renamed[index] = renamed[index] + "-renamed"
+        assert _token_family_violations(section, renamed, BUILTIN_TOKENS), ("renamed", index)
 
 
 def test_readme_implement_block_lists_the_registry_chain() -> None:
