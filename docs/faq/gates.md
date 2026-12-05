@@ -133,11 +133,28 @@ aidw runs show <run-id>                       # "gate <name>: approved (<mechani
 aidw prompt 04 B B4.1 --yes                   # approve all gates in this run
 aidw fix --pr 42 --skip-gates approve-fix-pr  # skip one gate
 aidw fix --pr 42 --deny-gates approve-followups
-aidw run prompt-to-fix --pr 42                # auto-approves approve-followups only
 ```
 
-`aidw run prompt-to-fix` auto-approves exactly one gate — `approve-followups` — so the unattended
-cycle works; `--deny-gates approve-followups` still refuses it, because deny is checked first.
+`aidw run` takes no gate flags at all: a chain's gate policy is **configuration**, one `gates:`
+entry per step. The reference `prompt-to-fix` chain declares the one policy a chain may act on
+without the repo-wide lever (contract §7.3, design §8.6 I1):
+
+```yaml
+# <target>/aidw/config.yaml — only this gate may be approved by config
+chains:
+  prompt-to-fix:
+    steps:
+      - id: fix
+        workflow: fix
+        gates:
+          approve-followups: approve
+```
+
+That `gates: {approve-followups: approve}` policy auto-approves exactly one gate —
+`approve-followups` — so the unattended cycle works. The three protected gates
+(`approve-task-prompt`, `approve-implementation-pr`, `approve-fix-pr`) keep their human
+semantics, and `aidw fix --pr 42 --deny-gates approve-followups` still refuses this approval on
+the workflow command, because deny is checked first.
 
 ---
 
