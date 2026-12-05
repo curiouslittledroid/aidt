@@ -595,6 +595,55 @@ and refusal messages belong to the tasks that implement them (C3.3, C6.1).
 
 ---
 
+## 13. Output
+
+Every operator-visible line the chain layer prints comes from **one table** — `MESSAGES` in
+`aidw/workflows/chain.py` — through **one** function, `_say`. Progress and plan lines go to
+stdout, stops and refusals to stderr, and nothing else in the engine formats a string: three
+step types each printing their own line is how formats drift (`design.md` §17 Z52, Z66).
+
+| Line | When | Stream |
+|---|---|---|
+| `chain:  plan  <id>  <type>  <workflow>  args: <args>` | `--dry-run`, one per `workflow` step, in declared order | stdout |
+| `chain:  plan  <id>  gate  <gate>  (checkpoint; nothing is prompted)` | `--dry-run`, one per `gate` step | stdout |
+| `chain:  plan  <id>  script  run: <argv>  cwd: <cwd>  env: <env>` | `--dry-run`, one per `script` step | stdout |
+| `chain:  <id>  (<workflow>)  succeeded` | a step that exited 0 | stdout |
+| `chain <chain> stopped: step <id> (<workflow>) exited <code>.` | a `workflow` or `script` step that exited non-zero | stderr |
+| `gate:   <gate> [<mechanism>]` | a `gate` step's outcome | stdout |
+| `chain <chain> step <id>: gate <gate> was denied (<mechanism>) — the chain is blocked and needs a human (exit 3); no later step was run` | a denied `gate` step | stderr |
+| `chain <chain> step <id>: cannot resolve <token> — <reason>; nothing was run` | an unresolvable token (exit 4) | stderr |
+| `chain <chain> step <id>: precondition <token> is unmet — <reason>; nothing was run` | `on_unmet: fail` (exit 4) | stderr |
+| `chain <chain> step <id>: precondition <token> is unmet — <reason>; there is nothing to do, so the chain ends here (on_unmet: end)` | `on_unmet: end` — **decision I2's message** | stderr |
+| `chain complete.` | immediately after that line, and only there, at exit 0 | stdout |
+| `chain:  auto-approving <gate> for step <id> (recorded as --skip-gates <gate>)` | decision I1's approval, for a step that runs | stdout |
+| `chain:  resume  <chain-run-id>  (the newest chain record …)` | `--resume` adopted a record (§9) | stdout |
+| `chain:  <id>  (<workflow>)  skipped (already succeeded)` | `--resume` skipped a `succeeded` row (§9) | stdout |
+
+The rest of the table — the `--resume`/`--from` refusals, the legacy-chain refusals and the two
+`script` launch failures — is the same shape: the row name is the event, the text is the line.
+A refusal is never printed to stdout.
+
+Four rules make this section the contract rather than a sample:
+
+- **A real run prints one line per step.** The line that names a step's id, its type and its
+  workflow is the `--dry-run` **plan** row; a real run's outcome row names the id and the
+  workflow only, and no separate start line is printed (`design.md` §17 Z52, Z66).
+- **A stop names the chain, the step and the exit code** and goes to stderr — the same stream
+  every refusal uses. A denied `gate` step keeps its own row and exit 3 (§10); a `script` step's
+  stop renders `script` in the workflow slot because a script has no workflow.
+- **`chain complete.` prints only after the graceful end.** It follows the `on_unmet: end` line
+  and nowhere else: a chain whose every step succeeded prints its last outcome row and nothing
+  more, which is decision I2's graceful exit-0 end and not a general success banner.
+- **Two neighbours are not the chain layer's output.** `gates.decide` prints a `gate` step's
+  header, summary and prompt itself, and each `workflow` step's stages print their own lines.
+  The chain layer never repeats them, and this section never restates them.
+
+Not operator lines, and deliberately outside this section: a `script` step's captured
+`stdout`/`stderr` filenames under the chain record's directory (§3.3) — a filename is not a line
+anyone reads to follow a chain.
+
+---
+
 ## Related documents
 
 - `design.md` §8.6 — the chain layer's pointer and the three invariants: I1 (exactly one gate a
