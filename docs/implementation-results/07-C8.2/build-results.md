@@ -3,7 +3,7 @@
 **Branch:** `07-C8.2`
 **Date:** 2026-12-05
 **Spec:** design.md §8.1, design.md §17 (rows Z19, Z59, Z61), docs/roadmap-format.md §8.2, docs/implementation-results/TEMPLATE.md
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#233](https://github.com/curiouslittledroid/aidt/pull/233)
 
 ## Summary
 
