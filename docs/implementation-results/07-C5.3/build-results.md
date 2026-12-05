@@ -3,7 +3,7 @@
 **Branch:** `07-C5.3`
 **Date:** 2026-12-05
 **Spec:** `docs/chain-contract.md` §3.1 `workflow` step, §7.2 Per-step gate policy, §7.3 The protected-gate rule, §10 Exit codes; `design.md` §6, §8.6, §17 (Z34, Z47, Z48; Z62)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #234 — https://github.com/curiouslittledroid/aidt/pull/234
 
 ## Summary
 
