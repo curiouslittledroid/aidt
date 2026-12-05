@@ -3,7 +3,7 @@
 **Branch:** `07-C7.1a`
 **Date:** 2026-12-05
 **Spec:** `docs/chain-contract.md` §2.2 (schema version and the `chains:` gate), §3 (step types), §4.1/§4.2 (chain inputs and args-vs-signature), §5.4 (built-in tokens), §7.3 (protected gates); `design.md` §3 (repository layout), §8.6 (chain-layer invariants I1/I2), §17 (Z68)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #241 — https://github.com/curiouslittledroid/aidt/pull/241
 
 ## Summary
 
