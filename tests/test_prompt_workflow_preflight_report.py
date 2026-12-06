@@ -294,6 +294,36 @@ def test_a_reworded_or_reordered_fragment_is_a_defect() -> None:
     assert any("diverge at character 0" in gap for gap in _gaps(swapped, block=two_lines))
 
 
+def test_the_coverage_block_may_omit_its_done_when_label() -> None:
+    """The field label is not coverage: the block's *content* alone is a complete rebuild.
+
+    The block is quoted with the roadmap's own label (``  - Done when: ``), and the first real
+    report (07-C8.3, the entry that replaces this stage) reproduced the content byte for byte
+    while dropping that label — a fifteen-character technicality that refused a correct report
+    after a ten-minute preflight. Both spellings are the same coverage, and the check stays
+    deterministic about it.
+    """
+    content_only = "applyTotalDefense returns the fixed effect."
+
+    assert _gaps(_report(coverage=_coverage(("entry", content_only)))) == []
+    assert _gaps(_report(coverage=_coverage(("entry", FIXTURE_BLOCK)))) == []
+
+
+def test_omitting_the_label_does_not_weaken_verbatim_coverage() -> None:
+    """Neither form relaxes the check: dropped or reworded content is still one defect."""
+    truncated = _report(
+        coverage=_coverage(("entry", "applyTotalDefense returns the fixed."))
+    )
+    assert any(
+        "do not reproduce the entry's `Done when` block" in gap
+        for gap in _gaps(truncated)
+    )
+
+    two_lines = "- Done when: first settled clause.\n  and the second clause."
+    dropped = _report(block=two_lines, coverage=_coverage(("entry", "first settled clause.")))
+    assert any("do not reproduce" in gap for gap in _gaps(dropped, block=two_lines))
+
+
 def test_the_coverage_section_must_exist_be_last_and_carry_entries() -> None:
     """A report cannot end with prose the checker does not read, or with an empty section."""
     missing = _report().replace("## Coverage", "## Notes")

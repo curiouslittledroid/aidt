@@ -48,7 +48,9 @@ switch or reset a branch, and do not write anywhere except the report path you a
   it opens a seam (decision `<n>` must exist in the report), `cited <label>` when a spec the
   entry itself cites settles it (`<label>` must be one of the labels the stage context
   enumerates), or `entry` when its own wording settles it. Together the tagged fragments must
-  reproduce the block exactly: nothing may be dropped, reordered, reworded or duplicated. A
+  reproduce the block exactly: nothing may be dropped, reordered, reworded or duplicated. The
+  one thing that may vary is the block's own `Done when:` label, which you may reproduce or
+  omit — it is a field name, not entry text. A
   seam with no decision — or a fragment with no disposition — is the failure this stage exists
   to prevent.
 - Decide the **verdict** and state it on its own line as `Verdict: <value>`, using exactly one

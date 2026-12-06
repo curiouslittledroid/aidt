@@ -1291,6 +1291,13 @@ PREFLIGHT_DECISION_FIELDS = ("Options", "Recommended default", "Pin", "Costs")
 #: reproducing the block byte for byte. It never occurs in a roadmap ``Done when`` block.
 COVERAGE_BREAK = "⏎"
 
+#: The entry's own ``Done when`` field label (``  - Done when: ``, tolerating the bold and the
+#: bare spellings ``roadmap-format.md`` §7 accepts). The block is quoted with it because that is
+#: how the roadmap writes it, but a label is not entry text: a coverage section that reproduces
+#: the field's **content** verbatim and omits the label is complete, so both spellings are
+#: accepted (docs/specs/04-workflows.md §8.1).
+_DONE_WHEN_LABEL_RE = re.compile(r"^\s*(?:-\s*)?\**Done when:?\**\s*", re.IGNORECASE)
+
 #: The report's coverage heading — the last ``##`` section, so a report cannot append a
 #: narrative section after the one thing the checker reads.
 _COVERAGE_HEADING = "## Coverage"
@@ -1501,26 +1508,49 @@ def _coverage_fragments(
     return entries, defects
 
 
+def _coverage_forms(block: str) -> tuple[str, ...]:
+    """The reconstructions of ``block`` a coverage section may produce (requirement 3).
+
+    The entry's block is quoted with its own field label (``  - Done when: ``), and the
+    fragments may reproduce it — or reproduce the field's **content** and omit the label,
+    which is a markdown field name rather than entry text. Both are complete; they differ
+    only in that fixed prefix, so nothing a dropped, reordered, overlapping or reworded
+    fragment would change becomes acceptable (docs/specs/04-workflows.md §8.1).
+    """
+    label = _DONE_WHEN_LABEL_RE.match(block)
+    if label is not None and label.end() < len(block):
+        return (block, block[label.end() :])
+    return (block,)
+
+
 def _coverage_mismatch(reconstructed: str, block: str) -> str | None:
     """The first divergence between the rebuilt block and the entry's own block, or ``None``.
 
     One defect naming the offset and the two texts beside it is more useful than a
     line-by-line diff: a dropped fragment, a reordered fragment, an overlapping fragment and
-    a reworded fragment all surface as one precise offset.
+    a reworded fragment all surface as one precise offset. The offset is measured against
+    whichever accepted form the report came closest to, so a report that omitted the field
+    label is still diagnosed at the character it really diverged at.
     """
-    if reconstructed == block:
+    forms = _coverage_forms(block)
+
+    def shared_prefix(form: str) -> int:
+        limit = min(len(reconstructed), len(form))
+        return next(
+            (index for index in range(limit) if reconstructed[index] != form[index]), limit
+        )
+
+    if reconstructed in forms:
         return None
-    limit = min(len(reconstructed), len(block))
-    offset = next(
-        (index for index in range(limit) if reconstructed[index] != block[index]), limit
-    )
+    nearest = max(forms, key=shared_prefix)
+    offset = shared_prefix(nearest)
     window = 60
     return (
         f"the coverage fragments do not reproduce the entry's `Done when` block: they "
         f"diverge at character {offset} — the report has "
         f"{reconstructed[offset : offset + window]!r}, the entry has "
-        f"{block[offset : offset + window]!r} "
-        f"(report {len(reconstructed)} chars, entry {len(block)} chars)"
+        f"{nearest[offset : offset + window]!r} "
+        f"(report {len(reconstructed)} chars, entry {len(nearest)} chars)"
     )
 
 
@@ -1541,7 +1571,8 @@ def _preflight_report_gaps(
     never a silent pass.
 
     ``done_block`` is :func:`_done_when_block`'s output — the same text the stage's context
-    and the ``P2`` evidence bundle carry — and ``cited_labels`` is the labels
+    and the ``P2`` evidence bundle carry, and the one thing a report may restate without the
+    block's ``Done when:`` field label (:func:`_coverage_forms`) — and ``cited_labels`` is the labels
     :func:`_cited_specs` enumerated, so the two readers cannot disagree about what an entry
     cites (G1.2's rule, extended here).
 
