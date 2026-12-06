@@ -228,6 +228,7 @@ from aidw.state import (
     PLANNED_RUN_DIR_TEXT,
     create_run,
     list_runs,
+    new_run_id,
     planned_run,
     resume_line,
     run_dir,
@@ -3828,7 +3829,9 @@ def _invoke_preflight_stage(
 
     A dry run plans the stage and writes nothing at all (it passes the real runs root and
     ``dry_run=True``, where ``run_stage`` performs no filesystem write), so no report appears
-    and the completeness check never runs.
+    and the completeness check never runs. A real invocation mints its own run id: the
+    planned record's ``<planned>`` placeholder is not a value Pi accepts for
+    ``--session-id``, and the stage is the one caller that runs a planned record for real.
     """
     temporary: Path | None = None
     if dry_run:
@@ -3836,15 +3839,24 @@ def _invoke_preflight_stage(
     else:
         temporary = Path(mkdtemp(prefix=_PREFLIGHT_TMP_PREFIX))
         runs_root = temporary / "runs"
+    label = request.label or f"{request.phase}-{request.task}"
     run = planned_run(
         runs_root,
         request.repo.root,
         "prompt",
-        label=request.label or f"{request.phase}-{request.task}",
+        label=label,
         strict=request.strict,
         branch=preflight.branch_name,
         toolkit_version=__version__,
     )
+    if not dry_run:
+        # ``planned_run``'s id is the dry-run placeholder ``<planned>``, and Pi validates
+        # ``--session-id`` itself (alphanumerics plus ``-``, ``_`` and ``.``, alphanumeric at
+        # both ends), so handing it to a **real** invocation made Pi exit 1 before its first
+        # event: every real `aidw prompt` run died in this stage. P0 publishes no record, so
+        # only an id is minted here and nothing is ever created under it. ``--dry-run`` keeps
+        # the placeholder, so its plan lines stay byte-identical (Z14).
+        run = replace(run, run_id=new_run_id(label, "prompt"))
     try:
         record = run_stage(
             spec,
