@@ -124,7 +124,10 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   that opens two seams is split where they divide and a fragment that ends a block line ends
   with the marker `⏎` (the block's own newline); concatenated and read that way the fragments
   must equal the block byte for byte, so a dropped, reordered, overlapping or reworded
-  fragment is one defect naming the divergence offset.
+  fragment is one defect naming the divergence offset. The block's own `Done when:` field
+  label is a label rather than entry text, so a report may reproduce it or omit it and
+  nothing else may move (07-C8.3's campaign: the first real report omitted it and was
+  otherwise byte-exact).
   `aidw/workflows/prompt.py:_preflight_report_gaps` is the pure, Pi-free checker that
   validates all of that — the Z19 `_spec_feasibility_gaps`/`_refuse_spec_gaps` precedent, one
   step later in the same preflight — and it deliberately never judges whether a
