@@ -12,13 +12,10 @@ disable a repo-optional stage, and add stages; it may not reorder or remove a co
 ```
 preflight (control worktree on the base branch, clean tree; refuse on an unticked
            predecessor in the same phase file; refuse on a cited spec section that is
-           missing, unlocatable or empty; fetch and refuse when the base branch is behind
-           origin; then P0 preflight writes
-           <implementation_results_dir>/<id>/preflight-report.md and refuses exit 2 on
-           NEEDS A DECISION FIRST, exit 3 on BLOCKED or on a report that fails the
-           completeness check)
-  → create the task worktree for the derived branch (Python-owned branch setup), moving the
-    READY preflight report into it
+           missing, unlocatable or empty; when `require_preflight` is true, read and act on
+           the entry's committed preflight-report.md; fetch and refuse when the base branch
+           is behind origin)
+  → create the task worktree for the derived branch (Python-owned branch setup)
   → P1 task-prompt        (agent task-author)      writes <task_prompts_dir>/<id>-prompt.md
   → P2 task-review-1..N   (agent task-reviewer)    read-only verdict
   ⟳  if Request changes: P2a task-prompt-fixes (agent task-fixer; one stage per finding)
@@ -27,7 +24,7 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
                           rounds; the max_revisions-th review is review-only
                           (default 3, `--max-revisions`; a residual Request changes exits 3)
   ◇  approve-task-prompt        (optional; off unless --require-approval)
-  → commit the reviewed prompt and its preflight report in the task worktree
+  → commit the reviewed prompt in the task worktree
 ```
 
 - Branch setup is a Python stage, never an agent's `git checkout -b`: the branch and worktree
@@ -100,17 +97,19 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   feasibility step stays the semantic backstop for a cited section that *contradicts* the
   roadmap, a prerequisite whose work is not merged, or an acceptance condition that needs an
   invented contract.
-- `P0` (stage id `P0`, runtime name and agent `preflight`, prompt `preflight.md`,
-  `$1=phase $2=epic $3=task`; 07-C8.2, §17 Z61) is the ladder's **last rung** and the only
-  stage that runs before a run exists: after the base-branch, clean-tree, unticked-predecessor
-  and cited-spec-gap refusals and after the L1.1 fetch, so no entry a free check would refuse
-  burns a paid Pi invocation, and before branch setup, the run lock and `create_run`. It reads
-  the entry's task line and full `Done when` block and every spec section the entry cites —
-  the same `_task_citation_inputs`/`_cited_specs` readers the `P2` evidence bundle uses,
-  composed into the stage's `extra` because no run directory (and therefore no
-  `stages/<stage>.evidence.md`) exists yet — and writes
-  `<implementation_results_dir>/<phase>-<task>/preflight-report.md`. The report:
-  (a) states its verdict on a **bare** `Verdict:` line, exactly one of `READY`,
+- The ladder's **last rung** is the planning preflight report (07-C8.3, §17 Z80) — **not** a
+  stage: the preflight is settled evidence a human produces and commits in its own PR, and
+  `aidw prompt` only reads it. Gated on the resolved top-level `require_preflight`
+  (`false` by default, so a repo that says nothing keeps the pre-07-C8.3 behaviour), it runs
+  after the unticked-predecessor and cited-spec-gap refusals and **before** the L1.1 fetch —
+  beside the other local checks, so an entry they refuse spends neither the network nor a Pi
+  invocation — and it is skipped on a takeover (a resume never re-runs a run-scoped check).
+  It reads `<implementation_results_dir>/<phase>-<task>/preflight-report.md` from the
+  **control** worktree only (the preflight's own PR is merged to the base branch before the
+  task runs, so a copy in the task worktree does not satisfy it), validates it with
+  `aidw/workflows/prompt.py:_preflight_report_gaps` against the entry's **current** `Done
+  when` block and the labels its cited specs enumerate, and then acts on the verdict. The
+  report: (a) states its verdict on a **bare** `Verdict:` line, exactly one of `READY`,
   `NEEDS A DECISION FIRST` or `BLOCKED`, read mechanically under M3's declaration rule
   (**not** through `aidw.verdict.parse_verdict`, whose vocabulary is §18's) and never
   last-one-wins: two contradictory declarations are a defect; (b) enumerates every seam the
@@ -124,39 +123,37 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   that opens two seams is split where they divide and a fragment that ends a block line ends
   with the marker `⏎` (the block's own newline); concatenated and read that way the fragments
   must equal the block byte for byte, so a dropped, reordered, overlapping or reworded
-  fragment is one defect naming the divergence offset.
-  `aidw/workflows/prompt.py:_preflight_report_gaps` is the pure, Pi-free checker that
-  validates all of that — the Z19 `_spec_feasibility_gaps`/`_refuse_spec_gaps` precedent, one
-  step later in the same preflight — and it deliberately never judges whether a
-  `cited`/`entry` disposition is *true*: that stays the operator's read of the named report,
-  while a silently dropped seam becomes impossible. The workflow acts on a verdict only after
-  the report passes: on any defect it refuses **exit 3** naming the report and every defect
-  (a malformed report has no trustworthy verdict, and exit 2 is reserved for the needs-decision
-  signal), before the verdict refusal and so before any branch, run record or prompt file;
-  a `READY` verdict whose coverage is incomplete is one of those defects. `NEEDS A DECISION
-  FIRST` then refuses **exit 2** with stderr naming the report — this task's prompt-fixed
-  choice, matching the code `aidw implement` uses for a prompt that still carries Z59's
-  `## Open decisions (blocking)` — and `BLOCKED` refuses **exit 3**, mirroring the author's own
-  `blocked:` report. Lifetime (prompt-fixed): `P0` writes the report in the **control**
-  worktree because the refusal precedes any branch; on `READY` the workflow moves it to the
-  same relative path inside the task worktree once branch setup has created it and before the
-  author stage reads it, and the run's single commit point commits the report **with** the
-  reviewed prompt, both of them this run's owned paths (§13; the `I6` build-results precedent
-  for `implementation_results_dir` artifacts). On every refusal the report stays uncommitted in
-  the control worktree as the operator's decision input, named by the refusal; it is
-  regenerable, so the operator removes a stale one before re-running (which is also what keeps
-  the next run's clean-tree check honest). `--dry-run` plans the stage and writes no report, so
-  the check never runs (Z14). Rejected: exempting the report from the clean-control-tree rule
+  fragment is one defect naming the divergence offset. `_preflight_report_gaps` is the pure,
+  Pi-free checker that validates all of that — the Z19
+  `_spec_feasibility_gaps`/`_refuse_spec_gaps` precedent — and it deliberately never judges
+  whether a `cited`/`entry` disposition is *true*: that stays the operator's read of the named
+  report, while a silently dropped seam becomes impossible. The **four codes** are not
+  interchangeable. Absent or unreadable (an `OSError`) is **exit 2**, naming the report path
+  and its human-run producer (`pi -p` over the `task-preflight.md` diagnostic; C8.4 replaces
+  that producer with `aidw preflight`). Any structural defect is **exit 3**, naming the report and
+  every defect (a malformed report has no trustworthy verdict, and exit 2 owns the
+  needs-decision signal); a `READY` verdict whose coverage is incomplete is one of those
+  defects. A well-formed `NEEDS A DECISION FIRST` is **exit 2** — matching the code `aidw
+  implement` uses for a prompt that still carries Z59's `## Open decisions (blocking)` — and
+  `BLOCKED` is **exit 3**, mirroring the author's own `blocked:` report. All four land before
+  branch setup, the run lock, `create_run` and the prompt file. The rung writes nothing,
+  moves nothing, commits nothing and invokes no Pi: the report is not this run's artifact, so
+  the run's single commit point commits the reviewed prompt alone (§13), and a stale report is
+  repaired or replaced in the report's own PR before a re-run. `--dry-run` prints one note when
+  `require_preflight` is true, plans normally, never refuses and writes nothing (Z14). Rejected:
+  running the preflight as a stage of this workflow (it is the human's evidence, and an in-run
+  agent cannot answer an owner decision), exempting the report from the clean-control-tree rule
   (§13 states it) and gitignoring it (`implementation_results_dir` holds committed, reviewable
-  evidence). A takeover repeats none of this (a resume never re-runs a run-scoped preflight).
+  evidence).
 - `P1` receives `$1=phase`, `$2=epic`, `$3=task`. The prompt itself creates no branch and
   commits nothing — AIDT owns both (EXTRACTION.md §3.2). Before writing, the author checks
   feasibility — the roadmap entry and the spec sections it cites, and whether what the task
-  depends on exists. It also reads `P0`'s report: each settled decision is cited into
-  `Requirements` as the decision it is, and the prompt carries **no** `## Open decisions
-  (blocking)` entry — the preflight settled them, so an open seam is a planning-time
-  `NEEDS A DECISION FIRST` (or a `blocked:` report naming it), never an "ask" clause an
-  unattended run would stop on. The author also enforces the **sizing rule** the entry's own
+  depends on exists. It also reads the entry's **committed preflight report**
+  (`<implementation_results_dir>/<phase>-<task>/preflight-report.md`, the same artifact the
+  ladder validated): each settled decision is cited into `Requirements` as the decision it is,
+  and the prompt carries **no** `## Open decisions (blocking)` entry — the preflight settled
+  them, so an open seam is a planning-time `NEEDS A DECISION FIRST` (or a `blocked:` report
+  naming it), never an "ask" clause an unattended run would stop on. The author also enforces the **sizing rule** the entry's own
   `Deliverable` pins to `prompts/task-prompt.md`: an entry that bundles a temporary-surface
   retirement, or more than two doc/schema/test re-baselines beside its behaviour change, is
   never authored as one prompt and never rides a `READY` note — it is a `blocked:` report

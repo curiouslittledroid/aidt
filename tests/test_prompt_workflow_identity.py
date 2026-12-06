@@ -129,20 +129,17 @@ def test_full_run_creates_one_worktree_keeps_control_clean_and_commits_only_prom
         worktree
     ]
     # §3.2 trap: every stage of the run must run with cwd = the new worktree, never the
-    # control tree. The 07-C8.2 `P0` preflight is the by-design exception — it runs in the
-    # control worktree, before the branch exists, which is exactly what lets a refusal leave
-    # no worktree, branch or run record behind.
-    assert fake.repo_roots[0] == tmp_path
-    assert fake.repo_roots[1:] and all(root == worktree for root in fake.repo_roots[1:])
-    # The control worktree stays on the base branch and clean — the `READY` preflight report
-    # is moved out of it into the task worktree (07-C8.2 req 1) — and the one commit is on
-    # the task branch only, touching exactly the two paths this run owns (docs/specs/06-configuration.md §13): the
-    # reviewed prompt and its preflight report.
+    # control tree. Since 07-C8.3 no stage runs before the worktree exists, so there is no
+    # exception to this rule.
+    assert fake.repo_roots and all(root == worktree for root in fake.repo_roots)
+    # The control worktree stays on the base branch and clean, and the one commit is on the
+    # task branch only, touching exactly the one path this run owns
+    # (docs/specs/06-configuration.md §13): the reviewed prompt. 07-C8.3 removed the preflight
+    # report from that set.
     assert git.current_branch(tmp_path) == "main"
     assert git.status_short(tmp_path) == ""
     assert git.rev_parse(tmp_path, "main") == base_sha
     assert git.changed_files(worktree, "main") == [
-        "docs/implementation-results/03-E4.1/preflight-report.md",
         "docs/task-prompts/03-E4.1-prompt.md",
     ]
     assert git.changed_files(tmp_path, "main") == []
@@ -175,8 +172,8 @@ def test_non_default_base_branch_flows_through_and_worktree_branches_from_it(
     assert base_sha is not None
     head = git.rev_parse(worktree, "HEAD")
     assert head is not None and git.is_ancestor(worktree, base_sha, head) is True
+    # 07-C8.3: the single commit owns the prompt only, never the preflight report.
     assert git.changed_files(worktree, "trunk") == [
-        "docs/implementation-results/03-E4.1/preflight-report.md",
         "docs/task-prompts/03-E4.1-prompt.md",
     ]
     assert state.list_runs(_runs_root(tmp_path))[-1].git["branch"] == "03-E4.1"
@@ -214,9 +211,8 @@ def test_non_default_branch_pattern_names_branch_worktree_and_state_consistently
     branch = "ai-03-E4.1"
     worktree = _task_worktree(tmp_path, branch)
     assert git.current_branch(worktree) == branch
-    # `P0` runs in the control worktree; every run stage runs in the task worktree.
-    assert fake.repo_roots[0] == tmp_path
-    assert all(root == worktree for root in fake.repo_roots[1:])
+    # Every run stage runs in the task worktree (07-C8.3 has no pre-worktree stage).
+    assert fake.repo_roots and all(root == worktree for root in fake.repo_roots)
     assert state.list_runs(_runs_root(tmp_path))[-1].git["branch"] == branch
     assert f"branch: {branch}" in capsys.readouterr().out
 
@@ -301,9 +297,8 @@ def test_a_located_clean_worktree_is_reused_instead_of_added(
 
     assert code == 0
     assert added == []
-    # `P0` runs in the control worktree before the locate; the reused worktree hosts the run.
-    assert fake.repo_roots[0] == tmp_path
-    assert all(root == existing for root in fake.repo_roots[1:])
+    # The located, reused worktree hosts every stage (07-C8.3 has no pre-worktree stage).
+    assert fake.repo_roots and all(root == existing for root in fake.repo_roots)
     assert [
         entry.path for entry in git.worktrees(tmp_path) if entry.branch == "03-E4.1"
     ] == [existing]

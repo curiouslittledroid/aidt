@@ -31,7 +31,6 @@ from prompt_workflow_harness import (
     _run_log,
     _runs_root,
     _task_worktree,
-    _write_ready_preflight_report,
 )
 
 
@@ -172,11 +171,9 @@ def test_review_fix_loop_fixes_blocking_individually_and_batches_could_fix(
     )
     assert "Suggested fix: Pick one consumer-import strategy and align them." in fixes[2][2]
     assert "Add the path update to the deliverables." not in fixes[2][2]
-    # Every author, review, fix, and reconcile stage must stay in the created worktree;
-    # `P0` (07-C8.2) runs in the control worktree, before that worktree exists.
+    # Every stage runs in the created worktree (07-C8.3: no stage runs before it exists).
     worktree = _task_worktree(tmp_path)
-    assert fake.repo_roots[0] == tmp_path
-    assert all(root == worktree for root in fake.repo_roots[1:])
+    assert all(root == worktree for root in fake.repo_roots)
 
     out = capsys.readouterr().out
     assert "verdict: Request changes — 3 findings (2 should-fix, 1 could-fix)" in out
@@ -787,9 +784,8 @@ def test_approve_with_only_could_fix_findings_is_still_an_approval(
 
 
 #: The delta-brief diff prefix (``_DIFF_TMP_PREFIX``) is the only temp directory these
-#: assertions are about. 07-C8.2's `P0` stage creates and removes its own throwaway run root
-#: through the same ``mkdtemp`` seam, so the recorder filters on the prefix rather than
-#: counting every call.
+#: assertions are about: the recorder filters on the prefix rather than counting every
+#: ``mkdtemp`` call.
 _DIFF_TMP_PREFIX = prompt_workflow._DIFF_TMP_PREFIX
 
 
@@ -1267,13 +1263,7 @@ def test_review_uses_resolved_path_and_commits(tmp_path: Path, monkeypatch) -> N
         stages = directory / "stages"
         stages.mkdir(parents=True, exist_ok=True)
 
-        if spec.name == "preflight":
-            # 07-C8.2: the workflow refuses exit 3 without a passing report, so the fake
-            # preflight writes the READY report its own context names.
-            _write_ready_preflight_report(spec)
-            out = stages / "preflight.out.txt"
-            out.write_text("preflight report written\n", encoding="utf-8")
-        elif spec.name == "task-prompt":
+        if spec.name == "task-prompt":
             # Author creates a non-canonical filename; workflow must trust the report.
             created = repo / "docs" / "task-prompts" / "03-E4.1.md"
             created.parent.mkdir(parents=True, exist_ok=True)
@@ -1309,16 +1299,13 @@ def test_review_uses_resolved_path_and_commits(tmp_path: Path, monkeypatch) -> N
     assert code == 0
     worktree = _task_worktree(tmp_path)
     assert captured == [["docs/task-prompts/03-E4.1.md"]]
-    # `P0` runs in the control worktree; the run's stages run in the task worktree.
-    assert repo_roots[0] == tmp_path
-    assert all(root == worktree for root in repo_roots[1:])
+    # Every stage of the run happens in the AIDT-created task worktree (07-C8.3 removed the
+    # one control-worktree stage, `P0`).
+    assert all(root == worktree for root in repo_roots)
     assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1.md"]) == ""
-    # The single commit carries the non-canonical prompt the author reported plus the
-    # READY preflight report (07-C8.2 req 1).
-    assert git.changed_files(worktree, "main") == [
-        "docs/implementation-results/03-E4.1/preflight-report.md",
-        "docs/task-prompts/03-E4.1.md",
-    ]
+    # The single commit carries the non-canonical prompt the author reported — and, since
+    # 07-C8.3, nothing else: the preflight report is committed evidence from its own PR.
+    assert git.changed_files(worktree, "main") == ["docs/task-prompts/03-E4.1.md"]
 
 # ---------------------------------------------------------------------------
 # L3.4 — reconcile after each fix batch (docs/specs/04-workflows.md §8.1)
@@ -1652,16 +1639,13 @@ def test_l42_empty_review_exit_stays_gate_less(
         directory = run_dir(kwargs["runs_root"], state.run_id)
         stages = directory / "stages"
         stages.mkdir(parents=True, exist_ok=True)
-        if spec.name == "preflight":
-            # 07-C8.2: a READY report, or the workflow refuses exit 3 before the author.
-            _write_ready_preflight_report(spec)
         if spec.name == "task-prompt":
             created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
             created.parent.mkdir(parents=True, exist_ok=True)
             created.write_text("prompt body\n", encoding="utf-8")
         out = stages / f"{spec.name}.out.txt"
         # The author's report resolves the prompt path; only the review is empty.
-        body = "prompt body\n" if spec.name in ("task-prompt", "preflight") else "   \n"
+        body = "prompt body\n" if spec.name == "task-prompt" else "   \n"
         out.write_text(body, encoding="utf-8")
         record = StageRecord(
             name=spec.name,

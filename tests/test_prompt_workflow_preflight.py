@@ -1330,16 +1330,14 @@ def test_a_disabled_core_stage_is_refused_before_any_side_effect(
 #: The declared `prompt:` of a repo-added prompt stage, relative to the target root.
 REPO_ADDED_PROMPT = "aidw/prompts/repo-added.md"
 
-#: P0 and P1 (the two static stages, in registry order) plus a repo-added one, which
+#: `P1` (the one static stage, since 07-C8.3 removed `P0`) plus a repo-added one, which
 #: `prompt`'s name-keyed consumer never runs: E4.5b's non-goal, warned about rather than
-#: silently dropped. Since 07-C8.2 a prompt-stage declaration must name the core `P0`
-#: preflight too, exactly as it names `P1`.
+#: silently dropped. A prompt-stage declaration must name the core `P1`.
 _CONFIG_WITH_REPO_ADDED = (
     "schema_version: 1\n"
     "workflows:\n"
     "  prompt:\n"
     "    stages:\n"
-    "      - id: P0\n"
     "      - id: P1\n"
     "      - id: repo-added-review\n"
     "        agent: task-reviewer\n"
@@ -1423,17 +1421,17 @@ def test_a_repo_added_stage_with_an_unknown_agent_is_refused(
     assert state.list_runs(_runs_root(tmp_path)) == []
 
 
-def test_p0_real_invocation_carries_a_pi_valid_session_id(
-    tmp_path: Path, monkeypatch
+def test_a_real_run_starts_at_task_prompt_with_a_pi_valid_session_id(
+    tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """A real ``P0`` argv must survive Pi's own ``--session-id`` validation.
+    """Since 07-C8.3 the first stage of a real run is `task-prompt`, and its id is minted.
 
-    ``_invoke_preflight_stage`` builds the stage from ``state.planned_run``, whose id is the
-    dry-run placeholder ``<planned>``. Pi validates the id it is given — alphanumerics plus
-    ``-``, ``_`` and ``.``, alphanumeric at both ends — so the real invocation exited 1
-    before emitting a single event, and every real ``aidw prompt`` run died in its first
-    stage with ``preflight stage failed: exit code 1``. The placeholder must therefore never
-    reach a real invocation, while ``--dry-run`` keeps it so its plan stays byte-identical.
+    07-C8.2 ran `P0` before `create_run`, building its stage from ``state.planned_run``, whose
+    id is the dry-run placeholder ``<planned>`` — which Pi refuses for ``--session-id``
+    (alphanumerics plus ``-``, ``_`` and ``.``, alphanumeric at both ends), so every real
+    ``aidw prompt`` run on that tree exited 1 in its first stage. With the stage gone nothing
+    can put the placeholder on a real argv: the run's first stage is the author, under the
+    id ``run_stage`` mints, and no invocation is attempted before ``create_run``.
     """
 
     _origin, clone = _origin_and_clone(tmp_path)
@@ -1470,7 +1468,15 @@ def test_p0_real_invocation_carries_a_pi_valid_session_id(
     )
 
     assert code == 1
+    assert "task-prompt stage failed" in capsys.readouterr().err
     argv = captured["argv"]
     session = argv[argv.index("--session-id") + 1]
-    assert re.fullmatch(r"aidw-\d{8}T\d{6}Z-[A-Za-z0-9._-]+-preflight-preflight", session)
+    # `session_id` is `aidw-<run id>-<agent>-<stage>`: this is the author, first.
+    assert re.fullmatch(
+        r"aidw-\d{8}T\d{6}Z-[A-Za-z0-9._-]+-prompt-task-author-task-prompt", session
+    )
     assert "<planned>" not in session
+    # The record proves the first (and only) stage was the author, with no preflight stage.
+    latest = state.list_runs(_runs_root(clone))[-1]
+    assert latest.stage("task-prompt") is not None
+    assert latest.stage("preflight") is None

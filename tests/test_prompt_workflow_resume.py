@@ -22,7 +22,6 @@ from prompt_workflow_harness import (
     TASK_REVIEW_UNPARSEABLE,
     _blocked_author_stages,
     _blocked_run,
-    _explode_after_preflight_stages,
     _explode_create,
     _explode_stage,
     _fake_stages,
@@ -299,7 +298,7 @@ def test_a_fresh_rerun_refuses_a_dirty_reused_worktree(
     assert dirty != ""
 
     monkeypatch.setattr(
-        prompt_workflow, "run_stage", _explode_after_preflight_stages()
+        prompt_workflow, "run_stage", _explode_stage
     )
     monkeypatch.setattr(prompt_workflow, "create_run", _explode_create)
 
@@ -335,7 +334,7 @@ def test_a_fresh_rerun_refuses_a_leftover_branch(
     assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
 
     monkeypatch.setattr(
-        prompt_workflow, "run_stage", _explode_after_preflight_stages()
+        prompt_workflow, "run_stage", _explode_stage
     )
     monkeypatch.setattr(prompt_workflow, "create_run", _explode_create)
 
@@ -899,10 +898,6 @@ def test_dry_run_from_prompt_with_a_missing_file_is_a_usage_error(
 #: copies `--from-prompt` content onto, and `_commit_reviewed_prompt` commits).
 PROMPT_REL = "docs/task-prompts/03-E4.1-prompt.md"
 
-#: The `P0` preflight report, committed with the prompt since 07-C8.2 (requirement 1).
-PREFLIGHT_REPORT_REL = "docs/implementation-results/03-E4.1/preflight-report.md"
-
-
 def _blocked_prompt_path(tmp_path: Path) -> Path:
     return _task_worktree(tmp_path) / PROMPT_REL
 
@@ -995,10 +990,10 @@ def test_resume_continues_a_terminal_request_changes_block_with_one_extra_review
     assert stage_names[len(recorded) :] == ran
     assert stage_names[-1] == "task-review-4"
     # The reviewed prompt is committed on the task branch, once, at the same commit point a
-    # fresh run uses — with the preflight report the first attempt wrote (07-C8.2 req 1), so a
-    # resumed run does not end with its evidence uncommitted.
+    # fresh run uses. Since 07-C8.3 the report is not this run's artifact, so the single
+    # commit owns the prompt alone.
     worktree = _task_worktree(tmp_path)
-    assert git.changed_files(worktree, "main") == [PREFLIGHT_REPORT_REL, PROMPT_REL]
+    assert git.changed_files(worktree, "main") == [PROMPT_REL]
     # H1.3 req 6: two gate records, distinguishable by their detail.
     gates = continued.gates
     assert len(gates) == 2
@@ -1193,10 +1188,7 @@ def test_a_continuation_approval_gate_passes_once_with_yes(
     assert continued.gates[-1].decision == "approved"
     assert continued.gates[-1].mechanism == "--yes"
     assert "max_revisions=4" in continued.gates[-1].detail
-    assert git.changed_files(_task_worktree(tmp_path), "main") == [
-        PREFLIGHT_REPORT_REL,
-        PROMPT_REL,
-    ]
+    assert git.changed_files(_task_worktree(tmp_path), "main") == [PROMPT_REL]
 
 
 def test_a_blocked_verdict_continuation_fixes_reconciles_and_reviews(
@@ -1330,10 +1322,7 @@ def test_from_prompt_alone_continues_a_blocked_run_from_review_1(
     assert continued.stage("task-review-3") is not None
     # The reviewed-and-committed prompt is the supplied content.
     assert prompt.read_bytes() == supplied_bytes
-    assert git.changed_files(_task_worktree(tmp_path), "main") == [
-        PREFLIGHT_REPORT_REL,
-        PROMPT_REL,
-    ]
+    assert git.changed_files(_task_worktree(tmp_path), "main") == [PROMPT_REL]
     # H1.3 req 6: the gate reports the resolved budget it ran under and its own round count.
     gate = continued.gates[-1]
     assert gate.decision == "approved"
@@ -1900,10 +1889,9 @@ def test_from_grammar_matches_the_prompt_loop_expansion_property() -> None:
             max_revisions=max_revisions,
             rounds=batches,
         )
-        # The expansion also carries the static `P0` preflight, which 07-C8.2 runs before the
-        # run record exists: it has no loop position and is never a `--from` target, so the
-        # grammar's contract is asserted over the loop's own stages.
-        names = [stage.name for stage in planned if stage.id != "P0"]
+        # Since 07-C8.3 the prompt workflow's plan is its stages only — the planning preflight
+        # is a committed report read by a Python rung, so every planned name has a position.
+        names = [stage.name for stage in planned]
 
         # Every planned name is accepted, and the plan is in canonical position order.
         for name in names:
@@ -2080,9 +2068,6 @@ def test_continuation_extension_is_exactly_one_review_property() -> None:
                 max_revisions=effective,
                 rounds=batches,
             )
-            # The static `P0` preflight is not part of the loop's grammar (see the
-            # `--from` property above).
-            if stage.id != "P0"
         ]
         # The added review is last and is a review, never a fix or a reconcile (L4.1).
         assert names[-1] == f"task-review-{reviews + 1}"

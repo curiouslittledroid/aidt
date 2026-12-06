@@ -18,6 +18,10 @@
       "type": "integer",
       "description": "Revision budget for the prompt workflow (docs/specs/06-configuration.md §12). The toolkit's default is applied by E3.2."
     },
+    "require_preflight": {
+      "type": "boolean",
+      "description": "07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12, docs/specs/08-decisions.md §17 Z80): whether `aidw prompt` requires the roadmap entry's committed planning preflight report (`<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md`). Optional; the toolkit default is `false`, applied by the resolver (so an absent key resolves `default`, not `config`). It is a resolved value, so it appears in `aidw config show` and in `config_hash`. A non-boolean value is a load error naming the field."
+    },
     "gates_heading": {
       "type": "string",
       "minLength": 1,

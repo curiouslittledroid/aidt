@@ -107,6 +107,9 @@ EXPECTED_DEFAULTS: dict[str, str] = {
     "schema_version": "unset",
     "requires_toolkit": "unset",
     "max_revisions": f"`{DEFAULT_MAX_REVISIONS}`",
+    # 07-C8.3: a resolved boolean whose toolkit default is `false` — the opposite of the
+    # declared-only levers below, which document `unset`.
+    "require_preflight": "`false`",
     # C1.2's heading pointer has no toolkit default: unset means the two built-in
     # headings only, and the doc must not present it as defaulting to one of them.
     "gates_heading": "unset",
@@ -177,6 +180,7 @@ MINIMAL_PATHS = frozenset(
         "schema_version",
         "requires_toolkit",
         "max_revisions",
+        "require_preflight",
         "repo.base_branch",
         "repo.branch_pattern",
         "paths.roadmap_dir",
@@ -199,6 +203,7 @@ FULL_PATHS = frozenset(
         "schema_version",
         "requires_toolkit",
         "max_revisions",
+        "require_preflight",
         "repo.base_branch",
         "repo.branch_pattern",
         "paths.roadmap_dir",
@@ -868,6 +873,7 @@ def test_minimal_resolves_to_the_mythical_forge_layout(tmp_path: Path):
         "schema_version": 1,
         "requires_toolkit": None,
         "max_revisions": 3,
+        "require_preflight": False,
         "repo.base_branch": "main",
         "repo.branch_pattern": "{phase}-{task}",
         "paths.roadmap_dir": "docs/tasks",
@@ -952,6 +958,7 @@ def test_full_example_declares_every_field_and_resolves_from_config(tmp_path: Pa
     assert values["schema_version"] == 1
     assert values["requires_toolkit"] == ">=1.0.0"
     assert values["max_revisions"] == 3
+    assert values["require_preflight"] is False
     assert values["repo.base_branch"] == "main"
     assert values["repo.branch_pattern"] == "{phase}-{task}"
     assert values["paths.roadmap_glob"] == "[0-9]* - *.md"

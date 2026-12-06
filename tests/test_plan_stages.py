@@ -536,17 +536,15 @@ def test_prompt_plan_without_rounds_is_author_and_one_review(tmp_path: Path) -> 
     )
 
     assert [(spec.id, spec.name, spec.agent_id, spec.prompt, spec.variables) for spec in specs] == [
-        # 07-C8.2: the static half opens with the `P0` preflight, which runs before the run
-        # record exists and outside the review loop.
-        ("P0", "preflight", "preflight", _toolkit_prompt("preflight.md"),
-         ["03", "E4", "E4.1"]),
+        # 07-C8.3: the static half is the author alone — the planning preflight is committed
+        # evidence read by a Python rung, never a stage.
         ("P1", "task-prompt", "task-author", _toolkit_prompt("task-prompt.md"),
          ["03", "E4", "E4.1"]),
         ("P2", "task-review-1", "task-reviewer", _toolkit_prompt("task-review.md"),
          [PROMPT_REL]),
     ]
     # Round 1 is unprimed by the registry: no delta brief, no static extra.
-    assert [spec.extra for spec in specs] == ["", "", ""]
+    assert [spec.extra for spec in specs] == ["", ""]
 
 
 def test_prompt_plan_with_a_batch_carries_the_fix_stage_and_reconcile(
@@ -577,14 +575,13 @@ def test_prompt_plan_with_a_batch_carries_the_fix_stage_and_reconcile(
     )
 
     assert [spec.name for spec in specs] == [
-        "preflight",
         "task-prompt",
         "task-review-1",
         "task-review-fixes-1-1",
         "task-review-reconcile-1",
         "task-review-2",
     ]
-    fix, reconcile = specs[3], specs[4]
+    fix, reconcile = specs[2], specs[3]
     assert fix.id == stage_registry.PROMPT_FIX_BLOCKING
     assert fix.agent_id == "task-fixer"
     assert fix.prompt == _toolkit_prompt("task-review-fixes.md")
@@ -1047,9 +1044,9 @@ def test_a_prompt_repo_added_static_stage_precedes_the_loop_portion(
             "prompt",
             _stage_entries(
                 "prompt",
-                # Position 2 = after both core static stages (`P0` since 07-C8.2, then `P1`),
+                # Position 1 = after the one core static stage (`P1`; 07-C8.3 removed `P0`),
                 # before the loop portion.
-                added=[(2, {"id": "X9", "agent": "task-reviewer", "prompt": REPO_ADDED_PROMPT})],
+                added=[(1, {"id": "X9", "agent": "task-reviewer", "prompt": REPO_ADDED_PROMPT})],
             ),
         ),
     )
@@ -1077,9 +1074,8 @@ def test_a_prompt_repo_added_static_stage_precedes_the_loop_portion(
         rounds=(FixBatch(review_text="r", blocking=(finding,)),),
     )
 
-    # The declared static half (P0, P1, X9) is followed by the whole loop portion, unchanged.
+    # The declared static half (P1, X9) is followed by the whole loop portion, unchanged.
     assert [spec.name for spec in specs] == [
-        "preflight",
         "task-prompt",
         "X9",
         "task-review-1",

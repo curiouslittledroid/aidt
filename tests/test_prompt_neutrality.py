@@ -671,8 +671,9 @@ RETAINED_KEYS: Mapping[str, tuple[str, ...]] = {
 }
 
 
-#: The artifact 07-C8.2's `P0` preflight writes, and the product token its prompt-fixed name
-#: necessarily contains. A ``<NAME>.md`` token resolves by unique basename and eight
+#: The artifact the human-run planning preflight writes (07-C8.2's `P0` stage wrote it until
+#: 07-C8.3 retired the stage), and the product token its prompt-fixed name necessarily
+#: contains. A ``<NAME>.md`` token resolves by unique basename and eight
 #: ``preflight.md`` reports already exist, so the artifact cannot be called ``preflight.md`` —
 #: which leaves ``report.md`` unavoidable as a substring of the name. It is tolerated **only**
 #: where every occurrence sits inside the full artifact name; a bare ``report.md`` still trips.
@@ -726,15 +727,17 @@ def test_retained_defaults_name_config_keys_that_resolve_under_both_configs(
 
 
 # --------------------------------------------------------------------------- #
-# The `P0` preflight default (07-C8.2, class (iv))
+# The `preflight.md` default (07-C8.2's class (iv); unreferenced by any stage since 07-C8.3)
 # --------------------------------------------------------------------------- #
 
-#: The positional arity the `P0` stage passes (``aidw/stage_registry.py``): phase, epic, task.
+#: The positional arity the prompt takes (phase, epic, task). No stage passes it since 07-C8.3
+#: retired `P0`; 07-C8.4 re-renders the prompt, so its contract is still swept.
 PREFLIGHT_DEFAULT = ("03", "E4", "E4.1")
 
 
 def test_the_preflight_default_is_neutral_and_names_its_results_key() -> None:
-    """The `P0` prompt is a toolkit default like the others, swept by the same vocabulary.
+    """The `preflight.md` prompt is a toolkit default like the others, swept by the same
+    vocabulary.
 
     Its one tolerated token is ``report.md``, and only inside the prompt-fixed artifact name
     ``preflight-report.md`` (see :data:`REPORT_ARTIFACT`): the artifact cannot be called

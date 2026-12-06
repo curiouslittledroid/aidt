@@ -1,49 +1,56 @@
-"""`P0` — the roadmap-entry preflight and its report (07-C8.2, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61).
+"""The planning preflight's report — its checker and the ladder rung that reads it.
 
 The entry's own acceptance yardstick is the C5.2 preflight that "settled two seams and missed
 two": an owner decision nobody enumerated became a prompt clause an unattended implement run
-stopped on. Two things make that impossible:
+stopped on. 07-C8.3 makes the report **committed evidence a human produces**, and `aidw prompt`
+only reads it, so two things make that yardstick hold:
 
 * the report has a **mechanical** shape — a bare ``Verdict:`` line in a closed three-value
   vocabulary, numbered decisions with four required fields, and a coverage section that
   reproduces the entry's ``Done when`` block verbatim behind one disposition per fragment —
   validated by :func:`aidw.workflows.prompt._preflight_report_gaps`, which is pure and Pi-free;
-* the workflow acts on a verdict only after that check passes, refuses ``NEEDS A DECISION
-  FIRST`` at exit 2 and ``BLOCKED`` at exit 3 before any branch, run record or prompt file
-  exists, and moves a ``READY`` report into the task worktree to be committed with the prompt.
+* the free-check ladder's last rung (:func:`aidw.workflows.prompt._phase_base`, gated on the
+  resolved ``require_preflight``) acts on a verdict only after that check passes: absent or
+  unreadable is exit 2 naming the path and its human-run producer, a defect is exit 3,
+  ``NEEDS A DECISION FIRST`` is exit 2 and ``BLOCKED`` exit 3, and every one of those lands
+  before any branch, run record or prompt file exists. ``READY`` continues to the author. The
+  rung writes, moves, commits and invokes nothing.
 
-The section split mirrors the workflow: the checker's contract first (hand-calculated examples,
-fail-closed shapes, purity, and the seeded property sweep), then the workflow's behaviour over
-the harness's fake-stage seam, then the shipped prompt/agent hygiene. Nothing here invokes Pi.
+The section split mirrors the code: the checker's contract first (hand-calculated examples,
+fail-closed shapes, purity, and the seeded property sweep), then the rung's behaviour over the
+harness's fake-stage seam and the retired-surface sweep, then the shipped prompt/agent hygiene
+(the prompt and agent are retained byte-identical and unreferenced until 07-C8.4 re-renders
+them). Nothing here invokes Pi.
 """
 
 from __future__ import annotations
 
 import random
-import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from aidw import git, inventory, state
+from aidw import runner as runner_mod
 from aidw.config import READ_ONLY_AGENTS, load_all
 from aidw.paths import toolkit_root
 from aidw.prompts import render_prompt_file
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
+    ROADMAP_FIXTURE,
     RUN_LABEL,
     TASK_REVIEW_CHANGES,
     _explode_stage,
     _fake_stages,
+    _make_control_repo,
     _patch_prompt_repo,
     _roots,
+    _run_git,
     _runs_root,
     _task_worktree,
 )
-
-#: The report path the ``P0`` stage context names, absolutely (``_preflight_report_context``).
-_REPORT_PATH_RE = re.compile(r"- Report to write: `([^`]+)`")
 
 #: ``ROADMAP_FIXTURE``'s full ``Done when`` block, as ``_done_when_block`` reads it. Hand-copied
 #: on purpose: the checker's oracle is the entry text, never this module's own helper.
@@ -414,48 +421,14 @@ def test_property_every_exact_fragmentation_passes_and_every_dropped_character_f
 
 
 # --------------------------------------------------------------------------- #
-# The workflow: refusals, ordering and the report's lifecycle (requirements 1/3/4)
+# The rung: the committed report as the ladder's last check (requirements 1–4)
 # --------------------------------------------------------------------------- #
 
+#: The target config that turns the rung on — 07-C8.3's opt-in top-level key.
+_PREFLIGHT_ON = "schema_version: 1\nrequire_preflight: true\n"
 
-def _reporting_stages(
-    body: str,
-    *,
-    review_body: str = "## Verdict\n\n**Approve**\n",
-    approve_review: int | None = 1,
-):
-    """``_fake_stages`` with a **custom** ``P0`` report body, so the workflow reads ``body``."""
-    from aidw.state import SUCCEEDED, StageRecord, run_dir
-
-    seen, inner = _fake_stages(review_body, approve_review=approve_review)
-
-    def fake_run_stage(spec, **kwargs):
-        if spec.name != "preflight":
-            return inner(spec, **kwargs)
-        if not kwargs.get("dry_run"):
-            path = Path(_REPORT_PATH_RE.search(spec.extra).group(1))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body, encoding="utf-8")
-        inner.preflight.append((spec.name, list(spec.variables), spec.extra))
-        if kwargs.get("dry_run"):
-            return StageRecord(
-                name=spec.name, agent=spec.agent_id, model="test-model", status=SUCCEEDED
-            )
-        directory = run_dir(kwargs["runs_root"], kwargs["state"].run_id)
-        stages = directory / "stages"
-        stages.mkdir(parents=True, exist_ok=True)
-        out = stages / "preflight.out.txt"
-        out.write_text("preflight report written\n", encoding="utf-8")
-        return StageRecord(
-            name=spec.name,
-            agent=spec.agent_id,
-            model="test-model",
-            status=SUCCEEDED,
-            artifacts={"out": str(out)},
-        )
-
-    fake_run_stage.preflight = inner.preflight
-    return seen, fake_run_stage
+#: The same key declared **off**: a declaration, not an absence, and a different provenance.
+_PREFLIGHT_OFF = "schema_version: 1\nrequire_preflight: false\n"
 
 
 def _run(tmp_path: Path, **kwargs) -> int:
@@ -470,333 +443,367 @@ def _run(tmp_path: Path, **kwargs) -> int:
     )
 
 
-def test_needs_a_decision_first_refuses_exit_2_before_anything_exists(
-    tmp_path: Path, monkeypatch, capsys
+def _rung_repo(
+    tmp_path: Path,
+    *,
+    report: str | None = None,
+    config_text: str = _PREFLIGHT_ON,
+    roadmap: str = ROADMAP_FIXTURE,
 ) -> None:
-    """Requirement 4: exit 2 naming the report, before branch, run record or prompt file."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    report = _report(
-        verdict="NEEDS A DECISION FIRST",
-        decisions=_decision(),
-        coverage=_coverage(("decision 1", FIXTURE_BLOCK)),
-    )
-    seen, fake = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+    """A committed control repo whose config opts in, optionally carrying the report.
 
-    code = _run(tmp_path)
+    The report goes into the **seed** commit, so it is committed on the base branch: the rung
+    reads committed evidence, and the dirty-control-tree refusal precedes it.
+    """
+    files = {
+        "docs/tasks/03 - Test Phase.md": roadmap,
+        "aidw/config.yaml": config_text,
+    }
+    if report is not None:
+        files[FIXTURE_REPORT_REL] = report
+    _make_control_repo(tmp_path, files=files)
 
-    assert code == 2
-    err = capsys.readouterr().err
-    assert FIXTURE_REPORT_REL in err
-    assert "NEEDS A DECISION FIRST" in err
-    assert "remove the stale report" in err
-    # No stage of the run, no branch, no worktree, no run record, no prompt file.
-    assert seen == []
-    assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
+
+def _no_pi(monkeypatch) -> None:
+    """Fail the test if anything reaches Pi: the rung is Python-only."""
+
+    def explode(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the rung must never invoke Pi")
+
+    monkeypatch.setattr(runner_mod, "execute", explode)
+
+
+def _assert_nothing_exists(tmp_path: Path) -> None:
+    """A refusal leaves no branch, worktree, run record or prompt file behind."""
     assert state.list_runs(_runs_root(tmp_path)) == []
+    assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
     assert not _task_worktree(tmp_path).exists()
     assert not (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
-    # The report stays where P0 wrote it, uncommitted, as the operator's decision input.
-    assert (tmp_path / FIXTURE_REPORT_REL).is_file()
-    assert git.status_short(tmp_path, paths=[FIXTURE_REPORT_REL]) != ""
 
 
-def test_blocked_refuses_exit_3(tmp_path: Path, monkeypatch, capsys) -> None:
-    """`BLOCKED` mirrors the author's own ``blocked:`` report: exit 3, needs human."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    report = _report(verdict="BLOCKED")
-    _seen, fake = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-
-    code = _run(tmp_path)
-
-    assert code == 3
-    err = capsys.readouterr().err
-    assert "BLOCKED" in err and FIXTURE_REPORT_REL in err
-    assert state.list_runs(_runs_root(tmp_path)) == []
-    assert (tmp_path / FIXTURE_REPORT_REL).is_file()
+def _commit_removal(repo: Path, rel: str) -> None:
+    """Delete ``rel`` and commit the deletion, so a real run still sees a clean tree."""
+    (repo / rel).unlink()
+    _run_git(["add", "-A"], repo)
+    _run_git(["commit", "-qm", "drop report"], repo)
 
 
-def test_a_report_defect_refuses_exit_3_before_the_verdict(
+def test_an_absent_report_refuses_exit_2_naming_path_and_producer(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Requirement 3's order: a malformed report is exit 3, never the exit-2 verdict path.
+    """Requirement 2: the ladder's last rung is a read, and nothing exists yet."""
+    _rung_repo(tmp_path)
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
 
-    The report says `NEEDS A DECISION FIRST` *and* omits a fragment; acting on the verdict
-    would be acting on a report the workflow could not trust, so the defect wins.
+    assert _run(tmp_path) == 2
+
+    err = capsys.readouterr().err
+    assert "absent or unreadable" in err
+    assert FIXTURE_REPORT_REL in err
+    # The producer the message names is the one that exists: the human-run diagnostic.
+    assert "pi -p" in err
+    assert "task-preflight.md" in err
+    # The rung writes nothing, and no command it names is one the toolkit does not ship.
+    assert "aidw preflight" not in err
+    assert not (tmp_path / FIXTURE_REPORT_REL).exists()
+    _assert_nothing_exists(tmp_path)
+
+
+def test_an_unreadable_report_maps_to_the_absent_refusal(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """An `OSError` is "no usable report at all" (exit 2), never a structural defect (3).
+
+    A directory in the report's place is the committed, chmod-free way to make the read
+    fail: git tracks the file inside it, so the control tree stays clean and the rung really
+    reaches ``read_text``.
     """
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    block = (
-        "- Done when: the loader refuses an absolute artifact path at exit 2. "
-        "The four reserved names carry the documented values."
-    )
-    report = _report(
-        verdict="NEEDS A DECISION FIRST",
-        decisions=_decision(),
-        coverage=_coverage(
-            ("decision 1", "- Done when: the loader refuses an absolute artifact path at exit 2.")
-        ),
-    )
-    _seen, fake = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-    # The fixture entry's own Done-when is the two-fragment block above.
-    monkeypatch.setattr(
-        prompt_workflow,
-        "_task_citation_inputs",
-        lambda repo, entry, *, roadmap_dir: (
-            "- [ ] **E4.1. Implement Total Defense** per Design 09..",
-            block,
-        ),
-    )
+    _rung_repo(tmp_path, report=None)
+    (tmp_path / FIXTURE_REPORT_REL / "inside.txt").parent.mkdir(parents=True)
+    (tmp_path / FIXTURE_REPORT_REL / "inside.txt").write_text("x\n", encoding="utf-8")
+    _run_git(["add", "-A"], tmp_path)
+    _run_git(["commit", "-qm", "report path is a directory"], tmp_path)
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
 
-    code = _run(tmp_path)
+    assert _run(tmp_path) == 2
 
-    assert code == 3
     err = capsys.readouterr().err
-    assert "cannot be acted on" in err
-    assert "do not reproduce the entry's `Done when` block" in err
-    assert state.list_runs(_runs_root(tmp_path)) == []
+    assert "absent or unreadable" in err
+    assert FIXTURE_REPORT_REL in err
+    _assert_nothing_exists(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "report",
-    [
-        _report().replace("Verdict: READY", "Verdict:"),
-        _report().replace("Verdict: READY", ""),
-    ],
-    ids=["empty-value", "missing-line"],
-)
-def test_a_missing_or_malformed_verdict_fails_closed(
-    tmp_path: Path, monkeypatch, capsys, report: str
-) -> None:
-    """A report without a usable ``Verdict:`` never proceeds to the author."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    seen, fake = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-
-    code = _run(tmp_path)
-
-    assert code == 3
-    err = capsys.readouterr().err
-    assert "Verdict" in err
-    assert seen == []
-    assert state.list_runs(_runs_root(tmp_path)) == []
-
-
-def test_a_missing_report_fails_closed(tmp_path: Path, monkeypatch, capsys) -> None:
-    """A preflight stage that writes no report is a defect, never a silent pass."""
-    from aidw.state import SUCCEEDED, StageRecord
-
-    _patch_prompt_repo(tmp_path, monkeypatch)
-
-    def silent_stage(spec, **kwargs):
-        # The stage reports success and writes nothing: the agent ignored its one artifact.
-        return StageRecord(
-            name=spec.name,
-            agent=spec.agent_id,
-            model="test-model",
-            status=SUCCEEDED,
-        )
-
-    monkeypatch.setattr(prompt_workflow, "run_stage", silent_stage)
-
-    code = _run(tmp_path)
-
-    assert code == 3
-    assert "was not written" in capsys.readouterr().err
-    assert state.list_runs(_runs_root(tmp_path)) == []
-
-
-def test_ready_proceeds_to_the_author_and_moves_the_report(
+def test_a_structurally_defective_report_refuses_exit_3(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Requirement 1's forward path: author runs, control tree clean, report committed."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    report = _report(decisions=_decision(), coverage=_coverage(("decision 1", FIXTURE_BLOCK)))
-    seen, fake = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-
-    code = _run(tmp_path)
-
-    assert code == 0
-    assert [name for name, _, _ in seen] == ["task-prompt", "task-review-1"]
-    assert [name for name, _, _ in fake.preflight] == ["preflight"]
-    worktree = _task_worktree(tmp_path)
-    # The report is in the task worktree, committed with the prompt; the control tree is clean.
-    assert (worktree / FIXTURE_REPORT_REL).is_file()
-    assert not (tmp_path / FIXTURE_REPORT_REL).is_file()
-    assert git.status_short(tmp_path) == ""
-    assert git.changed_files(worktree, "main") == [
-        FIXTURE_REPORT_REL,
-        "docs/task-prompts/03-E4.1-prompt.md",
-    ]
-
-
-def test_a_resumed_run_commits_the_report_its_failed_attempt_wrote(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """A resume never re-runs `P0`, so the report is already in the worktree: commit it."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    report = _report()
-    _seen, failing = _reporting_stages(
-        report, review_body=TASK_REVIEW_CHANGES, approve_review=2
+    """A report the checker cannot trust is exit 3 — never the exit-2 decision signal."""
+    _rung_repo(
+        tmp_path,
+        report=_report(coverage=_coverage(("entry", "not the entry's Done when block"))),
     )
-    monkeypatch.setattr(prompt_workflow, "run_stage", failing)
-
-    # Budget 1: the first review is terminal, so a `Request changes` blocks the run (L4.1).
-    assert _run(tmp_path, max_revisions=1) == 3
-    assert state.list_runs(_runs_root(tmp_path))[-1].status == state.BLOCKED
-    worktree = _task_worktree(tmp_path)
-    assert (worktree / FIXTURE_REPORT_REL).is_file()
-
-    _seen, approving = _reporting_stages(report)
-    monkeypatch.setattr(prompt_workflow, "run_stage", approving)
-    assert _run(tmp_path, resume=True) == 0
-
-    # The resume cleared the report with the prompt, so the branch is coherent.
-    assert git.changed_files(worktree, "main") == [
-        FIXTURE_REPORT_REL,
-        "docs/task-prompts/03-E4.1-prompt.md",
-    ]
-    assert git.status_short(worktree) == ""
-
-
-def test_a_report_that_cannot_be_moved_blocks_the_run_before_the_author(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    """The move is fail-closed: exit 3, no author, no commit, the report left where it is.
-
-    The report's decisions are the author's input and the run's single commit point commits
-    the report *with* the prompt (requirement 1). A run that authored anyway would commit a
-    prompt built without them and leave the control tree dirty, so the failure has to stop the
-    run — recorded as blocked, not just printed — while the report stays readable for the
-    operator who has to clear the obstacle.
-    """
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    seen, fake = _reporting_stages(_report())
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-
-    def refuse_move(*args: object, **kwargs: object) -> object:
-        raise OSError("no space left on device")
-
-    monkeypatch.setattr(prompt_workflow.shutil, "move", refuse_move)
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
 
     assert _run(tmp_path) == 3
 
     err = capsys.readouterr().err
-    assert "could not move the preflight report" in err
-    assert FIXTURE_REPORT_REL in err
-    # No author, no review: the run stops at the lifecycle step, before `P1` is invoked.
-    assert [name for name, _, _ in seen] == []
-    # The report never left the control worktree, and nothing was committed anywhere.
-    assert (tmp_path / FIXTURE_REPORT_REL).is_file()
-    worktree = _task_worktree(tmp_path)
-    assert not (worktree / FIXTURE_REPORT_REL).is_file()
-    assert git.changed_files(worktree, "main") == []
-    assert git.status_short(worktree) == ""
-    assert state.list_runs(_runs_root(tmp_path))[-1].status == state.BLOCKED
+    assert "cannot be acted on" in err
+    assert "do not reproduce the entry's `Done when` block" in err
+    _assert_nothing_exists(tmp_path)
 
 
-def test_ready_report_adoption_failure_cannot_finish_without_the_report(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """The READY lifecycle is fail-closed if the report cannot reach the author worktree.
-
-    Requirement 1 says the author reads the report in its task worktree and the report is
-    committed with the prompt. Continuing after a failed move would silently produce a prompt
-    that was never given its settled decisions and commit only the prompt, so this independent
-    contract test must reject that path.
-    """
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    _seen, fake = _reporting_stages(_report())
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
-
-    def refuse_move(*args: object, **kwargs: object) -> object:
-        raise OSError("no space left on device")
-
-    monkeypatch.setattr(prompt_workflow.shutil, "move", refuse_move)
-
-    assert _run(tmp_path) != 0
-
-
-def test_the_preflight_runs_after_the_free_checks_and_the_fetch(
+def test_needs_a_decision_first_refuses_exit_2_before_anything_exists(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Requirement 4: an entry a free check refuses never burns a paid Pi invocation."""
-    _patch_prompt_repo(
+    """Requirement 2/4: the well-formed decision verdict keeps 07-C8.2's exit 2."""
+    _rung_repo(
         tmp_path,
-        monkeypatch,
-        roadmap="""# Phase 3: Test Phase
-
-## Epic E4: Defensive Combat
-
-- [ ] **E3.1. An earlier unticked task** per Design 09..
-  - Done when: it is unticked.
-
-- [ ] **E4.1. Implement Total Defense** per Design 09..
-  - Done when: applyTotalDefense returns the fixed effect.
-""",
+        report=_report(
+            verdict="NEEDS A DECISION FIRST",
+            decisions=_decision(),
+            coverage=_coverage(("decision 1", FIXTURE_BLOCK)),
+        ),
     )
     monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
 
-    code = _run(tmp_path)
+    assert _run(tmp_path) == 2
 
-    assert code == 4
-    assert "E3.1" in capsys.readouterr().err
-    assert state.list_runs(_runs_root(tmp_path)) == []
-    # No preflight report was written either: P0 never ran.
-    assert not (tmp_path / FIXTURE_REPORT_REL).is_file()
+    err = capsys.readouterr().err
+    assert FIXTURE_REPORT_REL in err
+    assert "NEEDS A DECISION FIRST" in err
+    # The pinned repair instruction survives; the false "re-run `aidw prompt`" does not.
+    assert "remove the stale report" in err
+    assert "re-run `aidw prompt`" not in err
+    # The repair names the report's own PR, which is where the answer is committed.
+    assert "report's own PR" in err
+    _assert_nothing_exists(tmp_path)
 
 
-def test_a_dry_run_plans_the_preflight_and_writes_nothing(
+def test_blocked_refuses_exit_3(tmp_path: Path, monkeypatch, capsys) -> None:
+    """`BLOCKED` mirrors the author's own ``blocked:`` report: exit 3, needs human."""
+    _rung_repo(tmp_path, report=_report(verdict="BLOCKED"))
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
+
+    assert _run(tmp_path) == 3
+
+    err = capsys.readouterr().err
+    assert "BLOCKED" in err and FIXTURE_REPORT_REL in err
+    assert "remove the stale report" in err
+    assert "re-run `aidw prompt`" not in err
+    _assert_nothing_exists(tmp_path)
+
+
+def test_ready_proceeds_to_the_author_and_never_takes_the_report(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Z14: the plan names the stage; no report, no run, no Pi."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    _seen, fake = _reporting_stages(_report())
+    """Requirement 1: `READY` continues, and the report stays out of this run's artifacts."""
+    _rung_repo(tmp_path, report=_report())
+    seen, fake = _fake_stages("## Verdict\n\n**Approve**\n", approve_review=1)
     monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+    _no_pi(monkeypatch)
+
+    assert _run(tmp_path) == 0
+
+    assert [name for name, _, _ in seen] == ["task-prompt", "task-review-1"]
+    assert "preflight: docs/implementation-results/03-E4.1/preflight-report.md [READY]" in (
+        capsys.readouterr().out
+    )
+    worktree = _task_worktree(tmp_path)
+    # The report is committed evidence on the base branch, so the task worktree inherits it
+    # unchanged — and this run still owns only the prompt: the single commit's change set
+    # against `main` is the prompt alone, so the report is neither moved nor re-committed.
+    assert (tmp_path / FIXTURE_REPORT_REL).is_file()
+    assert (worktree / FIXTURE_REPORT_REL).is_file()
+    assert git.status_short(tmp_path) == ""
+    assert git.status_short(worktree) == ""
+    assert git.changed_files(worktree, "main") == [
+        "docs/task-prompts/03-E4.1-prompt.md",
+    ]
+
+
+def test_the_rung_reads_the_control_tree_not_the_task_worktree(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A report present only in the task worktree is refused as absent.
+
+    The preflight's own PR is merged to the base branch before the task runs, so the copy
+    that counts is the control worktree's. Committing the report in the task worktree and
+    nowhere else is exactly the state the rung must not be satisfied by.
+    """
+    _rung_repo(tmp_path)
+    created = git.add_worktree(tmp_path, "03-E4.1")
+    assert created is not None
+    worktree = _task_worktree(tmp_path)
+    report_path = worktree / FIXTURE_REPORT_REL
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(_report(), encoding="utf-8")
+    _run_git(["add", "-A"], worktree)
+    _run_git(["commit", "-qm", "report in the task worktree only"], worktree)
+    monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
+    _no_pi(monkeypatch)
+
+    assert _run(tmp_path) == 2
+
+    err = capsys.readouterr().err
+    assert "absent or unreadable" in err
+    assert FIXTURE_REPORT_REL in err
+    assert report_path.is_file()
+    assert not (tmp_path / FIXTURE_REPORT_REL).exists()
+
+
+@pytest.mark.parametrize(
+    ("label", "config_text"),
+    [("absent-key", None), ("declared-false", _PREFLIGHT_OFF)],
+    ids=["key-absent", "key-explicitly-false"],
+)
+def test_without_the_key_a_run_proceeds_exactly_as_before(
+    tmp_path: Path, monkeypatch, label: str, config_text: str | None
+) -> None:
+    """The opt-in: an absent key and a declared `false` both keep today's behaviour."""
+    if config_text is None:
+        _patch_prompt_repo(tmp_path, monkeypatch)
+    else:
+        _patch_prompt_repo(tmp_path, monkeypatch, config_text=config_text)
+    seen, fake = _fake_stages("## Verdict\n\n**Approve**\n", approve_review=1)
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+    _no_pi(monkeypatch)
+
+    assert _run(tmp_path) == 0
+
+    assert seen[0][0] == "task-prompt"
+    # No report was demanded, and none was invented.
+    assert not (tmp_path / FIXTURE_REPORT_REL).exists()
+    assert not (_task_worktree(tmp_path) / FIXTURE_REPORT_REL).exists()
+
+
+def test_a_dry_run_notes_the_rung_plans_normally_and_writes_nothing(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Z14/Z19: a dry run reports the requirement as a note and never refuses."""
+    _rung_repo(tmp_path)  # the key is on, the report is absent
+    _seen, fake = _fake_stages("## Verdict\n\n**Approve**\n", approve_review=1)
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+    _no_pi(monkeypatch)
 
     code = _run(tmp_path, dry_run=True, no_fetch=True)
 
     assert code == 0
     out = capsys.readouterr().out
-    assert "stage:  preflight [succeeded] (planned)" in out
-    assert "the preflight writes no report" in out
+    assert "[dry-run] `require_preflight` is true" in out
+    assert FIXTURE_REPORT_REL in out
+    # The plan is the fresh baseline, unchanged: author plus first review.
+    assert "stage:  task-prompt [succeeded]" in out
+    assert "stage:  task-review-1 [succeeded] (planned)" in out
+    # No `preflight` **stage** is planned: the rung is Python, so the plan is the two stages.
+    assert not [line for line in out.splitlines() if line.startswith("stage:  preflight")]
+    # No report, no branch, no worktree, no run directory.
     assert not (tmp_path / FIXTURE_REPORT_REL).exists()
     assert not _runs_root(tmp_path).exists()
+    assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
     assert not _task_worktree(tmp_path).exists()
 
 
-def test_the_harness_fake_writes_a_report_the_checker_accepts(
+def test_a_takeover_does_not_re_check_the_report(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The shared fake is the fixture every other prompt-workflow module relies on."""
-    _patch_prompt_repo(tmp_path, monkeypatch)
-    seen, fake = _fake_stages(TASK_REVIEW_CHANGES, approve_review=1)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
+    """A resume never re-runs a run-scoped check: a deleted report must not refuse it."""
+    _rung_repo(tmp_path, report=_report())
+    _seen, failing = _fake_stages(TASK_REVIEW_CHANGES, approve_review=2)
+    monkeypatch.setattr(prompt_workflow, "run_stage", failing)
+    # Budget 1: the first review is terminal, so `Request changes` blocks the run (L4.1).
+    assert _run(tmp_path, max_revisions=1) == 3
+    assert state.list_runs(_runs_root(tmp_path))[-1].status == state.BLOCKED
 
-    assert _run(tmp_path) == 0
-    assert seen[0][0] == "task-prompt"
-    assert [name for name, _, _ in fake.preflight] == ["preflight"]
-    entry = next(
-        candidate
-        for candidate in prompt_workflow.load_tasks(tmp_path / "docs" / "tasks", "*.md")
-        if candidate.key == "03-E4.1"
+    # The report is gone from the control tree, committed away, so the tree stays clean.
+    _commit_removal(tmp_path, FIXTURE_REPORT_REL)
+    _seen, approving = _fake_stages("## Verdict\n\n**Approve**\n", approve_review=1)
+    monkeypatch.setattr(prompt_workflow, "run_stage", approving)
+    _no_pi(monkeypatch)
+
+    assert _run(tmp_path, resume=True) == 0
+
+
+# --------------------------------------------------------------------------- #
+# The retired surface — no stage, no writer (requirement 1's other half)
+# --------------------------------------------------------------------------- #
+
+#: The names 07-C8.2 added with the stage and 07-C8.3 deleted. None may survive under
+#: ``aidw/``: a leftover reference is the stale claim this sweep exists to catch.
+RETIRED_PREFLIGHT_STAGE_NAMES: tuple[str, ...] = (
+    "_phase_preflight_stage",
+    "_invoke_preflight_stage",
+    "_adopt_preflight_report",
+    "_preflight_report_context",
+    "_refuse_preflight_not_adopted",
+)
+
+
+def _modules_naming(root: Path, names: Sequence[str]) -> list[tuple[str, str]]:
+    """Every ``*.py`` under ``root`` that names one of ``names``, as ``(module, name)``.
+
+    ``tests/test_cli.py``'s retired-chain sweep shape: ``Path.rglob("*.py")`` puts a
+    ``__pycache__`` entry, the extensionless launcher and a non-Python file out of scope by
+    construction rather than by an exclusion list.
+    """
+    return sorted(
+        (path.relative_to(root).as_posix(), name)
+        for path in root.rglob("*.py")
+        for name in names
+        if name in path.read_text(encoding="utf-8")
     )
-    _task_line, block = prompt_workflow._task_citation_inputs(
-        _roots(tmp_path)["repo"], entry, roadmap_dir="docs/tasks"
-    )
-    report = (_task_worktree(tmp_path) / FIXTURE_REPORT_REL).read_text(encoding="utf-8")
-    assert prompt_workflow._preflight_report_gaps(
-        report, done_block=block, cited_labels=["Design 09"]
+
+
+def test_no_aidw_module_names_a_retired_preflight_stage_symbol() -> None:
+    """Requirement 1: the stage and its whole writer surface are gone from the package."""
+    assert _modules_naming(
+        toolkit_root() / "aidw", RETIRED_PREFLIGHT_STAGE_NAMES
     ) == []
 
 
+def test_the_retired_symbol_sweep_catches_a_module_that_names_one(
+    tmp_path: Path,
+) -> None:
+    """The fail side: the sweep goes red on a module that names one (never vacuous)."""
+    package = tmp_path / "aidw"
+    (package / "workflows").mkdir(parents=True)
+    (package / "cli.py").write_text("STAGE = 'prompt'\n", encoding="utf-8")
+    (package / "workflows" / "prompt.py").write_text(
+        '"""Runs `_invoke_preflight_stage`."""\n', encoding="utf-8"
+    )
+    # Neighbours the pattern must not reach: a compiled cache, the launcher, non-Python.
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "prompt.cpython-312.pyc").write_text(
+        "_phase_preflight_stage", encoding="utf-8"
+    )
+    (package / "aidw").write_text("#!/usr/bin/env python\n# _adopt_preflight_report\n", encoding="utf-8")
+    (package / "conventions.md").write_text("_preflight_report_context\n", encoding="utf-8")
+
+    assert _modules_naming(package, RETIRED_PREFLIGHT_STAGE_NAMES) == [
+        ("workflows/prompt.py", "_invoke_preflight_stage"),
+    ]
+
+
+def test_the_prompt_inventory_is_p1_plus_the_review_loop() -> None:
+    """Requirement 1: `P0` is out of the registry and out of the id vocabulary together."""
+    from aidw import stage_registry
+
+    assert [stage.id for stage in stage_registry.get_workflow("prompt").stages] == ["P1"]
+    assert "P0" not in stage_registry.STAGE_IDS
+    # A declared prompt stage list now names `P1` alone; it no longer has to name `P0`.
+    assert stage_registry.validate_stage_list("prompt", [{"id": "P1"}]) == []
+
+
 # --------------------------------------------------------------------------- #
-# Prompt and agent hygiene (requirement 6, and requirement 5's render assertion)
+# Prompt and agent hygiene (07-C8.3 requirement 8: retained, byte-identical, unreferenced)
 # --------------------------------------------------------------------------- #
 
-#: The positional arity the ``P0`` stage passes (``aidw/stage_registry.py``).
+#: The prompt's positional arity. Nothing renders it as a stage since 07-C8.3 retired `P0`,
+#: so this is the contract of the retained prompt file C8.4 will re-render, asserted here so
+#: the report vocabulary and the prompt cannot drift while the prompt is unreferenced.
 PREFLIGHT_VARIABLES = ("03", "E4", "E4.1")
 
 
@@ -823,7 +830,7 @@ def test_the_preflight_prompt_states_the_report_contract() -> None:
 
 
 def test_the_preflight_prompt_ships_and_passes_the_inventory_check() -> None:
-    """Requirement 6: listed in ``REQUIRED_PROMPTS``, so a rename fails ``prompts check``."""
+    """Requirement 8: listed in ``REQUIRED_PROMPTS``, so a rename fails ``prompts check``."""
     assert "preflight.md" in inventory.REQUIRED_PROMPTS
     assert (toolkit_root() / "prompts" / "preflight.md").is_file()
     # `check_defaults` is the whole-tree half of `aidw prompts check`, so an empty issue list
@@ -833,7 +840,7 @@ def test_the_preflight_prompt_ships_and_passes_the_inventory_check() -> None:
 
 
 def test_the_preflight_agent_is_shipped_with_write_tools_and_a_fresh_session() -> None:
-    """Requirement 6: ``read`` + ``bash`` + ``write``, deny-by-default, fresh session."""
+    """Requirement 8: ``read`` + ``bash`` + ``write``, deny-by-default, fresh session."""
     agents, issues = load_all(toolkit_root(), toolkit_root())
     agent = agents["preflight"]
 
@@ -847,7 +854,7 @@ def test_the_preflight_agent_is_shipped_with_write_tools_and_a_fresh_session() -
 
 
 def test_the_task_prompt_states_the_preflight_dependency_and_the_sizing_rule() -> None:
-    """Requirement 5, render-asserted: the author reads the report and refuses an oversized entry."""
+    """The author still reads the committed report and enforces the sizing rule (render-asserted)."""
     rendered = _rendered("task-prompt.md", ("02", "L5", "L5.2"))
 
     assert "preflight-report.md" in rendered
@@ -872,15 +879,16 @@ def test_the_task_prompt_no_longer_routes_an_open_decision_into_ask() -> None:
     assert "never delegated to this clause" in rendered
 
 
-def test_a_declared_prompt_stage_list_must_now_name_p0() -> None:
-    """The documented gate impact: a repo-declared ``prompt`` list includes the new core stage."""
+def test_a_declared_prompt_stage_list_names_p1_and_no_retired_p0() -> None:
+    """The gate impact: a repo-declared ``prompt`` list is `P1` alone after 07-C8.3.
+
+    `P0` is no longer a stage id, so a declaration that still names it is refused as an
+    unknown id — the loud failure a renamed/retired stage should produce.
+    """
     from aidw import stage_registry
 
-    issues = stage_registry.validate_stage_list("prompt", [{"id": "P1"}])
-    messages = " ".join(issue.message for issue in issues)
-    assert "`P0`" in messages
-    assert "core stage cannot be removed" in messages
+    assert stage_registry.validate_stage_list("prompt", [{"id": "P1"}]) == []
 
-    assert (
-        stage_registry.validate_stage_list("prompt", [{"id": "P0"}, {"id": "P1"}]) == []
-    )
+    # The id is gone from the registry, so no stage lookup can resolve it any more.
+    with pytest.raises(stage_registry.UnknownStageError):
+        stage_registry.stage("prompt", "P0")

@@ -142,6 +142,7 @@ In the tables below:
 | `schema_version` | integer | unset | The version of this schema the file is written against. Required whenever the file exists. A value **greater than** the toolkit's `SUPPORTED_SCHEMA_VERSION` (`2`) is refused (D10, §3.11): upgrade `aidt`, or lower the value — a value **lower than** `2` still loads when the file declares no `chains:`. A file that declares `chains:` or `allow_unattended_gates` must declare `2`: declaring one of them at a lower version is refused with exactly one error naming the key, the declared version and the required one (C2.2, docs/specs/08-decisions.md §17 Z36; the key added by C3.4, docs/specs/08-decisions.md §17 Z47; `docs/specs/chain-contract.md` §2.2). The bump to `2` is a **legibility** gate, not a safety gate: unknown keys are already errors at every object level, so a v1 toolkit refuses a `chains:` file either way — the gate exists so a file cannot claim v1 compatibility while depending on v2 semantics. |
 | `requires_toolkit` | string | unset | An optional minimum toolkit version as a PEP 440 specifier (`">=1.0.0"`), compared with `packaging`; the toolkit refuses to run when its own version does not satisfy it, or when the specifier is not valid PEP 440 (D10, §3.11). |
 | `max_revisions` | integer | `3` | The revision budget of the `prompt` workflow (docs/specs/06-configuration.md §12): how many author→review→fix rounds run before the run blocks. `aidw prompt --max-revisions` overrides it; see the precedence section. |
+| `require_preflight` | boolean | `false` | Whether `aidw prompt` requires the roadmap entry's **committed** planning preflight report before it authors anything (07-C8.3, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80). The rung is `aidw/workflows/prompt.py:_phase_base`: with the key `true` it reads `<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md` from the **control** worktree, validates it with `_preflight_report_gaps` against the entry's current `Done when` block and its cited labels, and acts on the verdict — absent or unreadable is exit 2 naming the path and the report's human-run producer, any defect exit 3, `NEEDS A DECISION FIRST` exit 2, `BLOCKED` exit 3, `READY` continues. It writes nothing and invokes no Pi: the report is produced and committed by a human in its own PR. `false` — the toolkit default, and what an absent key resolves — keeps the pre-07-C8.3 behaviour exactly. Resolved, never `unset`: it reaches `aidw config show` and `config_hash`, and a non-boolean value is a load error naming the field (a bare `require_preflight:` is YAML null and is refused the same way). This repository sets it to `true` (`docs/aidw/config.yaml`). |
 | `gates_heading` | string | unset | An additional heading that introduces the target's gate commands, recognised beside the two built-in headings `## Gates` and `## Gate commands` (C1.2, docs/specs/03-gates-and-prompts.md §7.3 step 4). The value is the **full heading line including its `## ` prefix** — for example `gates_heading: "## Verification gates"` — matched verbatim by the same prefix rule, never a bare title the code prefixes. It is read from `<target>/AGENTS.md` and `<target>/aidw/conventions.md` by `aidw/prompts.py:resolved_gate_block`, the one resolution both consumers use: the prompt workflow's evidence-bundle gate list (`aidw/workflows/prompt.py:_gate_block`, which maps a miss to `unavailable`) and the resolved gate block injected into the five gate-recording prompts (C1.3, docs/specs/03-gates-and-prompts.md §7.3 step 5); an empty string is an error naming the field. A non-standard heading that is neither built-in nor declared leaves the bundle's gate list `unavailable` (a normal degraded state) and `aidw doctor` reports it as a `gates heading` WARN. |
 | `repo` | mapping | unset | Repository and branch conventions (two fields below). |
 | `paths` | mapping | unset | Per-repo path conventions (seven fields below). |
@@ -320,6 +321,8 @@ set is docs/specs/06-configuration.md §12's revision budget, the eight `repo:`/
 strings — nothing else:
 
 - `max_revisions` = `3` (`aidw.target_config.DEFAULT_MAX_REVISIONS`).
+- `require_preflight` = `false` (07-C8.3: the planning preflight is `unset`-free but opt-in — a
+  repo with no committed preflight reports keeps working).
 - `repo.base_branch` = `main`.
 - `repo.branch_pattern` = `{phase}-{task}`.
 - `paths.roadmap_dir` = `docs/tasks`.
@@ -467,8 +470,8 @@ schema_version: 1
 ```
 
 Resolves to the full Mythical Forge layout — `repo.*`, the six defaulted `paths.*` leaves,
-`max_revisions` `3` and the three markers plus twelve label leaves from `TOOLKIT_DEFAULTS`, all
-with source `default`, and `schema_version` `1` (`config`). Only `requires_toolkit`,
+`max_revisions` `3`, `require_preflight` `false` and the three markers plus twelve label leaves
+from `TOOLKIT_DEFAULTS`, all with source `default`, and `schema_version` `1` (`config`). Only `requires_toolkit`,
 `paths.agent_configs_dir` and `paths.specs_dir` resolve `unset`, and there is no
 `workflows.*` entry at all.
 
@@ -493,8 +496,9 @@ Resolves to exactly the same **values** as Minimal. Only the provenance differs:
 
 ### Full — every field declared
 
-§3.4's own example, with `max_revisions` and C1.2's `gates_heading` added — loader-accepted
-top-level keys that §3.4's snippet omits — plus G1.3's optional `paths.specs_dir`. `github.markers` and `github.labels` carry Mythical
+§3.4's own example, with `max_revisions`, 07-C8.3's `require_preflight` and C1.2's
+`gates_heading` added — loader-accepted top-level keys that §3.4's snippet omits — plus G1.3's
+optional `paths.specs_dir`. `github.markers` and `github.labels` carry Mythical
 Forge's frozen D5 literals:
 declaring them pins them in the file, so `aidw config show` reports them `config` instead of
 `default`. The values are identical either way — that is the point of the freeze.
@@ -504,6 +508,7 @@ schema_version: 1
 requires_toolkit: ">=1.0.0"        # optional
 
 max_revisions: 3
+require_preflight: false            # read the entry's committed preflight report? (07-C8.3)
 gates_heading: "## Verification gates"  # extra gate-commands heading, full `## ` line (C1.2)
 
 repo:

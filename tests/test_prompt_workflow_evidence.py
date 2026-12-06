@@ -479,13 +479,10 @@ def test_l33_snapshots_are_not_tracked_and_not_committed(
     assert not snapshot.is_relative_to(worktree)
     # The reviewed-prompt commit is a single, path-scoped commit on the task branch: no
     # snapshot, no per-stage commits. `.prompt.md` never appears in it (the owned prompt
-    # is `03-E4.1-prompt.md`, which ends in `-prompt.md`), and since 07-C8.2 the commit
-    # carries the `READY` preflight report beside the prompt.
+    # is `03-E4.1-prompt.md`, which ends in `-prompt.md`), and since 07-C8.3 the prompt is
+    # the only path it owns — the preflight report is committed evidence from its own PR.
     committed = _committed_paths(worktree)
-    assert committed == [
-        "docs/implementation-results/03-E4.1/preflight-report.md",
-        "docs/task-prompts/03-E4.1-prompt.md",
-    ]
+    assert committed == ["docs/task-prompts/03-E4.1-prompt.md"]
     assert all(not path.endswith(".prompt.md") for path in committed)
     # Snapshots are plain run-directory artifacts, not a new state-schema field.
     state_json = (_runs_root(tmp_path) / run_id / "state.json").read_text(

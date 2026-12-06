@@ -37,9 +37,15 @@ is the normal "no conventions yet" state. This repository uses the pointer becau
 **is** `aidw/` (§3.2), so a config at `<target>/aidw/config.yaml` would ship in the wheel.
 
 `config.yaml` is YAML (D11) declaring `schema_version` (required in the file), an optional
-`requires_toolkit` PEP 440 pin, and optional `max_revisions`, `repo`, `paths`, `workflows` and
-`github` sections. The **normative field names, defaults, worked examples and the marker/label
-tables** live in `docs/specs/target-repo-config.md`; the machine-readable contract is
+`requires_toolkit` PEP 440 pin, and optional `max_revisions`, `require_preflight`, `repo`,
+`paths`, `workflows` and `github` sections. `max_revisions` and `require_preflight` sit beside
+each other because both steer a workflow's behaviour through the resolver: `max_revisions` is
+the `prompt` loop's budget (H8), and `require_preflight` is whether `aidw prompt` requires the
+entry's committed planning preflight report (07-C8.3, docs/specs/04-workflows.md §8.1,
+docs/specs/08-decisions.md §17 Z80) — a toolkit default of `false`, resolved onto
+`ResolvedConfig` so it reaches `config_hash` and `aidw config show`, and never a declared-only
+lever. The **normative field names, defaults, worked examples and the marker/label tables**
+live in `docs/specs/target-repo-config.md`; the machine-readable contract is
 `docs/specs/aidw-config.schema.json`. This design cross-links them rather than restating them —
 a second copy drifts from `aidw/target_config.py` and from the schema.
 

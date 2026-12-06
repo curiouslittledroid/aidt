@@ -21,7 +21,7 @@ config:
 - It does not inject defaults; a field that is absent stays ``None``/empty. Only
   :func:`resolve_config` merges, so a near-empty config is never re-serialised inflated,
   and a loader caller still sees what was actually declared (E3.1's round-trip). The
-  seeded default *values* are E3.4's (the eight ``repo:``/``paths:`` leaves, D17), docs/specs/06-configuration.md §12's ``max_revisions`` and — since E6.1 — the frozen D5 ``github.markers``/
+  seeded default *values* are E3.4's (the eight ``repo:``/``paths:`` leaves, D17), docs/specs/06-configuration.md §12's ``max_revisions`` and 07-C8.3's ``require_preflight`` (``false``) and — since E6.1 — the frozen D5 ``github.markers``/
   ``github.labels`` values (a second home for ``prompts/scripts/review-followup/
   constants.py``, which this package cannot import). ``workflows`` stays empty until E4.1
   seeds it; each of those tasks adds a value without touching the merge.
@@ -129,6 +129,12 @@ TOP_LEVEL_KEYS = (
     "schema_version",
     "requires_toolkit",
     "max_revisions",
+    # 07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12,
+    # docs/specs/08-decisions.md §17 Z80): the planning preflight is committed evidence a human
+    # produces, so reading it is opt-in per repo. A resolved boolean (default ``false``),
+    # never a declared-only lever: it reaches ``ResolvedConfig``, ``config_hash`` and
+    # ``aidw config show``, and a repo that says nothing keeps today's behaviour.
+    "require_preflight",
     # C1.2 (docs/specs/03-gates-and-prompts.md §7.3 step 4): the full ``## ``-prefixed heading line that introduces
     # the target's gate commands, recognised in addition to ``## Gates``/
     # ``## Gate commands``. Optional and unset by default; no toolkit default exists.
@@ -373,16 +379,24 @@ def _read_declared_bool(
     source: str,
     issues: list[Issue],
 ) -> bool | None:
-    """Read a **declared-only** boolean: ``True``/``False``, or ``None`` (07-C3.4).
+    """Read an **optional** boolean: ``True``/``False``, or ``None`` (07-C3.4).
 
     The third shape beside :func:`_read_str` (absent and refused both ``None``) and
     :func:`_read_bool` (which must return a ``bool`` because its callers have a resolved
     default). ``None`` means *nothing to honour* and covers both "not declared" and
-    "declared wrong-typed and refused", which is exactly what a declared-only field needs:
-    it never reaches :func:`resolve_config`/:class:`ResolvedConfig`, so there is no default
-    to merge and a stored ``False`` must mean *declared ``false``* rather than *refused*
-    (docs/specs/08-decisions.md §17 Z47: C5.3 reads this field to decide whether a protected-gate ``approve``
-    is licensed, and conflating the two would silently license it).
+    "declared wrong-typed and refused" — which is what both consumers need, and why they
+    share this one reader:
+
+    * a **declared-only** field (07-C3.4's ``allow_unattended_gates``) never reaches
+      :func:`resolve_config`/:class:`ResolvedConfig`, so there is no default to merge and a
+      stored ``False`` must mean *declared ``false``* rather than *refused* (docs/specs/08-decisions.md §17 Z47:
+      C5.3 reads that field to decide whether a protected-gate ``approve`` is licensed, and
+      conflating the two would silently license it);
+    * a **resolved** boolean with a default (07-C8.3's ``require_preflight``, toolkit default
+      ``false``) also needs "declared" and "not declared" apart, because ``_read_bool``
+      would fold an absent key into its default and :func:`resolve_config` would then label
+      the leaf ``config`` instead of ``default``. Here ``None`` is handed to the merge as an
+      absent declaration and the toolkit default fills it.
 
     A non-boolean value — **including a bare key, which parses to YAML ``null``** — is one
     ``ERROR`` naming the dotted path and the type, the standard wrong-type contract; the
@@ -639,6 +653,11 @@ class TargetConfig:
     schema_version: int | None = None
     requires_toolkit: str | None = None
     max_revisions: int | None = None
+    #: 07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80): whether
+    #: ``aidw prompt`` requires the entry's committed preflight report. ``bool | None`` because
+    #: absent must stay distinct from a declared ``false`` — the resolver labels the leaf
+    #: ``default`` for the former and ``config`` for the latter (toolkit default ``false``).
+    require_preflight: bool | None = None
     #: C1.2: the extra gate-commands heading, as the **full heading line including its
     #: ``## `` prefix** (``## Verification gates``). ``None`` when unset; the loader
     #: rejects an empty string, because ``line.startswith("")`` would match every line.
@@ -687,6 +706,10 @@ class TargetConfig:
             data["requires_toolkit"] = self.requires_toolkit
         if self.max_revisions is not None:
             data["max_revisions"] = self.max_revisions
+        # 07-C8.3: emitted only when a bool was stored (the ``allow_unattended_gates`` rule),
+        # so a refused ``require_preflight: yes-ish`` is never re-emitted as ``null``.
+        if self.require_preflight is not None:
+            data["require_preflight"] = self.require_preflight
         if self.gates_heading is not None:
             data["gates_heading"] = self.gates_heading
         if self.repo is not None:
@@ -1091,6 +1114,11 @@ def _parse_target_config(
         schema_version=schema_version,
         requires_toolkit=_read_str(raw, "requires_toolkit", "", source, issues),
         max_revisions=_read_int(raw, "max_revisions", "", source, issues),
+        # 07-C8.3: optional here; the toolkit default ``false`` is applied by
+        # ``resolve_config`` so absent resolves ``default``, never ``config``.
+        require_preflight=_read_declared_bool(
+            raw, "require_preflight", "", source, issues
+        ),
         gates_heading=gates_heading,
         repo=repo,
         paths=paths,
@@ -1421,6 +1449,10 @@ class ConfigDefaults:
     schema_version: int | None = None
     requires_toolkit: str | None = None
     max_revisions: int | None = DEFAULT_MAX_REVISIONS
+    #: 07-C8.3: the preflight rung is opt-in, so a repo with no committed preflight reports
+    #: keeps today's behaviour (docs/specs/08-decisions.md §17 Z80's cost: an opt-out repo is
+    #: unprotected until it opts in, which is why this repo sets it to ``true``).
+    require_preflight: bool | None = False
     # EXTRACTION.md §3.4's ``repo:`` block, character-for-character (D17).
     repo: RepoConfig = field(
         default_factory=lambda: RepoConfig(
@@ -1595,6 +1627,11 @@ def resolve_config(
         "max_revisions",
         declared_value=declared.max_revisions,
         default_value=defaults.max_revisions,
+    )
+    merge.leaf(
+        "require_preflight",
+        declared_value=declared.require_preflight,
+        default_value=defaults.require_preflight,
     )
 
     for name in REPO_FIELDS:
