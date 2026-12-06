@@ -7,6 +7,7 @@ Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -14,7 +15,9 @@ import pytest
 
 from aidw import __version__, git, state
 from aidw.cli import app
+from aidw import runner as runner_mod
 from aidw.config import ERROR, Issue
+from aidw.pi import PiResult, Usage
 from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import prompt as prompt_workflow
 
@@ -1418,3 +1421,56 @@ def test_a_repo_added_stage_with_an_unknown_agent_is_refused(
     assert "`repo-added-review`" in err
     assert "unknown agent `nobody`" in err
     assert state.list_runs(_runs_root(tmp_path)) == []
+
+
+def test_p0_real_invocation_carries_a_pi_valid_session_id(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A real ``P0`` argv must survive Pi's own ``--session-id`` validation.
+
+    ``_invoke_preflight_stage`` builds the stage from ``state.planned_run``, whose id is the
+    dry-run placeholder ``<planned>``. Pi validates the id it is given — alphanumerics plus
+    ``-``, ``_`` and ``.``, alphanumeric at both ends — so the real invocation exited 1
+    before emitting a single event, and every real ``aidw prompt`` run died in its first
+    stage with ``preflight stage failed: exit code 1``. The placeholder must therefore never
+    reach a real invocation, while ``--dry-run`` keeps it so its plan stays byte-identical.
+    """
+
+    _origin, clone = _origin_and_clone(tmp_path)
+    captured: dict[str, list[str]] = {}
+
+    def fake_execute(argv, prompt, **_kwargs):
+        captured["argv"] = list(argv)
+        return PiResult(
+            exit_code=1,
+            session_id=None,
+            final_message="",
+            usage=Usage(),
+            duration_seconds=0.0,
+            event_count=0,
+            tool_calls=0,
+            tool_errors=0,
+            stop_reason=None,
+            stderr="stop after argv capture",
+            timed_out=False,
+            attempts=1,
+            jsonl_path="",
+            out_path=None,
+        )
+
+    monkeypatch.setattr(runner_mod, "execute", fake_execute)
+
+    code = prompt_workflow.run(
+        phase="03",
+        epic="E4",
+        task="E4.1",
+        **_roots(clone),
+        label=RUN_LABEL,
+        approve_all=True,
+    )
+
+    assert code == 1
+    argv = captured["argv"]
+    session = argv[argv.index("--session-id") + 1]
+    assert re.fullmatch(r"aidw-\d{8}T\d{6}Z-[A-Za-z0-9._-]+-preflight-preflight", session)
+    assert "<planned>" not in session
