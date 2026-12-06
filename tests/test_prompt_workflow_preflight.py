@@ -18,7 +18,7 @@ from aidw.cli import app
 from aidw import runner as runner_mod
 from aidw.config import ERROR, Issue
 from aidw.pi import PiResult, Usage
-from aidw.workflows import preflight as preflight_workflow
+from aidw.workflows import ladder as ladder_workflow
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
@@ -312,7 +312,7 @@ def test_a_stale_base_refuses_before_a_bad_agent_config(
     origin, clone = _origin_and_clone(tmp_path)
     _advance_origin(tmp_path, origin, "upstream")
     monkeypatch.setattr(
-        preflight_workflow,
+        ladder_workflow,
         "load_all",
         lambda *_args, **_kwargs: (
             {},

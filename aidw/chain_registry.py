@@ -112,6 +112,25 @@ CHAIN_KEYS: tuple[str, ...] = ("inputs", "steps")
 #: The three hardcoded step types (§1, §3). A repo cannot declare a fourth.
 STEP_TYPES: tuple[str, ...] = ("workflow", "gate", "script")
 
+#: Registry names that are deliberately **not** chain-dispatchable, with the reason the
+#: load-time refusal prints (07-C8.4, docs/specs/04-workflows.md §8.8, docs/specs/chain-contract.md
+#: §3.1). ``stage_registry.DEFAULTS`` names six workflows and a chain may dispatch five: the
+#: planning preflight opens a PR a human reviews and merges **before** the task runs, and a
+#: chain holds no step that waits for a merge, so a ``preflight`` step could only produce a
+#: guaranteed exit 2 at the next step. Refusing it here — an ``Issue`` on the step's
+#: ``workflow`` key, exit 2 at load — is what keeps ``aidw.chain_wiring.WORKFLOWS`` a
+#: five-key map without the name becoming an unattributable caller bug.
+NON_CHAIN_WORKFLOWS: Mapping[str, str] = MappingProxyType(
+    {
+        "preflight": (
+            "the planning preflight opens a PR a human reviews and merges before the task "
+            "runs, and a chain holds no step that waits for a merge, so a `preflight` step "
+            "could only produce a guaranteed exit 2 at the next step "
+            "(docs/specs/04-workflows.md §8.8)"
+        )
+    }
+)
+
 #: The per-type step allowlist (§§3.1–3.3). ``requires`` is common to all three (§6);
 #: ``cwd`` belongs to the ``script`` step's inner mapping, never to the step itself.
 STEP_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
@@ -900,8 +919,23 @@ def _step_type(entry: Mapping[Any, Any], source: str, issues: list[Issue]) -> st
 def _parse_workflow(
     entry: Mapping[Any, Any], source: str, issues: list[Issue]
 ) -> str | None:
-    """``workflow:`` names a key of ``stage_registry.DEFAULTS`` (§3.1)."""
+    """``workflow:`` names a **chain-dispatchable** key of ``stage_registry.DEFAULTS`` (§3.1).
+
+    07-C8.4: the registry names six workflows but a chain dispatches five, so a registered
+    name in :data:`NON_CHAIN_WORKFLOWS` is refused here with its reason — an ``Issue``
+    (exit 2 at load) rather than the caller-bug raise a missing mapping produces.
+    """
     name = entry.get("workflow")
+    if isinstance(name, str) and name in NON_CHAIN_WORKFLOWS:
+        issues.append(
+            Issue(
+                ERROR,
+                f"{source}.workflow",
+                f"`{source}.workflow` names `{name}`, which is not chain-dispatchable: "
+                f"{NON_CHAIN_WORKFLOWS[name]}",
+            )
+        )
+        return None
     if isinstance(name, str) and name in DEFAULTS:
         return name
     hint = (

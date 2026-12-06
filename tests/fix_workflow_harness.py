@@ -22,7 +22,7 @@ from pathlib import Path
 from aidw import git, github
 from aidw.config import WARNING, AgentConfig, Issue, SystemPrompt
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.workflows import preflight as preflight_workflow
+from aidw.workflows import ladder as ladder_workflow
 from aidw.state import (
     FAILED,
     SUCCEEDED,
@@ -397,12 +397,12 @@ class _FakeStages:
 def _patch_load_all(monkeypatch, fake) -> None:
     """Install a fake ``load_all`` for both trees ``fix`` loads agents from.
 
-    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.ladder``, while the
     PR-head worktree reload stays in the workflow: a fake that must answer both (the
     usual case, so ``calls`` records ``[control, worktree]`` in order) is installed on
     both modules. A test that only exercises the worktree reload can patch one.
     """
-    for module in (preflight_workflow, fix_workflow):
+    for module in (ladder_workflow, fix_workflow):
         monkeypatch.setattr(module, "load_all", fake)
 
 

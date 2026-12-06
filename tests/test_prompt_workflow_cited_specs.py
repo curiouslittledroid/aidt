@@ -14,6 +14,7 @@ from aidw import git, state
 from aidw.paths import TargetRepo
 from aidw.roadmap import RoadmapTask
 from aidw.workflows import prompt as prompt_workflow
+from aidw.workflows import citations as citation_readers
 
 from prompt_workflow_harness import (
     ROADMAP_FIXTURE,
@@ -131,7 +132,7 @@ def _spec_gaps(
     done_block: str = "",
     specs_dir: str | None = None,
 ) -> list[str]:
-    return prompt_workflow._spec_feasibility_gaps(
+    return citation_readers._spec_feasibility_gaps(
         repo, _spec_entry(citations), task_line, done_block, specs_dir=specs_dir
     )
 
@@ -356,8 +357,8 @@ def test_g12_spec_gap_checker_is_pure(tmp_path: Path) -> None:
     before_entry = dataclasses.replace(entry, citations=list(entry.citations))
     before_tree = _tree_snapshot(tmp_path)
 
-    first = prompt_workflow._spec_feasibility_gaps(repo, entry, task_line, "")
-    second = prompt_workflow._spec_feasibility_gaps(repo, entry, task_line, "")
+    first = citation_readers._spec_feasibility_gaps(repo, entry, task_line, "")
+    second = citation_readers._spec_feasibility_gaps(repo, entry, task_line, "")
 
     assert first == second
     assert first == [
@@ -393,7 +394,7 @@ def test_g12_shared_citation_enumeration_preserves_rendering_and_deduplication(
         "- Design 09 → design.md §09",
         "- EXTRACTION.md → docs/migration/EXTRACTION.md §03.8",
     ]
-    assert prompt_workflow._spec_feasibility_gaps(repo, entry, task_line, "") == []
+    assert citation_readers._spec_feasibility_gaps(repo, entry, task_line, "") == []
 
 
 def test_g12_missing_cited_section_refuses_exit_3_before_any_side_effect(
@@ -548,7 +549,7 @@ def test_g12_takeover_does_not_repeat_the_cited_spec_check(
     _run_git(["commit", "-qm", "drop the cited spec"], tmp_path)
     assert git.is_clean(tmp_path) is True
     target = _roots(tmp_path)["repo"]
-    assert prompt_workflow._spec_feasibility_gaps(
+    assert citation_readers._spec_feasibility_gaps(
         target, _spec_entry(["Design 09"]), "", ""
     ) == ["Design 09 → design.md: file not found"]
 
@@ -655,7 +656,7 @@ def test_g12_cited_spec_gap_property(tmp_path: Path) -> None:
         entry = _spec_entry([design_citation])
         task_line = f"(Design {design_citation.split()[-1]}, {doc_ref})"
         before = _tree_snapshot(case_root)
-        gaps = prompt_workflow._spec_feasibility_gaps(repo, entry, task_line, "")
+        gaps = citation_readers._spec_feasibility_gaps(repo, entry, task_line, "")
         assert gaps == expected
         # The unpadded spelling of the same citations reaches the same verdicts; only the
         # citation label differs, which is what the gaps name (padding is never a cause).
@@ -664,14 +665,14 @@ def test_g12_cited_spec_gap_property(tmp_path: Path) -> None:
             "decision": "SPEC.md D16",
             "bare": "SPEC.md",
         }[doc_mode]
-        unpadded = prompt_workflow._spec_feasibility_gaps(
+        unpadded = citation_readers._spec_feasibility_gaps(
             repo, _spec_entry(["Design 1"]), f"(Design 1, {unpadded_doc_ref})", ""
         )
         assert [_gap_reason(gap) for gap in unpadded] == [
             _gap_reason(gap) for gap in gaps
         ]
         # Pure and deterministic: same answer, no write, no input mutation.
-        assert prompt_workflow._spec_feasibility_gaps(repo, entry, task_line, "") == gaps
+        assert citation_readers._spec_feasibility_gaps(repo, entry, task_line, "") == gaps
         assert _tree_snapshot(case_root) == before
         assert entry.citations == [design_citation]
 
@@ -802,7 +803,7 @@ def test_g13_citation_windows_enumerate_every_section_and_dedupe_pairs(
     # `Design 11` and `Design 011` resolve to one document and one section: one pair,
     # so one enumerated reference — dedupe is on the pair, never on the token spelling.
     entry = _spec_entry(["Design 11", "Design 011"])
-    cited = prompt_workflow._cited_specs(
+    cited = citation_readers._cited_specs(
         repo,
         entry,
         "(Design 11 §5.3, Design 011 §5.3)",
@@ -944,10 +945,10 @@ def test_g13_specs_mode_checker_is_pure_and_deterministic(tmp_path: Path) -> Non
     before_entry = dataclasses.replace(entry, citations=list(entry.citations))
     before_tree = _tree_snapshot(tmp_path)
 
-    first = prompt_workflow._spec_feasibility_gaps(
+    first = citation_readers._spec_feasibility_gaps(
         repo, entry, "", "", specs_dir="docs/specs"
     )
-    second = prompt_workflow._spec_feasibility_gaps(
+    second = citation_readers._spec_feasibility_gaps(
         repo, entry, "", "", specs_dir="docs/specs"
     )
 
@@ -1012,7 +1013,7 @@ def test_g13_spec_document_resolution_property(tmp_path: Path) -> None:
             common_dir=case_root / ".git",
         )
         before = _tree_snapshot(case_root)
-        gaps = prompt_workflow._spec_feasibility_gaps(
+        gaps = citation_readers._spec_feasibility_gaps(
             repo,
             _spec_entry([f"Design {citation_number}"]),
             "",
@@ -1032,7 +1033,7 @@ def test_g13_spec_document_resolution_property(tmp_path: Path) -> None:
                 )
         # Pure and deterministic: same answer, no write, no input mutation.
         assert (
-            prompt_workflow._spec_feasibility_gaps(
+            citation_readers._spec_feasibility_gaps(
                 repo,
                 _spec_entry([f"Design {citation_number}"]),
                 "",
@@ -1140,7 +1141,7 @@ def test_g14_a_backticked_path_token_resolves_to_its_own_file(tmp_path: Path) ->
     """
     repo = _spec_repo(tmp_path, dict(SPACED_SPEC_FILES))
 
-    tokens = prompt_workflow._citation_tokens(SPACED_SPEC_CITATION)
+    tokens = citation_readers._citation_tokens(SPACED_SPEC_CITATION)
     document_tokens = [
         (start, end, text) for start, end, kind, text in tokens if kind == "document"
     ]
@@ -1168,7 +1169,7 @@ def test_g14_a_backticked_path_token_resolves_to_its_own_file(tmp_path: Path) ->
         f"{SPACED_SPEC_PATH} → {SPACED_SPEC_PATH}: no heading numbered §4.3"
     ]
 
-    cited = prompt_workflow._cited_specs(repo, _spec_entry(), SPACED_SPEC_CITATION, "")
+    cited = citation_readers._cited_specs(repo, _spec_entry(), SPACED_SPEC_CITATION, "")
     assert [(item.label, item.relative, item.section, item.cause) for item in cited] == [
         (SPACED_SPEC_PATH, SPACED_SPEC_PATH, "4.2", None)
     ]
@@ -1188,13 +1189,13 @@ def test_g14_a_design_numbered_path_span_yields_one_citation(tmp_path: Path) -> 
     citation = f"**E4.1. Implement Total Defense** (`{path}` §2)"
     repo = _spec_repo(tmp_path, {path: "# Story Manager\n\n## 2. Story\n\nProse.\n"})
 
-    tokens = prompt_workflow._citation_tokens(citation)
+    tokens = citation_readers._citation_tokens(citation)
     assert [(kind, text) for _start, _end, kind, text in tokens] == [("document", path)]
     # Neither spelling of the inner number opens a design window.
     assert prompt_workflow._design_windows(citation, tokens, "Design 04") == []
     assert prompt_workflow._design_windows(citation, tokens, "Design 4") == []
 
-    cited = prompt_workflow._cited_specs(
+    cited = citation_readers._cited_specs(
         repo, _spec_entry(), citation, "", specs_dir="docs/specs"
     )
     assert [(item.label, item.relative, item.section) for item in cited] == [
@@ -1283,7 +1284,7 @@ def test_g14_absent_and_ambiguous_are_distinct_messages(tmp_path: Path) -> None:
     ) == f"- {ambiguous[0]}"
 
     # The causes travel on the shared dataclass, not in two hand-built strings.
-    cited = prompt_workflow._cited_specs(
+    cited = citation_readers._cited_specs(
         repo, _spec_entry(), "(EXTRACTION.md §3.1)", ""
     )
     assert cited[0].cause == "ambiguous"
@@ -1522,7 +1523,7 @@ def test_g14_document_citation_resolution_property(tmp_path: Path) -> None:
                 f"SPEC.md → ambiguous under the repository root {root}: {candidates}"
             )
 
-        tokens = prompt_workflow._citation_tokens(task_line)
+        tokens = citation_readers._citation_tokens(task_line)
         assert [text for _s, _e, kind, text in tokens if kind == "document"] == [
             spaced,
             "SPEC.md",
@@ -1530,11 +1531,11 @@ def test_g14_document_citation_resolution_property(tmp_path: Path) -> None:
         assert [text for _s, _e, kind, text in tokens if kind == "design"] == []
 
         before = _tree_snapshot(case_root)
-        gaps = prompt_workflow._spec_feasibility_gaps(repo, _spec_entry(), task_line, "")
+        gaps = citation_readers._spec_feasibility_gaps(repo, _spec_entry(), task_line, "")
         assert gaps == expected
         # Pure and deterministic: same answer, no write, no input mutation.
         assert (
-            prompt_workflow._spec_feasibility_gaps(
+            citation_readers._spec_feasibility_gaps(
                 repo, _spec_entry(), task_line, ""
             )
             == gaps

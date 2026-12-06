@@ -378,6 +378,8 @@ def test_gates_table_matches_the_workflow_constants() -> None:
         "review": set(),
         "fix": {fix_workflow.GATE_FOLLOWUPS, fix_workflow.GATE_FIX_PR},
         "approve": {approve_workflow.GATE},
+        # 07-C8.4: the merged preflight PR is the approval, so the workflow records no gate.
+        "preflight": set(),
     }
 
     rows = _rows(_section(_doc(), "## Gates"))

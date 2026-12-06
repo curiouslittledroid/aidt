@@ -65,7 +65,7 @@ that is what a reader of this document needs:
 | Two roots, workspace/state root, worktree model | Implemented | `aidw/paths.py`, `aidw/layout.py`, `aidw worktree`, §1.1 |
 | Target config: loader, provenance, compatibility, path rules | Implemented | `aidw/target_config.py`, `docs/specs/aidw-config.schema.json`, §12.1 |
 | Config-driven stages, prompt resolution, per-stage overrides | Implemented | `aidw/stage_registry.py`, `aidw/runner.py`, §12.2–§12.3 |
-| All five workflows, the chains, gates, resume | Implemented | `aidw/workflows/`, §8 |
+| All six workflows, the chains, gates, resume | Implemented | `aidw/workflows/`, §8 |
 | Run state under the state root, per-worktree lock, gate reuse | Implemented | `aidw/state.py`, `aidw/lock.py`, `aidw/verification.py`, §9 |
 | Frozen GitHub contracts as per-repo config with frozen defaults | Implemented and guarded | `aidw/github.py`, `tests/test_baseline_verbatim_golden.py`, §7.2 |
 | Packaging, console script, tag releases, pins | Implemented | `pyproject.toml`, `docs/releasing.md`, §12.5 |

@@ -37,6 +37,7 @@ from aidw.config import READ_ONLY_AGENTS, load_all
 from aidw.paths import toolkit_root
 from aidw.prompts import render_prompt_file
 from aidw.workflows import prompt as prompt_workflow
+from aidw.workflows import citations
 
 from prompt_workflow_harness import (
     ROADMAP_FIXTURE,
@@ -99,7 +100,7 @@ def _report(
 
 
 def _gaps(report: str, *, block: str = FIXTURE_BLOCK, cited: list[str] | None = None) -> list[str]:
-    return prompt_workflow._preflight_report_gaps(
+    return citations._preflight_report_gaps(
         report, done_block=block, cited_labels=cited or ["Design 09"]
     )
 
@@ -117,19 +118,19 @@ def test_a_complete_report_passes() -> None:
     )
 
     assert _gaps(report) == []
-    assert prompt_workflow._declared_preflight_verdict(report) == ("READY", [])
+    assert citations._declared_preflight_verdict(report) == ("READY", [])
 
 
 def test_every_verdict_value_is_read_and_nothing_else_is() -> None:
     """The three prompt-fixed values parse; a fourth value is a defect, not a guess."""
-    for value in prompt_workflow.PREFLIGHT_VERDICTS:
-        verdict, defects = prompt_workflow._declared_preflight_verdict(
+    for value in citations.PREFLIGHT_VERDICTS:
+        verdict, defects = citations._declared_preflight_verdict(
             _report(verdict=value)
         )
         assert (verdict, defects) == (value, []), value
 
     report = _report(verdict="LGTM")
-    verdict, defects = prompt_workflow._declared_preflight_verdict(report)
+    verdict, defects = citations._declared_preflight_verdict(report)
     assert verdict is None
     assert any("`Verdict: LGTM` is not one of" in defect for defect in defects)
 
@@ -157,14 +158,14 @@ def test_a_verdict_is_a_bare_line_never_a_heading_code_span_or_sentence(
     """
     report = _report().replace("Verdict: READY", line)
 
-    verdict, defects = prompt_workflow._declared_preflight_verdict(report)
+    verdict, defects = citations._declared_preflight_verdict(report)
     assert verdict is None
     assert any(reason in defect for defect in defects), defects
 
 
 def test_a_bold_verdict_and_a_trailing_full_stop_still_parse() -> None:
     """Emphasis is decoration and a full stop is punctuation — neither is part of the value."""
-    verdict, defects = prompt_workflow._declared_preflight_verdict(
+    verdict, defects = citations._declared_preflight_verdict(
         _report(verdict="**NEEDS A DECISION FIRST**.")
     )
 
@@ -175,13 +176,13 @@ def test_two_contradictory_verdict_lines_are_a_defect() -> None:
     """A report the workflow had to interpret is refused, never last-one-wins."""
     report = _report() + "\nVerdict: BLOCKED\n"
 
-    verdict, defects = prompt_workflow._declared_preflight_verdict(report)
+    verdict, defects = citations._declared_preflight_verdict(report)
     assert verdict is None
     assert any("contradictory `Verdict:` lines" in defect for defect in defects)
 
 
 @pytest.mark.parametrize(
-    "field", prompt_workflow.PREFLIGHT_DECISION_FIELDS, ids=lambda name: name.lower()
+    "field", citations.PREFLIGHT_DECISION_FIELDS, ids=lambda name: name.lower()
 )
 def test_a_decision_missing_one_field_is_a_defect(field: str) -> None:
     """All four fields are required — the seam, its options, its pin and its costs."""
@@ -287,7 +288,7 @@ def test_a_reworded_or_reordered_fragment_is_a_defect() -> None:
     swapped = _report(
         block=two_lines,
         coverage=_coverage(
-            ("entry", f"  and the second clause.{prompt_workflow.COVERAGE_BREAK}"),
+            ("entry", f"  and the second clause.{citations.COVERAGE_BREAK}"),
             ("entry", "- Done when: first settled clause."),
         ),
     )
@@ -408,8 +409,8 @@ def _fragmentations(block: str, rng: random.Random) -> list[list[str]]:
     """
     lines = block.split("\n")
     # One line of the encoded form: no real newlines, so every fragment stays one coverage line.
-    flat = prompt_workflow.COVERAGE_BREAK.join(lines)
-    per_line = [fragment + prompt_workflow.COVERAGE_BREAK for fragment in lines[:-1]]
+    flat = citations.COVERAGE_BREAK.join(lines)
+    per_line = [fragment + citations.COVERAGE_BREAK for fragment in lines[:-1]]
     per_line.append(lines[-1])
     cut = rng.randint(1, len(flat) - 1)
     return [per_line, [flat[:cut], flat[cut:]]]
@@ -531,11 +532,12 @@ def test_an_absent_report_refuses_exit_2_naming_path_and_producer(
     err = capsys.readouterr().err
     assert "absent or unreadable" in err
     assert FIXTURE_REPORT_REL in err
-    # The producer the message names is the one that exists: the human-run diagnostic.
-    assert "pi -p" in err
-    assert "task-preflight.md" in err
-    # The rung writes nothing, and no command it names is one the toolkit does not ship.
-    assert "aidw preflight" not in err
+    # 07-C8.4 re-pointed the producer: the message names the shipped command that writes
+    # the report now, never the `.pi/` diagnostic this task deleted.
+    assert "aidw preflight" in err
+    assert "task-preflight.md" not in err
+    assert "pi -p" not in err
+    # The rung writes nothing.
     assert not (tmp_path / FIXTURE_REPORT_REL).exists()
     _assert_nothing_exists(tmp_path)
 
@@ -818,22 +820,22 @@ def test_the_retired_symbol_sweep_catches_a_module_that_names_one(
 
 
 def test_the_prompt_inventory_is_p1_plus_the_review_loop() -> None:
-    """Requirement 1: `P0` is out of the registry and out of the id vocabulary together."""
+    """07-C8.3 removed `P0` from `prompt`; 07-C8.4 re-owned it for `aidw preflight`."""
     from aidw import stage_registry
 
     assert [stage.id for stage in stage_registry.get_workflow("prompt").stages] == ["P1"]
-    assert "P0" not in stage_registry.STAGE_IDS
-    # A declared prompt stage list now names `P1` alone; it no longer has to name `P0`.
+    # 07-C8.4: `P0` is a stage again — the sixth workflow's only core stage, never a prompt
+    # stage, so the prompt vocabulary stays `P1` alone.
+    assert [stage.id for stage in stage_registry.get_workflow("preflight").stages] == ["P0"]
+    assert "P0" in stage_registry.STAGE_IDS
     assert stage_registry.validate_stage_list("prompt", [{"id": "P1"}]) == []
 
 
 # --------------------------------------------------------------------------- #
-# Prompt and agent hygiene (07-C8.3 requirement 8: retained, byte-identical, unreferenced)
+# Prompt and agent hygiene (07-C8.3 requirement 8; 07-C8.4 re-rendered the prompt for `P0`)
 # --------------------------------------------------------------------------- #
 
-#: The prompt's positional arity. Nothing renders it as a stage since 07-C8.3 retired `P0`,
-#: so this is the contract of the retained prompt file C8.4 will re-render, asserted here so
-#: the report vocabulary and the prompt cannot drift while the prompt is unreferenced.
+#: The prompt's positional arity — `P0` passes phase/epic/task (07-C8.4).
 PREFLIGHT_VARIABLES = ("03", "E4", "E4.1")
 
 
@@ -849,11 +851,11 @@ def test_the_preflight_prompt_states_the_report_contract() -> None:
 
     assert "implementation_results_dir" in rendered
     assert "preflight-report.md" in rendered
-    for value in prompt_workflow.PREFLIGHT_VERDICTS:
+    for value in citations.PREFLIGHT_VERDICTS:
         assert f"`{value}`" in rendered, value
-    for field in prompt_workflow.PREFLIGHT_DECISION_FIELDS:
+    for field in citations.PREFLIGHT_DECISION_FIELDS:
         assert f"{field}" in rendered, field
-    assert f"`{prompt_workflow.COVERAGE_BREAK}`" in rendered
+    assert f"`{citations.COVERAGE_BREAK}`" in rendered
     assert "decision <n>" in rendered
     assert "cited <label>" in rendered
     assert "`entry`" in rendered

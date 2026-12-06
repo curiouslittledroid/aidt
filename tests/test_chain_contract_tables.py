@@ -485,9 +485,10 @@ def test_each_of_the_four_sections_carries_exactly_one_refusal_table() -> None:
     """
     rows = _documented_rows()
     assert {row.section for row in rows} == {section for section, _, _ in SECTIONS}
-    # 17 workflow rows (C5.3 adds the two `gates` value/authority rows), 2 gate rows, 20
-    # script rows and 9 token-form rows: requirement 1's map.
-    assert len(rows) == 48, [(row.section, row.seat) for row in rows]
+    # 18 workflow rows (C5.3 adds the two `gates` value/authority rows; 07-C8.4 adds the
+    # `preflight` not-chain-dispatchable row), 2 gate rows, 20 script rows and 9 token-form
+    # rows: requirement 1's map.
+    assert len(rows) == 49, [(row.section, row.seat) for row in rows]
     for row in rows:
         assert row.exit_code == "2", row
         assert row.seat and row.seat.startswith("chains"), row
@@ -496,7 +497,7 @@ def test_each_of_the_four_sections_carries_exactly_one_refusal_table() -> None:
         section: len([row for row in rows if row.section == section])
         for section, _, _ in SECTIONS
     }
-    assert counts == {"3.1": 17, "3.2": 2, "3.3": 20, "5.2": 9}, counts
+    assert counts == {"3.1": 18, "3.2": 2, "3.3": 20, "5.2": 9}, counts
 
 
 def test_the_row_cells_are_distinct_within_a_seat() -> None:

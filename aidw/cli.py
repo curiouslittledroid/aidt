@@ -84,6 +84,7 @@ from aidw.workflows import approve as approve_workflow
 from aidw.workflows import chain as chain_workflow
 from aidw.workflows import fix as fix_workflow
 from aidw.workflows import implement as implement_workflow
+from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import prompt as prompt_workflow
 from aidw.workflows import review as review_workflow
 
@@ -541,6 +542,44 @@ def doctor() -> None:
 # --------------------------------------------------------------------------- #
 # Workflow groups
 # --------------------------------------------------------------------------- #
+
+
+@_command()
+def preflight(
+    phase: str = typer.Argument(..., help="Zero-padded phase, e.g. 03."),
+    epic: str = typer.Argument(..., help="Epic id, e.g. E2."),
+    task: str = typer.Argument(..., help="Task id, e.g. E2.9."),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help=(
+            "Re-validate the edited preflight report and publish it; never re-invokes Pi."
+        ),
+    ),
+    strict: bool = typer.Option(False, "--strict", help="Fail on config warnings."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan only; no writes."),
+) -> None:
+    """Produce the planning preflight report on its own branch and PR (workflow group 6).
+
+    The report is settled evidence a human reviews and merges before the task runs; this
+    command writes it, commits exactly it (plus the roadmap phase file and the specs its
+    ``## Coverage`` cites), pushes ``<phase>-<task>-preflight`` and opens the PR. It never
+    merges and records no approval (docs/specs/04-workflows.md §8.8).
+    """
+    repo, aidt, workspace = _roots()
+    code = preflight_workflow.run(
+        phase=phase,
+        epic=epic,
+        task=task,
+        repo=repo,
+        aidt=aidt,
+        workspace=workspace,
+        strict=strict,
+        dry_run=dry_run,
+        resume=resume,
+        stream=bool(_state["verbose"]),
+    )
+    raise typer.Exit(code)
 
 
 @_command()

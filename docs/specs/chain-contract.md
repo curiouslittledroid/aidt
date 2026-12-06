@@ -25,7 +25,7 @@ or a second spelling.
 |---|---|
 | **step** | One element of a chain: a whole workflow run, a human approval checkpoint, or a repo-owned executable. |
 | **chain** | An ordered list of steps declared in `<aidw_dir>/config.yaml` under `chains:`. No chain ships with AIDT. |
-| **`workflow` step** | Runs one of the five workflows — registry names `prompt`, `implement`, `review`, `fix`, `approve` (the last is the `aidw approve-followups` command) — one whole workflow run, with that workflow's own preflight, gates, state, resumability and worktree lock. |
+| **`workflow` step** | Runs one of the five **chain-dispatchable** workflows — registry names `prompt`, `implement`, `review`, `fix`, `approve` (the last is the `aidw approve-followups` command) — one whole workflow run, with that workflow's own preflight, gates, state, resumability and worktree lock. A sixth registry name, `preflight`, is deliberately not chain-dispatchable and is refused at load (§3.1 below, docs/specs/04-workflows.md §8.8). |
 | **`gate` step** | A standalone human approval checkpoint (`aidw/gates.py`), **not** a verification command. |
 | **`script` step** | A repo-owned executable invoked out-of-process. Not memoized. |
 | **token** | An atomic, typed reference (`$input.<name>`, `<step>.output.<key>`, or a built-in such as `task_worktree`). Never an expression. |
@@ -95,10 +95,13 @@ acquires.
 
 ### 3.1 `workflow` step
 
-**Execution model.** `workflow: <name>` names one of the five workflows and must resolve in
-`aidw.stage_registry.DEFAULTS`; the registry's names are `prompt`, `implement`, `review`, `fix`
-and `approve`, so `approve` — the behaviour behind the `aidw approve-followups` command — is the
-key a chain declares, not the command spelling. `args:` supplies that workflow's keyword
+**Execution model.** `workflow: <name>` names one of the five **chain-dispatchable** workflows
+and must resolve in `aidw.stage_registry.DEFAULTS`; the chain-dispatchable names are `prompt`,
+`implement`, `review`, `fix` and `approve`, so `approve` — the behaviour behind the
+`aidw approve-followups` command — is the key a chain declares, not the command spelling. The
+registry names a sixth workflow, `preflight`, which a chain refuses at load with its reason: it
+opens a PR a human merges before the task runs, and a chain holds no step that waits for a merge
+(docs/specs/04-workflows.md §8.8). `args:` supplies that workflow's keyword
 arguments, validated against its `run()` signature (§4.2). The step is exactly one workflow run: the workflow keeps
 its own preflight, plan, gates, run state, `--resume` behaviour and per-worktree run lock, and
 the chain adds no worktree lock and no stage of its own.
@@ -126,13 +129,18 @@ a `workflow` step's `args:` seat is owned by kind, never by this seat: its form 
 rows and its `<step>.output` membership kinds are §3.3's, each on the same `args` seat. The
 four `gates` rows are the same split: §7.2 states the closed gate set and the three policy
 values, §7.3 the protected-gate rule, and this step type's `gates` seat is where each is
-refused (07-C5.3) — one `Issue` per offending gate, never one naming two.
+refused (07-C5.3) — one `Issue` per offending gate, never one naming two. The
+`not chain-dispatchable` row is 07-C8.4's: `stage_registry.DEFAULTS` names six workflows and a
+chain may dispatch five, so the sixth (`preflight`) is refused here with the reason a reader
+needs — it opens a PR a human merges before the task runs, and a chain holds no step that waits
+for a merge (docs/specs/04-workflows.md §8.8).
 
 | rule | seat | exit | pinned by |
 |---|---|---|---|
 | must be a non-empty string, got | `chains.<chain>.steps[i].id` | 2 | `_parse_step`; `test_step_ids_are_required_and_unique_within_their_chain` |
 | is declared more than once in | `chains.<chain>.steps[i].id` | 2 | `_parse_step`; `test_step_ids_are_required_and_unique_within_their_chain` |
 | must name a registered workflow | `chains.<chain>.steps[i].workflow` | 2 | `_parse_workflow`; `test_a_workflow_names_a_stage_registry_key_not_the_command_spelling` |
+| is not chain-dispatchable | `chains.<chain>.steps[i].workflow` | 2 | `_parse_workflow` (`NON_CHAIN_WORKFLOWS`); `test_workflow_preflight_is_refused_at_load_naming_the_reason` |
 | must be a mapping of workflow keyword arguments, got | `chains.<chain>.steps[i].args` | 2 | `_parse_args`; `test_unknown_keys_are_refused_at_every_level` |
 | `args` key `approve_all` is refused — the four gate parameters | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_a_gate_parameter_review_does_not_declare_is_still_refused` |
 | `args` key `repo` is refused — `repo` is engine-supplied | `chains.<chain>.steps[i].args.<key>` | 2 | `_check_args_keys`; `test_each_engine_supplied_arg_is_refused_in_its_own_issue` |

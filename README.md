@@ -268,8 +268,8 @@ before anything is authored: a `Verdict:` (`READY` / `NEEDS A DECISION FIRST` / 
 numbered decision per seam the entry leaves open — its options, a recommended default, the
 `path:Symbol` it changes and each option's cost — and a coverage section that reproduces the
 entry's `Done when` block, fragment by fragment, behind those decisions. An absent or unreadable
-report refuses exit 2 naming the path and the report's producer (`pi -p` over
-`.pi/prompts/task-preflight.md`), a report AIDT cannot read mechanically and `BLOCKED` refuse
+report refuses exit 2 naming the path and the report's producer (`aidw preflight`), a
+report AIDT cannot read mechanically and `BLOCKED` refuse
 exit 3 with every defect listed, `NEEDS A DECISION FIRST` refuses exit 2, and `READY` continues
 to the author. The rung writes nothing, moves nothing and invokes no Pi; the run commits the
 reviewed prompt only, and a stale report is repaired or replaced in its own PR before a re-run
@@ -748,6 +748,7 @@ file reaches outside the toolkit root, so a workflow cannot die at Pi-invocation
 
 ```text
 aidw doctor
+aidw preflight <phase> <epic> <task> [--dry-run] [--resume] [--strict]
 aidw prompt    <phase> <epic> <task> [--dry-run] [--require-approval] [--yes] [--strict]
               [--gate-default approve|deny] [--skip-gates ...] [--deny-gates ...]
 aidw implement <task-prompt-path> [--resume] [--from <stage>] [--pr <n>] [--parallel]

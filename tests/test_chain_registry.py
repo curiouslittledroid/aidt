@@ -1291,9 +1291,15 @@ def test_the_four_gate_names_are_pinned_against_the_workflows_own_constants() ->
 # --------------------------------------------------------------------------- #
 
 
-def test_the_injected_mapping_covers_every_registered_workflow() -> None:
-    """The fixture is the registry: five modules, keyed as a chain declares them."""
-    assert set(WORKFLOWS) == set(DEFAULTS)
+def test_the_injected_mapping_covers_every_chain_dispatchable_workflow() -> None:
+    """The fixture is the registry minus `preflight`: five modules, keyed as a chain does.
+
+    07-C8.4 added a sixth ``stage_registry.DEFAULTS`` name and deliberately kept the chain
+    layer five-wide (docs/specs/04-workflows.md §8.8, ``chain-contract.md`` §3.1): a chain
+    holds no step that waits for a merge, so ``preflight`` is refused at load rather than
+    dispatched. The mapping is therefore the registry **minus** that one name.
+    """
+    assert set(WORKFLOWS) == set(DEFAULTS) - {"preflight"}
     assert all(callable(module.run) for module in WORKFLOWS.values())
 
 
@@ -2064,7 +2070,10 @@ def _random_chain(rng: random.Random) -> dict[str, Any]:
                 | ({"on_unmet": rng.choice(ON_UNMET)} if rng.random() < 0.5 else {})
             ]
         if step_type == "workflow":
-            workflow = rng.choice(sorted(DEFAULTS))
+            # Only a chain-dispatchable name: `preflight` is a registry name a chain
+            # refuses at load (07-C8.4), so generating it would break the "valid block
+            # loads with zero issues" invariant for the wrong reason.
+            workflow = rng.choice(sorted(WORKFLOWS))
             step["workflow"] = workflow
             if rng.random() < 0.6:
                 # Only keys `workflow.run()` accepts (C3.2, §4.2) — a token value or a
@@ -2191,7 +2200,9 @@ def test_the_shared_mapping_is_the_five_registry_modules() -> None:
     nothing else; read-only, so no consumer can swap one out from under another.
     """
     assert dict(chain_wiring.WORKFLOWS) == WORKFLOWS
-    assert set(chain_wiring.WORKFLOWS) == set(DEFAULTS)
+    # Six registry names, five chain-dispatchable (07-C8.4): `preflight` is the sixth
+    # `DEFAULTS` key and is never a chain step (docs/specs/04-workflows.md §8.8).
+    assert set(chain_wiring.WORKFLOWS) == set(DEFAULTS) - {"preflight"}
     assert len(chain_wiring.WORKFLOWS) == 5
     for name, module in chain_wiring.WORKFLOWS.items():
         assert callable(module.run), name

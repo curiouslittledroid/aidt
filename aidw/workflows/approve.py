@@ -52,7 +52,7 @@ from aidw.state import (
     utcnow_iso,
 )
 from aidw.target_config import ResolvedConfig, config_identity
-from aidw.workflows.preflight import run_preflight
+from aidw.workflows.ladder import run_preflight
 
 GATE = "approve-followups"
 STAGE = "approve-review-followups"

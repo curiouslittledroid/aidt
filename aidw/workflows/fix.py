@@ -143,7 +143,7 @@ from aidw.workflows.implement import (
     settle_roadmap_tick,
     worktree_add_command,
 )
-from aidw.workflows.preflight import run_preflight
+from aidw.workflows.ladder import run_preflight
 
 GATE_FOLLOWUPS = "approve-followups"
 GATE_FIX_PR = "approve-fix-pr"

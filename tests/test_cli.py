@@ -2972,6 +2972,7 @@ def test_prompts_rejects_an_unknown_action_before_resolving_a_target() -> None:
 SUBCOMMANDS = (
     "version",
     "doctor",
+    "preflight",
     "prompt",
     "implement",
     "review",

@@ -9,6 +9,7 @@ The workflow groups in scope:
 
 | Group | Command | Stages |
 |---|---|---|
+| Planning preflight report | `aidw preflight` | P0 preflight, on its own `<phase>-<task>-preflight` branch and PR (no gate: the merged PR is the approval) |
 | Task prompt generation + review | `aidw prompt` | author (P1) + bounded review/fix loop (P2, P2 fixes, reconcile) |
 | Implementation + PR | `aidw implement` | I1–I9: implement, test, traceability (repo-optional), architecture (repo-optional), record, summarize, integration-test guide, roadmap tick, publish |
 | Code review + issue creation | `aidw review` | R1 code review, R2 publish findings as GitHub issues |
@@ -115,7 +116,7 @@ Nothing generated is written inside the **toolkit** repo or inside a **target** 
 aidt/                          # repo root; holds every AI developer tool
 ├── aidw/                      # the importable package (CLI: aidw) — see §4
 │   ├── aidw                   # executable entry point (thin shim -> cli:main)
-│   └── workflows/             # prompt.py, implement.py, review.py, fix.py, approve.py
+│   └── workflows/             # prompt.py, preflight.py, implement.py, review.py, fix.py, approve.py (plus ladder.py, citations.py)
 ├── prompts/                   # toolkit DEFAULT prompts (+ scripts/review-followup/)
 ├── agent-configs/             # default agent configs (a target may shadow them, §5.1)
 ├── agents/                    # default per-agent AGENTS.md / SYSTEM.md fragments
