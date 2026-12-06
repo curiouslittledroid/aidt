@@ -1678,6 +1678,9 @@ CONFIG_LEAF_PATHS = (
     "schema_version",
     "requires_toolkit",
     "max_revisions",
+    # 07-C8.3 (docs/specs/08-decisions.md §17 Z80): a resolved boolean, so it is a leaf of
+    # `aidw config show` and of `config_hash` like `max_revisions`.
+    "require_preflight",
     "repo.base_branch",
     "repo.branch_pattern",
     "paths.roadmap_dir",
@@ -1848,6 +1851,8 @@ def test_config_show_human_single_checkout(tmp_path: Path, monkeypatch) -> None:
     assert [line.split(":", 1)[0] for line in leaf_lines] == list(CONFIG_LEAF_PATHS)
     by_path = {line.split(":", 1)[0]: line for line in leaf_lines}
     assert by_path["max_revisions"] == "max_revisions: 3 (default)"
+    # 07-C8.3: a resolved boolean with a toolkit default — `false`, not `unset`.
+    assert by_path["require_preflight"] == "require_preflight: False (default)"
     # E3.4: a no-config repo reports the Mythical Forge layout as ``default``.
     for path, value in CONFIG_DEFAULT_LEAVES.items():
         assert by_path[path] == f"{path}: {value} (default)", path
@@ -1855,7 +1860,8 @@ def test_config_show_human_single_checkout(tmp_path: Path, monkeypatch) -> None:
     for path in CONFIG_UNSET_LEAVES:
         assert by_path[path] == f"{path}: unset", path
     assert set(CONFIG_DEFAULT_LEAVES) | set(CONFIG_UNSET_LEAVES) | {
-        "max_revisions"
+        "max_revisions",
+        "require_preflight",
     } == set(CONFIG_LEAF_PATHS)
 
 
@@ -1875,6 +1881,11 @@ def test_config_show_json_single_checkout(tmp_path: Path, monkeypatch) -> None:
     # The ``config`` section is the flat dotted-path dump, not a nested §3.4 shape.
     assert list(payload["config"]) == list(CONFIG_LEAF_PATHS)
     assert payload["config"]["max_revisions"] == {"value": 3, "source": "default"}
+    # 07-C8.3: the opt-in rung's toolkit default, resolved rather than unset.
+    assert payload["config"]["require_preflight"] == {
+        "value": False,
+        "source": "default",
+    }
     # E3.4: the eight §3.4 leaves resolve as ``default`` with the Mythical Forge values.
     for path, value in CONFIG_DEFAULT_LEAVES.items():
         assert payload["config"][path] == {"value": value, "source": "default"}, path

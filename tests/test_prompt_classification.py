@@ -109,17 +109,18 @@ BUCKET_PRODUCT = (*BUCKET_RETAINED, *BUCKET_MOVED)
 #: them. Class (iv) is their own row: `update-roadmap.md` is H3.1's core `I7` stage,
 #: `summarize-implementation-results.md` is X1.1's core `I8` stage,
 #: `write-integration-test-guide.md` is X1.2's core `I9` stage, `fix-commit.md` is
-#: 05-P1.1's core `F5 commit-and-push` stage and `preflight.md` is 07-C8.2's core `P0`
-#: preflight stage — all new toolkit defaults that are none of "ship as-is", "neutralised
-#: in E7.2" or "retained from (iii)" — back-dating any of them into one of those would
-#: misstate its provenance.
+#: 05-P1.1's core `F5 commit-and-push` stage and `preflight.md` shipped with 07-C8.2's `P0`
+#: stage (retired as a stage by 07-C8.3, kept as a prompt C8.4 re-renders) — all new toolkit
+#: defaults that are none of "ship as-is", "neutralised in E7.2" or "retained from (iii)" —
+#: back-dating any of them into one of those would misstate its provenance.
 POST_CUTOVER = (
     "update-roadmap.md",
     "summarize-implementation-results.md",
     "write-integration-test-guide.md",
     "fix-commit.md",
-    # 07-C8.2's core `P0` preflight stage (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61). A post-cutover addition like
-    # the three above — never back-dated into one of §4.2's buckets.
+    # Shipped with 07-C8.2's `P0` stage and retained by 07-C8.3, which retired the stage and
+    # kept the prompt (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80). A
+    # post-cutover addition like the three above — never back-dated into a §4.2 bucket.
     "preflight.md",
 )
 

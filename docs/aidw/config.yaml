@@ -11,6 +11,9 @@
 # keep this repo's defaults, so `Design N` resolves against the root `design.md`.
 schema_version: 2
 
+# 07-C8.3: roadmap tasks are preflighted as committed reports; `aidw prompt` requires one.
+require_preflight: true
+
 chains:
   # `aidw prompt` for a roadmap task, then `aidw implement` on the prompt it authored.
   task-to-pr:

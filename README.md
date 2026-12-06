@@ -260,18 +260,20 @@ branch without those preconditions.
 The generated prompt lands in the target repo's task-prompts directory,
 `docs/task-prompts/<phase>-<task>-prompt.md` by default (`paths.task_prompts_dir`).
 
-Before anything is authored, the `P0 preflight` stage reads the roadmap entry plus every spec
-section it cites and writes `<implementation_results_dir>/<phase>-<task>/preflight-report.md`: a
-`Verdict:` (`READY` / `NEEDS A DECISION FIRST` / `BLOCKED`), one numbered decision per seam the
-entry leaves open — its options, a recommended default, the `path:Symbol` it changes and each
-option's cost — and a coverage section that reproduces the entry's `Done when` block, fragment by
-fragment, behind those decisions. A `NEEDS A DECISION FIRST` verdict refuses to author (exit 2,
-naming the report), `BLOCKED` refuses exit 3, and a report AIDT cannot read mechanically refuses
-exit 3 with every defect listed; on `READY` the report moves into the task worktree and is
-committed with the reviewed prompt, and a move that cannot happen blocks the run at exit 3
-rather than commit a prompt without it (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61). The report stays uncommitted in
-the control worktree on every refusal — it is regenerable, so remove a stale one before
-re-running.
+The **planning preflight is not a stage**: its report is settled evidence a human produces and
+commits in its own PR. With `require_preflight: true` in the target's `aidw/config.yaml`
+(07-C8.3; `false` by default), `aidw prompt` reads
+`<implementation_results_dir>/<phase>-<task>/preflight-report.md` from the control worktree
+before anything is authored: a `Verdict:` (`READY` / `NEEDS A DECISION FIRST` / `BLOCKED`), one
+numbered decision per seam the entry leaves open — its options, a recommended default, the
+`path:Symbol` it changes and each option's cost — and a coverage section that reproduces the
+entry's `Done when` block, fragment by fragment, behind those decisions. An absent or unreadable
+report refuses exit 2 naming the path and the report's producer (`pi -p` over
+`.pi/prompts/task-preflight.md`), a report AIDT cannot read mechanically and `BLOCKED` refuse
+exit 3 with every defect listed, `NEEDS A DECISION FIRST` refuses exit 2, and `READY` continues
+to the author. The rung writes nothing, moves nothing and invokes no Pi; the run commits the
+reviewed prompt only, and a stale report is repaired or replaced in its own PR before a re-run
+(docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80).
 
 A prompt whose cited sources leave an owner decision open carries a named
 **`Open decisions (blocking)`** section instead of a guess — the decision, its options and a

@@ -216,6 +216,9 @@ TOP_LEVEL_CONFIG_KEYS = {
     "schema_version",
     "requires_toolkit",
     "max_revisions",
+    # 07-C8.3 (docs/specs/08-decisions.md §17 Z80): the opt-in preflight rung, a resolved boolean
+    # (toolkit default `false`) rather than a declared-only lever.
+    "require_preflight",
     "gates_heading",
     "repo",
     "paths",
@@ -1710,6 +1713,8 @@ def test_schema_version_only_config_resolves_the_mythical_forge_layout() -> None
         "schema_version",
         "requires_toolkit",
         "max_revisions",
+        # 07-C8.3: the toolkit default `false`, resolved like every other seeded leaf.
+        "require_preflight",
         * (path for path, _ in MYTHICAL_FORGE_LAYOUT),
         "paths.agent_configs_dir",
         "paths.specs_dir",
@@ -4210,7 +4215,9 @@ def test_this_repos_chains_are_the_example_chains_plus_the_codegraph_index_step(
         (REPO_ROOT / "chains.example.yaml").read_text(encoding="utf-8")
     )
 
-    assert set(document) == {"schema_version", "chains"}
+    # 07-C8.3 adds the repo's own `require_preflight: true` opt-in beside the v2 header.
+    assert set(document) == {"schema_version", "require_preflight", "chains"}
+    assert document["require_preflight"] is True
     assert document["schema_version"] == 2
 
     chains = copy.deepcopy(document["chains"])
@@ -4242,3 +4249,193 @@ def test_this_repos_conventions_file_is_the_relocated_one_with_no_decoy() -> Non
     """
     assert (REPO_AIDW_DIR / "conventions.md").is_file()
     assert not (REPO_ROOT / "aidw" / "conventions.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# 07-C8.3: `require_preflight` — the opt-in preflight rung's resolved boolean
+# ---------------------------------------------------------------------------
+
+#: The key's one spelling, so a rename fails every assertion below.
+PREFLIGHT_KEY = "require_preflight"
+
+
+def test_require_preflight_defaults_to_false_and_resolves_default(tmp_path: Path) -> None:
+    """Default `false`, **resolved** (never `unset`) — a repo that says nothing keeps today."""
+    config = _load(tmp_path, {"schema_version": 1})
+
+    assert config.issues == []
+    # The loader injects nothing: absent is `None`, and `to_dict` does not add the key.
+    assert config.require_preflight is None
+    assert config.to_dict() == {"schema_version": 1}
+
+    resolved = resolve_config(config)
+    assert resolved[PREFLIGHT_KEY].value is False
+    assert resolved[PREFLIGHT_KEY].source == SOURCE_DEFAULT
+
+
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
+def test_require_preflight_resolves_a_declared_bool_as_config(
+    tmp_path: Path, value: bool
+) -> None:
+    """Both declared values survive the round-trip and resolve with `config` provenance."""
+    config = _load(tmp_path, {"schema_version": 1, PREFLIGHT_KEY: value})
+
+    assert config.issues == []
+    assert config.require_preflight is value
+    assert config.to_dict() == {"schema_version": 1, PREFLIGHT_KEY: value}
+
+    resolved = resolve_config(config)
+    assert resolved[PREFLIGHT_KEY].value is value
+    assert resolved[PREFLIGHT_KEY].source == SOURCE_CONFIG
+
+
+def test_a_declared_false_fingerprints_apart_from_the_default(tmp_path: Path) -> None:
+    """`config_hash` carries provenance, so declared `false` ≠ default `false` (and ≠ true)."""
+    default = resolve_config(_load(tmp_path / "default", {"schema_version": 1}))
+    declared_false = resolve_config(
+        _load(tmp_path / "false", {"schema_version": 1, PREFLIGHT_KEY: False})
+    )
+    declared_true = resolve_config(
+        _load(tmp_path / "true", {"schema_version": 1, PREFLIGHT_KEY: True})
+    )
+
+    # Same value, different source: the declared key is a config decision, not a default.
+    assert default[PREFLIGHT_KEY].value == declared_false[PREFLIGHT_KEY].value is False
+    assert default[PREFLIGHT_KEY].source == SOURCE_DEFAULT
+    assert declared_false[PREFLIGHT_KEY].source == SOURCE_CONFIG
+    # The leaf reaches `config_hash`, so the three resolution states are three fingerprints.
+    identities = {
+        config_identity(default),
+        config_identity(declared_false),
+        config_identity(declared_true),
+    }
+    assert len(identities) == 3
+
+
+@pytest.mark.parametrize(
+    ("declaration", "type_name"),
+    [
+        (f"{PREFLIGHT_KEY}: yes-ish", "str"),
+        (f"{PREFLIGHT_KEY}: 1", "int"),
+        (f"{PREFLIGHT_KEY}:", "null"),
+    ],
+    ids=["string", "integer", "bare-null"],
+)
+def test_a_non_boolean_require_preflight_is_one_error_and_drops_the_value(
+    tmp_path: Path, declaration: str, type_name: str
+) -> None:
+    """The neighbouring keys' non-boolean refusal, naming the field and the type."""
+    config = load_target_config(
+        _write_text(tmp_path, f"schema_version: 1\n{declaration}\n")
+    )
+
+    errors = [issue for issue in config.issues if issue.level == ERROR]
+    assert len(errors) == 1
+    assert errors[0].message == (
+        f"`{PREFLIGHT_KEY}` must be a boolean, got {type_name}"
+    )
+    # A refused value is dropped (declared `false` and refused must stay distinct): the
+    # resolved leaf falls back to the toolkit default rather than a half-read flag.
+    assert config.require_preflight is None
+    assert PREFLIGHT_KEY not in config.to_dict()
+    resolved = resolve_config(config)
+    assert resolved[PREFLIGHT_KEY].value is False
+    assert resolved[PREFLIGHT_KEY].source == SOURCE_DEFAULT
+
+
+#: Pinned seed and run count for the `require_preflight` sweep (pytest only, no `hypothesis`
+#: — the repo's convention: a fixed, reproducible sample with no shrinking).
+PREFLIGHT_PROPERTY_SEED = 20261206
+PREFLIGHT_PROPERTY_RUNS = 32
+
+#: Declared-value samples: the two accepted values, three rejected shapes, and "absent".
+_PREFLIGHT_VALUE_SAMPLES: tuple[Any, ...] = (True, False, "true", 0, None)
+
+
+def _random_preflight_case(rng: random.Random) -> dict[str, Any]:
+    """One generated declaration: an optional value for the key."""
+    declaration: dict[str, Any] = {"schema_version": 1}
+    if rng.random() < 0.7:
+        declaration[PREFLIGHT_KEY] = rng.choice(_PREFLIGHT_VALUE_SAMPLES)
+    return declaration
+
+
+def test_require_preflight_property(tmp_path: Path) -> None:
+    """Seeded property run (seed/numRuns pinned above) over generated declarations.
+
+    Invariants, per sample: the wrong-type refusal fires exactly when the key is declared and
+    not a ``bool``; the stored field is the declared bool and ``None`` otherwise (absent *and*
+    refused collapse to ``None``); ``to_dict`` carries the key exactly when a bool was stored;
+    the resolved leaf is the declared bool with source ``config``, or the toolkit default
+    ``False`` with source ``default``; the three resolution states have three ``config_hash``
+    values; the input is unmutated; and a second load agrees with the first.
+    """
+    rng = random.Random(PREFLIGHT_PROPERTY_SEED)
+
+    # Provenance is part of the identity: the three resolution states are three fingerprints
+    # apart, checked once because the value is the same for every sample.
+    fingerprints = {
+        config_identity(
+            resolve_config(
+                load_target_config(
+                    _write_config(
+                        tmp_path / f"state-{sample}",
+                        {"schema_version": 1, PREFLIGHT_KEY: sample},
+                    )
+                )
+            )
+        )
+        for sample in (True, False)
+    } | {
+        config_identity(
+            resolve_config(_load(tmp_path / "state-default", {"schema_version": 1}))
+        )
+    }
+    assert len(fingerprints) == 3
+
+    for index in range(PREFLIGHT_PROPERTY_RUNS):
+        declaration = _random_preflight_case(rng)
+        before = copy.deepcopy(declaration)
+        case_dir = tmp_path / f"case-{index}"
+
+        declared = load_target_config(_write_config(case_dir, declaration))
+
+        declared_key = PREFLIGHT_KEY in declaration
+        value = declaration.get(PREFLIGHT_KEY)
+        value_is_bool = isinstance(value, bool)
+        type_errors = [
+            issue
+            for issue in declared.issues
+            if issue.level == ERROR and f"`{PREFLIGHT_KEY}`" in issue.message
+        ]
+        assert len(type_errors) == int(declared_key and not value_is_bool), declaration
+        if type_errors:
+            expected_type = {
+                type(None): "null",
+                bool: "bool",
+                int: "int",
+                str: "str",
+            }[type(value)]
+            assert type_errors[0].message == (
+                f"`{PREFLIGHT_KEY}` must be a boolean, got {expected_type}"
+            ), declaration
+
+        assert declared.require_preflight is (value if value_is_bool else None)
+        dumped = declared.to_dict()
+        assert (PREFLIGHT_KEY in dumped) is (declared_key and value_is_bool)
+
+        resolved = resolve_config(declared)
+        entry = resolved[PREFLIGHT_KEY]
+        assert entry.is_set
+        if declared_key and value_is_bool:
+            assert entry.value is value
+            assert entry.source == SOURCE_CONFIG
+        else:
+            assert entry.value is False
+            assert entry.source == SOURCE_DEFAULT
+
+        assert declaration == before
+        again = load_target_config(_write_config(case_dir / "again", declaration))
+        assert [(issue.level, issue.message) for issue in again.issues] == [
+            (issue.level, issue.message) for issue in declared.issues
+        ]

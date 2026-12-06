@@ -43,7 +43,6 @@ rendered with the run's fields.
 
 | Id | Kind | Workflows |
 |---|---|---|
-| `P0` | core | `prompt` |
 | `P1` | core | `prompt` |
 | `P2` | loop-internal | `prompt` |
 | `P2-fix-blocking` | loop-internal | `prompt` |
@@ -132,30 +131,27 @@ Three prompts serve more than one stage for the same reason — the behaviour *i
 ## `aidw prompt` — author and review a task prompt
 
 Resolves one roadmap entry to a task prompt and reviews it to a verdict, with a bounded rework
-loop. The preflight ladder and branch setup are AIDT (Python), the preflight report's move and the
-reviewed prompt's commit are AIDT after the loop — **none of those is a stage**; the one stage that
-is not part of the loop is `P0`.
+loop. The preflight ladder (including the committed preflight report's check) and branch setup
+are AIDT (Python), as is the reviewed prompt's commit after the loop — **none of those is a
+stage**; the only stages are the author and the review loop.
 
 ```text
 preflight (control worktree on the base branch, clean tree; predecessor check;
-           cited-spec-section check; fetch)
-  → P0 preflight                       preflight   (verdict: preflight-report.md)
-     refused: NEEDS A DECISION FIRST (exit 2) / BLOCKED (exit 3) / report defect (exit 3)
-  Python: create/reuse the task worktree for the derived branch, then move the READY report into it
-          (a move that fails blocks, exit 3: no author, no commit)
+           cited-spec-section check; when `require_preflight` is true, the committed
+           preflight-report.md is read and its verdict acted on — see below; fetch)
+  Python: create/reuse the task worktree for the derived branch
   → P1 task-prompt                     task-author
   → P2 task-review-1..N                task-reviewer   (verdict)
   ⟳  if Request changes:               P2-fix-* + task-review-reconcile-N  (task-fixer)
                                        then P2 again; fixes only while budget remains
   ◇  approve-task-prompt               optional, off unless --require-approval
-  Python: commit the reviewed prompt and its preflight report in the task worktree
+  Python: commit the reviewed prompt in the task worktree
 ```
 
 ### `prompt` — stage inventory
 
 | Id | Runtime name | Agent | Prompt | Variables | Runs when | Context |
 |---|---|---|---|---|---|---|
-| `P0` | `preflight` | `preflight` | `preflight.md` | `{phase}`, `{epic}`, `{task}` | — | — |
 | `P1` | `task-prompt` | `task-author` | `task-prompt.md` | `{phase}`, `{epic}`, `{task}` | — | — |
 | `P2` | `task-review-{iteration}` | `task-reviewer` | `task-review.md` | `{rel}` | — | `delta brief` |
 | `P2-fix-blocking` | `task-review-fixes-{iteration}-{index}` | `task-fixer` | `task-review-fixes.md` | `{rel}` | `blocking` | — |
@@ -165,24 +161,9 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
 
 ### What each stage does
 
-- **`P0` preflight** — runs in the **control** worktree, at the end of the preflight ladder (after
-  the free checks and the `origin` fetch, before branch setup), reads the entry and every spec
-  section it cites, and writes `<implementation_results_dir>/<phase>-<task>/preflight-report.md`.
-  The report enumerates every seam the entry's `Done when` implies while the cited spec leaves it
-  undefined — each a numbered decision with its options, a recommended default, the
-  `path:Symbol` pin it changes and each option's cost — and its coverage section reproduces the
-  `Done when` block verbatim behind one disposition per fragment (`decision <n>`, `cited <label>`
-  or `entry`). Its bare `Verdict:` line is one of `READY`, `NEEDS A DECISION FIRST` or `BLOCKED`.
-  AIDT validates the report before acting on it: a malformed verdict line, a decision missing a
-  field, or coverage that does not reproduce the block is exit 3 naming the report and every
-  defect; `NEEDS A DECISION FIRST` is exit 2 (the same code `aidw implement` uses for a prompt
-  that still carries `## Open decisions (blocking)`), `BLOCKED` is exit 3, and both happen before
-  any branch, run record or prompt file exists. On `READY` the report moves into the task
-  worktree and is committed with the reviewed prompt; a move that cannot happen blocks the run
-  (exit 3, the report left in the control worktree, nothing committed) rather than author a
-  prompt without the decisions the report settled. A `--dry-run` plans `P0` and writes nothing.
 - **`P1` task-prompt** — reads the roadmap entry and the spec sections it cites, checks
-  feasibility, and writes `<task_prompts_dir>/<phase>-<task>-prompt.md`. When authoring cannot
+  feasibility, reads the entry's committed `preflight-report.md` (when `require_preflight` is
+  true), and writes `<task_prompts_dir>/<phase>-<task>-prompt.md`. When authoring cannot
   proceed it reports `blocked: <reason>` as its first line and changes nothing; the stage itself
   still `succeeded` (it exited 0 with a valid report) and the **run** is blocked. AIDT measures
   the result against the conciseness budget (80–120 lines, <15 KB) and warns, refusing under
@@ -216,10 +197,13 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
   of the blocking findings carry no parsed `Verdict on this finding:` line, which separates a
   reviewer the parser did not read from one that contradicted itself.
 
-Ends: `READY` from `P0` → author. `NEEDS A DECISION FIRST` → exit 2 naming the report, before
-any branch or run record; `BLOCKED` → exit 3; a report that does not pass `aidw`'s completeness
-check → exit 3 naming every defect; all three leave the report uncommitted in the control
-worktree for the operator, who removes it before re-running. `Approve` → commit and exit 0.
+Ends: the preflight report rung (`_phase_base`, gated on the resolved `require_preflight`) →
+`READY` continues to the author; absent or unreadable → exit 2 naming the report path and its
+human-run producer; a report that does not pass `aidw`'s completeness check → exit 3 naming
+every defect; `NEEDS A DECISION FIRST` → exit 2 naming the report; `BLOCKED` → exit 3. All four
+happen before any branch, worktree, run record or prompt file exists, and none of them writes,
+moves or commits the report — it is committed evidence from its own PR. `Approve` → commit and
+exit 0.
 Residual `Request changes` after the **terminal** review →
 run `blocked` (exit 3), the gate recorded `denied` with mechanism `review-loop`, findings printed
 for a human. `Blocked` verdict → the same exit-3 outcome with its own message. A `spec-gap`

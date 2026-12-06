@@ -44,8 +44,10 @@ Dependency direction (EXTRACTION.md §3.5, task E4.1's trap list):
   config.
 
 Stage-id vocabulary (R6 — ids are *retained*, never renamed to the semantic
-``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P0``,
-``P1``, ``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). Two different fields are
+``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P1``,
+``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). 07-C8.3 retired ``P0``: the
+planning preflight is committed evidence read by a Python rung, never a stage
+(docs/specs/08-decisions.md §17 Z80), so its id left the vocabulary with it. Two different fields are
 kept apart on purpose — ``id`` is the retained key (``"I1"``) and ``name`` is the runtime
 stage name (``"impliment-task"``), which is what ``state.json`` and the run artifacts key
 on. §3.4's ``author``/``review``/... ids illustrate the *schema shape* only.
@@ -149,7 +151,6 @@ STAGE_IDS = frozenset(
         "I7",
         "I8",
         "I9",
-        "P0",
         "P1",
         "P2",
         "R1",
@@ -746,24 +747,13 @@ _IMPLEMENT = WorkflowDefinition(
 _PROMPT = WorkflowDefinition(
     name="prompt",
     stages=(
-        # 07-C8.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61): the **preflight** stage is the planning side's
-        # half of Z59's "an unanswered owner decision is a blocked task". It runs as a
-        # core stage before the author, in the **control** worktree (the workflow invokes
-        # it before branch setup, so no run record exists — see
-        # ``aidw.workflows.prompt._phase_preflight_stage``), reads the roadmap entry plus
-        # every spec section it cites, and writes
-        # ``<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md``. Its
-        # id is ``P0`` (prompt-fixed: the entry left it open) and its runtime name and
-        # agent are both ``preflight`` — deliberately distinct from
-        # ``aidw.workflows.preflight`` (Z23(b)'s shared config ladder), which is Python,
-        # not a stage.
-        StageDefinition(
-            "P0",
-            "preflight",
-            "preflight",
-            "preflight.md",
-            ("{phase}", "{epic}", "{task}"),
-        ),
+        # 07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80): the
+        # planning preflight is **not** a stage. It is committed evidence a human produces
+        # with the `task-preflight.md` diagnostic, and the prompt workflow's free-check
+        # ladder reads it (``aidw.workflows.prompt._phase_base``, gated on the resolved
+        # `require_preflight`) — a local, zero-Pi rung. 07-C8.2 had shipped it as ``P0``;
+        # that stage, its prompt invocation and its report move are gone, so the static half
+        # is the author alone.
         StageDefinition(
             "P1",
             "task-prompt",

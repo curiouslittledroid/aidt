@@ -347,7 +347,7 @@ def test_i4_carries_paths_changed_and_its_architecture_default() -> None:
 def test_retained_stage_ids_are_the_vocabulary() -> None:
     """R6: ids are retained. §3.4's `author`/`review`/`implement` example ids are not."""
     assert registry.STAGE_IDS == frozenset(
-        {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "P0", "P1",
+        {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "P1",
          "P2", "R1", "R2", "F1", "F2", "F3", "F4", "F5", "A1"}
     )
     for workflow in ("implement", "review", "approve"):
@@ -374,10 +374,9 @@ def test_retained_stage_ids_are_the_vocabulary() -> None:
 def test_prompt_loop_reproduces_todays_run_loop_order() -> None:
     stages = _prompt_stages(_batch("round 1"), _batch("round 2"))
 
-    # 07-C8.2's `P0` preflight is the static half's first stage: it runs before the run
-    # record exists, ahead of the author, and outside the review loop.
+    # 07-C8.3: the planning preflight is committed evidence read by a Python rung, so the
+    # static half is the author alone — the expansion opens with `P1`.
     assert [stage.name for stage in stages] == [
-        "preflight",
         "task-prompt",
         "task-review-1",
         "task-review-fixes-1-1",
@@ -400,11 +399,7 @@ def test_prompt_loop_reproduces_todays_run_loop_order() -> None:
 def test_prompt_loop_agents_prompts_and_variables_per_stage() -> None:
     """A reconcile stage on the wrong agent must fail this, not just a name assertion."""
     stages = _prompt_stages(_batch("round 1"), _batch("round 2"))
-    preflight, author, *rest = stages
-    assert (preflight.id, preflight.name, preflight.agent, preflight.prompt_file) == (
-        "P0", "preflight", "preflight", "preflight.md"
-    )
-    assert preflight.variables == ("00", "E4", "E4.1")
+    author, *rest = stages
     assert (author.id, author.name, author.agent, author.prompt_file) == (
         "P1", "task-prompt", "task-author", "task-prompt.md"
     )
@@ -456,21 +451,17 @@ def test_prompt_round_one_is_unprimed_and_later_rounds_carry_the_delta_brief() -
 def test_prompt_approving_first_round_plans_author_and_one_review() -> None:
     stages = _prompt_stages()
     assert [stage.name for stage in stages] == [
-        "preflight",
         "task-prompt",
         "task-review-1",
     ]
-    assert stages[2].brief == ""
+    assert stages[1].brief == ""
 
 
 def test_prompt_unparseable_review_expands_to_one_fallback_stage() -> None:
     stages = _prompt_stages(
         _batch("the whole review text", blocking=(), could_fix=(), unparseable=True)
     )
-    # 07-C8.2's `P0` preflight is the static half's first stage: it runs before the run
-    # record exists, ahead of the author, and outside the review loop.
     assert [stage.name for stage in stages] == [
-        "preflight",
         "task-prompt",
         "task-review-1",
         "task-review-fixes-1",
@@ -478,7 +469,7 @@ def test_prompt_unparseable_review_expands_to_one_fallback_stage() -> None:
         "task-review-2",
     ]
     assert not any("task-review-fixes-1-" in stage.name for stage in stages)
-    fallback = stages[3]
+    fallback = stages[2]
     assert fallback.id == registry.PROMPT_FIX_FALLBACK
     assert fallback.agent == "task-fixer"
     assert fallback.prompt_file == "task-review-fixes.md"
@@ -492,7 +483,7 @@ def test_prompt_parsed_batch_with_only_blocking_findings_has_no_combined_stage()
     fixes = [stage.name for stage in stages if stage.name.startswith("task-review-fixes")]
     assert fixes == ["task-review-fixes-1-1"]
     # `total` counts the stages of the batch, so a single finding is "1 of 1".
-    assert stages[3].extra.startswith("## Review finding 1 of 1 to address")
+    assert stages[2].extra.startswith("## Review finding 1 of 1 to address")
 
 
 def test_prompt_loop_fails_closed_beyond_the_revision_budget() -> None:
@@ -1409,8 +1400,7 @@ def test_expansion_does_no_io(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "read_text", _explode)
     monkeypatch.setattr(Path, "write_text", _explode)
     stages = _prompt_stages(_batch(), _batch())
-    assert [stage.name for stage in stages][:3] == [
-        "preflight",
+    assert [stage.name for stage in stages][:2] == [
         "task-prompt",
         "task-review-1",
     ]
@@ -1659,10 +1649,9 @@ def test_loop_invariants_hold_for_every_budget_and_batch_count(
 
     # The loop always opens with the author and closes with a review; a review is always
     # the last stage, and the number of rounds is bounded by max_revisions.
-    # The static half opens with the `P0` preflight (07-C8.2), then the author; the loop's
-    # own first stage is the author, and a review is always the last stage.
-    assert names[0] == "preflight"
-    assert names[1] == "task-prompt"
+    # The static half is the author alone (07-C8.3 removed `P0`), and a review is always
+    # the last stage.
+    assert names[0] == "task-prompt"
     assert names[-1] == f"task-review-{fix_rounds + 1}"
     assert len(reviews) == fix_rounds + 1 <= max_revisions
     assert [review for review in reviews] == [
@@ -1942,10 +1931,10 @@ def test_validate_stage_list_rejects_a_declared_loop_stage() -> None:
         registry.PROMPT_RECONCILE,
     ):
         issues = registry.validate_stage_list(
-            "prompt", [{"id": "P0"}, {"id": "P1"}, {"id": stage_id}]
+            "prompt", [{"id": "P1"}, {"id": stage_id}]
         )
-        # The declared list names both core static stages (`P0` since 07-C8.2), so the one
-        # error is the loop stage the repo tried to declare.
+        # The declared list names the core static stage (`P1`; 07-C8.3 removed `P0`), so
+        # the one error is the loop stage the repo tried to declare.
         assert len(issues) == 1, (stage_id, [issue.message for issue in issues])
         assert issues[0].level == ERROR
         assert stage_id in issues[0].message
@@ -1953,7 +1942,7 @@ def test_validate_stage_list_rejects_a_declared_loop_stage() -> None:
 
     # ``enabled: false`` on a loop stage is the disable rule, never an optional disable.
     issues = registry.validate_stage_list(
-        "prompt", [{"id": "P0"}, {"id": "P1"}, {"id": "P2", "enabled": False}]
+        "prompt", [{"id": "P1"}, {"id": "P2", "enabled": False}]
     )
     assert len(issues) == 1
     assert "P2" in issues[0].message

@@ -21,7 +21,8 @@ from aidw.config import (
 from aidw.paths import toolkit_root, repo_root
 
 EXPECTED_AGENTS = {
-    # 07-C8.2: the `P0` preflight stage's agent (read + bash + write, fresh session).
+    # 07-C8.2's `P0` agent, retained by 07-C8.3 with its prompt for 07-C8.4 (read + bash +
+    # write, fresh session).
     "preflight",
     "task-author",
     "task-reviewer",

@@ -2,22 +2,21 @@
 
 Stages:
 
-0. ``preflight``        — agent ``preflight`` (07-C8.2, docs/specs/08-decisions.md §17 Z61) runs **before** branch
-                          setup and **before** ``create_run``, in the control worktree, as the
-                          preflight ladder's last rung: it reads the roadmap entry plus every
-                          spec section the entry cites (the ``P2`` evidence bundle's own
-                          enumerators, composed into the stage's ``extra``) and writes
-                          ``<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md``.
-                          The report states a bare ``Verdict:`` (``READY`` / ``NEEDS A DECISION
-                          FIRST`` / ``BLOCKED``), enumerates every seam the entry's ``Done when``
-                          implies as a numbered decision with its options, default, pin and
-                          costs, and covers the ``Done when`` block verbatim.
-                          :func:`_preflight_report_gaps` validates it before any verdict is acted
-                          on (exit 3 naming every defect); ``NEEDS A DECISION FIRST`` refuses at
-                          exit 2 and ``BLOCKED`` at exit 3, both before any branch, run record or
-                          prompt file exists. On ``READY`` the report moves into the task
-                          worktree and is committed with the prompt; a move that cannot happen
-                          blocks the run at exit 3 (never authoring a prompt without the report).
+0. no stage           — the planning **preflight** is committed evidence a human produces,
+                          never an AIDW stage (07-C8.3, docs/specs/04-workflows.md §8.1,
+                          docs/specs/08-decisions.md §17 Z80).
+                          ``<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md``
+                          is read from the **control** worktree by the free-check ladder's last
+                          rung (:func:`_phase_base`, gated on the resolved
+                          ``require_preflight``), validated by
+                          :func:`_preflight_report_gaps` against the entry's current
+                          ``Done when`` block and cited labels, and acted on by its verdict:
+                          absent or unreadable is exit 2 naming the path and the report's
+                          human-run producer, a defect is exit 3 naming every defect,
+                          ``NEEDS A DECISION FIRST`` exit 2 and ``BLOCKED`` exit 3, ``READY``
+                          continues. The rung writes nothing, moves nothing, commits nothing and
+                          invokes no Pi; this run's single commit point owns the authored prompt
+                          only.
 1. ``task-prompt``      — agent ``task-author`` writes ``docs/task-prompts/<phase>-<task>-prompt.md``
                           in the AIDT-created task worktree; AIDT commits the reviewed
                           prompt after the loop. Immediately after the author, the
@@ -60,7 +59,8 @@ A real run requires the configured base branch (``repo.base_branch``) checked ou
 control worktree and a clean working tree. It then refuses (exit 4) when an earlier task in
 the same roadmap phase file is unticked, unless ``--allow-incomplete-prereqs``
 is given, then refuses (exit 3) when a spec section the entry cites is missing, not
-uniquely locatable or empty (G1.2: a local, Pi-free check of both citation channels through
+uniquely locatable or empty, and -- when ``require_preflight`` is true -- acts on the
+entry's committed preflight report before the fetch below (G1.2: a local, Pi-free check of both citation channels through
 the one enumerator the evidence bundle uses; G1.3 extends the ``Design N`` channel with the
 optional ``paths.specs_dir``, resolving the numbered document and the sections in its own
 window), and then fetches ``origin`` and refuses
@@ -1127,6 +1127,7 @@ def _spec_feasibility_gaps(
     done_block: str,
     *,
     specs_dir: str | None = None,
+    cited: Sequence[_CitedSpec] | None = None,
 ) -> list[str]:
     """Every cited-spec problem for ``entry``, one gap string per problem (G1.2/G1.3).
 
@@ -1146,50 +1147,68 @@ def _spec_feasibility_gaps(
 
     It never judges *whether* the section contradicts the roadmap or whether a
     prerequisite's work exists — that is the author's ``blocked:`` job (docs/specs/04-workflows.md §8.1).
+
+    ``cited`` lets a caller pass the enumeration it already paid for — 07-C8.3's rung reads the
+    same ``Done when`` block, cited labels and gaps from one :func:`_cited_specs` call, so the
+    ladder adds no second ``git ls-files`` spawn. ``None`` (every earlier caller) enumerates here.
     """
     gaps: list[str] = []
-    for cited in _cited_specs(
-        repo, entry, task_line, done_block, specs_dir=specs_dir
-    ):
-        if cited.problem is not None:
-            gaps.append(f"{cited.label} → {cited.relative}: {cited.problem}")
+    enumeration = (
+        list(cited)
+        if cited is not None
+        else _cited_specs(repo, entry, task_line, done_block, specs_dir=specs_dir)
+    )
+    for reference in enumeration:
+        if reference.problem is not None:
+            gaps.append(f"{reference.label} → {reference.relative}: {reference.problem}")
             continue
-        if cited.path is None:
-            gaps.append(f"{cited.label} → {_unlocated_message(cited, repo.root)}")
-            continue
-        if not cited.path.is_file():
-            gaps.append(f"{cited.label} → {cited.relative}: file not found")
-            continue
-        if cited.decision is not None and cited.section is None:
+        if reference.path is None:
             gaps.append(
-                f"{cited.label} → {cited.relative}: no numbered heading names "
-                f"`{cited.decision}`"
+                f"{reference.label} → {_unlocated_message(reference, repo.root)}"
             )
             continue
-        if cited.section is None:
-            if not cited.document_level:
+        if not reference.path.is_file():
+            gaps.append(f"{reference.label} → {reference.relative}: file not found")
+            continue
+        if reference.decision is not None and reference.section is None:
+            gaps.append(
+                f"{reference.label} → {reference.relative}: no numbered heading names "
+                f"`{reference.decision}`"
+            )
+            continue
+        if reference.section is None:
+            if not reference.document_level:
                 # A bare ``<NAME>.md``: located uniquely is all it claims.
                 continue
             try:
-                document = cited.path.read_text(encoding="utf-8").splitlines()
+                document = reference.path.read_text(encoding="utf-8").splitlines()
             except OSError:
-                gaps.append(f"{cited.label} → {cited.relative}: could not read the file")
+                gaps.append(
+                    f"{reference.label} → {reference.relative}: could not read the file"
+                )
                 continue
             if not _document_has_content(document):
-                gaps.append(f"{cited.label} → {cited.relative}: the document is empty")
+                gaps.append(
+                    f"{reference.label} → {reference.relative}: the document is empty"
+                )
             continue
         try:
-            lines = cited.path.read_text(encoding="utf-8").splitlines()
+            lines = reference.path.read_text(encoding="utf-8").splitlines()
         except OSError:
-            gaps.append(f"{cited.label} → {cited.relative}: could not read the file")
+            gaps.append(
+                f"{reference.label} → {reference.relative}: could not read the file"
+            )
             continue
-        state = _section_state(lines, cited.section)
+        state = _section_state(lines, reference.section)
         if state is None:
             gaps.append(
-                f"{cited.label} → {cited.relative}: no heading numbered §{cited.section}"
+                f"{reference.label} → {reference.relative}: no heading numbered "
+                f"§{reference.section}"
             )
         elif not state:
-            gaps.append(f"{cited.label} → {cited.relative}: §{cited.section} is empty")
+            gaps.append(
+                f"{reference.label} → {reference.relative}: §{reference.section} is empty"
+            )
     return gaps
 
 
@@ -1234,11 +1253,13 @@ def _refuse_spec_gaps(
 
 
 # ---------------------------------------------------------------------------
-# P0's preflight report — verdict vocabulary, completeness checker, lifecycle
-# (07-C8.2, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61)
+# The planning preflight's report — verdict vocabulary and completeness checker
+# (07-C8.3, docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80): the report
+# is committed evidence the free-check ladder *reads*; nothing in this module writes it.
 # ---------------------------------------------------------------------------
 
-#: The preflight report's file name (prompt-fixed by 07-C8.2's task prompt). Deliberately
+#: The planning preflight's report file name (07-C8.3 keeps it for **new** runs; the sixteen
+#: historical ``preflight.md`` reports are never renamed). Deliberately
 #: **not** ``preflight.md``: a ``<NAME>.md`` token inside a roadmap entry resolves by unique
 #: basename (roadmap-format.md §8.2, docs/specs/08-decisions.md §17 Z19), and eight
 #: ``<implementation_results_dir>/*/preflight.md`` reports already exist in this repo, so an
@@ -1251,6 +1272,11 @@ PREFLIGHT_REPORT_NAME = "preflight-report.md"
 #: ``Verdict:`` declaration line. ``aidw.verdict.parse_verdict`` is deliberately not reused:
 #: its vocabulary is ``Approve``/``Request changes``/``Blocked`` (docs/specs/09-risks-and-acceptance.md §18, M3) and misses
 #: two of these three values.
+#: The producer an absent report's refusal names (07-C8.3, the `docs/specs/model-evals.md`
+#: spelling: the human-run diagnostic, never a command the toolkit does not ship yet — C8.4
+#: adds `aidw preflight` and re-points this one literal).
+PREFLIGHT_PRODUCER = "the human-run `pi -p` over `.pi/prompts/task-preflight.md`"
+
 PREFLIGHT_READY = "READY"
 PREFLIGHT_NEEDS_DECISION = "NEEDS A DECISION FIRST"
 PREFLIGHT_BLOCKED = "BLOCKED"
@@ -1302,8 +1328,9 @@ def preflight_report_rel(config: ResolvedConfig, entry: RoadmapTask) -> str:
     ``entry.key`` form the shipped implementation-results trees use, so the report sits
     beside the build results the same task later writes. It takes the **resolved** config
     (never a default literal) for the same reason every other consumer does, and it is
-    repo-relative because the report is written in the control worktree and then moved to
-    the **same** path in the task worktree (requirement 1's lifecycle).
+    repo-relative because the rung reads it from the **control** worktree: the preflight's
+    own PR is merged to the base branch before this task runs, so a copy in the task
+    worktree alone does not satisfy it (07-C8.3).
     """
     directory = str(config["paths.implementation_results_dir"].value)
     return (Path(directory) / entry.key / PREFLIGHT_REPORT_NAME).as_posix()
@@ -1634,8 +1661,37 @@ def _refuse_preflight_gaps(
     for gap in gaps:
         print(f"  {gap}", file=sys.stderr)
     print(
-        "Repair the report, or remove it and re-run `aidw prompt` to regenerate it — this "
-        "check is deterministic and never guesses — then re-run `aidw prompt`.",
+        "Repair the report in its own PR — this check is deterministic and never guesses — "
+        "or remove it there and produce a fresh one with "
+        f"{PREFLIGHT_PRODUCER}; `aidw prompt` reads the committed report and never "
+        "regenerates it.",
+        file=sys.stderr,
+    )
+
+
+def _refuse_preflight_report_absent(
+    entry: RoadmapTask, report_rel: str, report_path: Path
+) -> None:
+    """Exit-2 refusal: the required committed report is absent or unreadable.
+
+    07-C8.3's rung does not produce the report (`aidw prompt` never has), so the refusal names
+    the report's **path** and its human-run producer instead of a command that would not fix
+    it. Exit 2 is the *decision* signal — "no usable report at all", the same code the
+    ``NEEDS A DECISION FIRST`` verdict gets — because the repair is an operator step (produce
+    and commit the report), not a defect to patch inside a report that is not there. An
+    unreadable file maps here too: it has no content to check, so it is not a structural
+    defect (exit 3).
+    """
+    print(
+        f"refusing: cannot author `{entry.task}` in `{entry.file}`: the required planning "
+        f"preflight report `{report_rel}` is absent or unreadable ({report_path}).",
+        file=sys.stderr,
+    )
+    print(
+        "  `require_preflight: true` in this repo's `aidw/config.yaml` requires that "
+        f"**committed** report in the control worktree. Produce it with {PREFLIGHT_PRODUCER}, "
+        "commit it in its own PR, then re-run `aidw prompt`; this workflow reads the report "
+        "and never writes, moves or regenerates one.",
         file=sys.stderr,
     )
 
@@ -1656,35 +1712,9 @@ def _refuse_needs_decision(entry: RoadmapTask, report_rel: str) -> None:
         file=sys.stderr,
     )
     print(
-        "  Answer every decision the report enumerates — in the cited spec or the roadmap "
-        "entry — remove the stale report, then re-run `aidw prompt`.",
-        file=sys.stderr,
-    )
-
-
-def _refuse_preflight_not_adopted(report_rel: str, error: OSError) -> None:
-    """Exit-3 refusal: the ``READY`` report could not be moved into the task worktree.
-
-    Fail-closed, because the move *is* requirement 1's lifecycle: the author reads the report
-    in the worktree it runs in, and the run's single commit point commits it with the prompt.
-    Continuing after a failed move would commit a prompt whose settled decisions were never in
-    the author's worktree and leave the report behind in the control tree — the one state the
-    requirement forbids (docs/specs/06-configuration.md §13's owned-paths rule, §17 Z61).
-
-    Exit 3, never 2 or 4: the verdict is already read and trusted, so this is not a report
-    defect and not a usage error — §14's "workflow blocked (needs human)" is the code for an
-    obstacle (full disk, permissions, a conflicting path) only an operator can clear. The
-    report is left exactly where it is, uncommitted, as the operator's input.
-    """
-    print(
-        f"blocked: could not move the preflight report `{report_rel}` into the task worktree "
-        f"({error}).",
-        file=sys.stderr,
-    )
-    print(
-        "  The report is still in the control worktree. Clear the obstacle (free space, a "
-        "permission, a path in the way) and re-run `aidw prompt`; the run stops here rather "
-        "than commit a prompt without the report its decisions came from.",
+        "  Answer every decision the report enumerates in the report's own PR — in the "
+        "cited spec or the roadmap entry, committed there — then remove the stale report "
+        "and stop: `aidw prompt` no longer regenerates one.",
         file=sys.stderr,
     )
 
@@ -1701,73 +1731,10 @@ def _refuse_preflight_blocked(entry: RoadmapTask, report_rel: str) -> None:
         file=sys.stderr,
     )
     print(
-        "  A human must settle it before a prompt is authored; remove the stale report "
-        "and re-run `aidw prompt` once it is settled.",
+        "  A human must settle it before a prompt is authored: settle it in the report's "
+        "own PR — in the cited spec or the roadmap entry — then remove the stale report "
+        "and stop: `aidw prompt` no longer regenerates one.",
         file=sys.stderr,
-    )
-
-
-def _preflight_report_context(
-    *,
-    repo: TargetRepo,
-    entry: RoadmapTask,
-    entries: list[RoadmapTask],
-    task_line: str,
-    done_block: str,
-    roadmap_dir: str,
-    specs_dir: str | None,
-    report_rel: str,
-) -> str:
-    """The ``P0`` stage's runtime context — the evidence it reads, composed into ``extra``.
-
-    The ``P2`` evidence bundle cannot be reused: ``P0`` runs before ``create_run``, so no run
-    directory (and no ``stages/<stage>.evidence.md``) exists yet. The same
-    :func:`_render_evidence_bundle` inputs are therefore rendered here and composed into the
-    stage's ``extra`` through :func:`_with_pointer`'s shape, and the resolved report path is
-    named absolutely because the agent's cwd is the control worktree while the path is only
-    known here.
-    """
-    report_path = repo.root / report_rel
-    return "\n".join(
-        [
-            "## Preflight context (provided by aidw)",
-            "",
-            f"- Task: {entry.task} — {entry.title}",
-            f"- Roadmap file: {entry.file}:{entry.line}",
-            f"- Report to write: `{report_path.resolve()}`",
-            "",
-            "### Roadmap entry line",
-            "",
-            task_line or _EVIDENCE_UNAVAILABLE,
-            "",
-            "### Done when (verbatim)",
-            "",
-            done_block,
-            "",
-            "### Cited spec sections",
-            "",
-            _render_cited_specs(
-                repo, entry, task_line, done_block, specs_dir=specs_dir
-            ),
-            "",
-            "### Prerequisites (earlier tasks in the same phase file)",
-            "",
-            _render_prerequisites(entries, entry),
-            "",
-            "### Report requirements",
-            "",
-            f"- Write `{PREFLIGHT_REPORT_NAME}` at the path above, and nothing else.",
-            "- The `Verdict:` line carries exactly one of: "
-            + ", ".join(PREFLIGHT_VERDICTS)
-            + ".",
-            "- Cover every line of `Done when` above, verbatim and in order, each behind one "
-            "`decision <n>`, `cited <label>` or `entry` disposition; end a line with "
-            f"`{COVERAGE_BREAK}` and split a line where its seams divide. The "
-            "`Done when:` label itself may be reproduced or omitted; nothing else may move.",
-            "- A `cited <label>` must name one of the labels listed under *Cited spec "
-            "sections* above.",
-            "",
-        ]
     )
 
 
@@ -2327,24 +2294,16 @@ def _commit_reviewed_prompt(
     rel: str,
     phase: str,
     task: str,
-    *,
-    report_rel: str | None = None,
 ) -> bool:
     """Commit the authored (initial or reviewed) prompt — the single commit point.
 
     The author no longer commits, so this runs once after the review loop, in the task
-    worktree, on the branch it already has checked out. It skips when every path it owns is
-    clean. Only owned paths are committed (docs/specs/06-configuration.md §13): the prompt, and — since 07-C8.2's
-    requirement 1 — the ``READY`` preflight report, which is ``implementation_results_dir``
-    evidence of the same run (the ``I6 pr`` build-results precedent). The report is one
-    commit with the prompt on purpose: one run, one reviewable change.
+    worktree, on the branch it already has checked out. It skips when the one path it owns is
+    clean. Only owned paths are committed (docs/specs/06-configuration.md §13): the prompt.
+    07-C8.3 removed the preflight report from that set — the report is committed evidence a
+    human produced in its own PR, never this run's artifact (docs/specs/08-decisions.md §17 Z80).
     """
     paths = [rel]
-    # The report is committed only when it really is in this worktree: a failed move leaves
-    # it behind in the control tree, and `git add` on a missing path would fail the prompt's
-    # commit too — the prompt is the run's product, the report is its evidence.
-    if report_rel is not None and (repo / report_rel).is_file():
-        paths.append(report_rel)
     if not any(git.status_short(repo, paths=[path]) for path in paths):
         return True
     return git.commit_paths(
@@ -3213,7 +3172,10 @@ class _Preflight:
     plus the §3.4 path check; ``entries``/``entry``/``branch_name`` from the roadmap;
     ``incomplete`` (L1.2) and ``spec_gaps`` (G1.2) are computed once here, beside each
     other and before the ``dry_run`` split, so the dry-run note and the real-run refusal
-    cannot disagree.
+    cannot disagree. ``citation_task_line``/``citation_done_block``/``cited_labels`` are
+    the same enumeration's other two readers (07-C8.3 req 3): the report rung compares the
+    committed report against the entry **as it stands today** from these, never from a
+    second roadmap read.
     """
 
     ladder: PreflightResult
@@ -3227,11 +3189,13 @@ class _Preflight:
     branch_name: str
     incomplete: list[RoadmapTask]
     spec_gaps: list[str]
-    #: The ``READY`` preflight report's repo-relative path (07-C8.2 requirement 1). ``None``
-    #: until :func:`_phase_preflight_stage` has read a passing report, and on every path that
-    #: has none: a ``--dry-run`` (which plans ``P0`` and writes nothing), a takeover (a resume
-    #: never repeats a run-scoped preflight) and every refused run.
-    ready_report_rel: str | None = None
+    #: The entry's task line and full ``Done when`` block, as ``_task_citation_inputs`` read
+    #: them (07-C8.3 req 3). The report rung validates a committed report against these.
+    citation_task_line: str
+    citation_done_block: str
+    #: Every cited label :func:`_cited_specs` enumerated, in citation order — the same
+    #: enumeration the cited-spec refusal used, never a second ``git ls-files`` spawn.
+    cited_labels: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -3463,10 +3427,6 @@ def run(
     base = _phase_confirm(request, preflight, continuation)
     if isinstance(base, _Stop):
         return base.code
-    # 07-C8.2: P0, the ladder's last rung — before branch setup, after the L1.1 fetch.
-    preflight = _phase_preflight_stage(request, preflight, continuation, base)
-    if isinstance(preflight, _Stop):
-        return preflight.code
     located = _phase_worktree(request, preflight, continuation, base)
     if isinstance(located, _Stop):
         return located.code
@@ -3492,6 +3452,36 @@ def run(
         return _phase_post_loop(prompted, loop)
     finally:
         locked.run_lock.release()
+
+
+def _citation_preflight_inputs(
+    repo: TargetRepo,
+    entry: RoadmapTask,
+    *,
+    roadmap_dir: str,
+    specs_dir: str | None,
+) -> tuple[str, str, tuple[str, ...], list[str]]:
+    """The entry's task line, ``Done when`` block, cited labels and cited-spec gaps.
+
+    One `_task_citation_inputs` read and **one** `_cited_specs` enumeration, shared by the two
+    consumers that must not disagree or pay twice (G1.2's rule): the cited-spec refusal
+    (:func:`_spec_feasibility_gaps`) and 07-C8.3's preflight-report rung, which validates a
+    committed report against this same block and label set. Reading the roadmap a second time
+    there would also let a mid-run edit make the two answer differently.
+    """
+    task_line, done_block = _task_citation_inputs(repo, entry, roadmap_dir=roadmap_dir)
+    cited = _cited_specs(
+        repo, entry, task_line, done_block, specs_dir=specs_dir
+    )
+    gaps = _spec_feasibility_gaps(
+        repo,
+        entry,
+        task_line,
+        done_block,
+        specs_dir=specs_dir,
+        cited=cited,
+    )
+    return task_line, done_block, tuple(reference.label for reference in cited), gaps
 
 
 def _phase_preflight(request: _Request) -> _Preflight | _Stop:
@@ -3568,17 +3558,15 @@ def _phase_preflight(request: _Request) -> _Preflight | _Stop:
     # L1.2 (docs/specs/04-workflows.md §8.1, docs/specs/05-run-state.md §11): a strictly earlier line of the target's own phase file,
     # never epic-id order and never across files (phase 00's backlog must not block 02).
     incomplete = _incomplete_predecessors(entries, entry)
-    # G1.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z19): from exactly the inputs `_render_evidence_bundle` uses,
-    # so the evidence bundle and this check cannot drift on what an entry cites.
-    citation_task_line, citation_done_block = _task_citation_inputs(
-        request.repo, entry, roadmap_dir=roadmap_dir
-    )
-    spec_gaps = _spec_feasibility_gaps(
-        request.repo,
-        entry,
+    # G1.2/Z19 + 07-C8.3 req 3: the entry's citation readers, enumerated once and handed to
+    # both the cited-spec refusal and the report rung.
+    (
         citation_task_line,
         citation_done_block,
-        specs_dir=specs_dir,
+        cited_labels,
+        spec_gaps,
+    ) = _citation_preflight_inputs(
+        request.repo, entry, roadmap_dir=roadmap_dir, specs_dir=specs_dir
     )
     return _Preflight(
         ladder=ladder,
@@ -3592,6 +3580,9 @@ def _phase_preflight(request: _Request) -> _Preflight | _Stop:
         branch_name=branch_name,
         incomplete=incomplete,
         spec_gaps=spec_gaps,
+        citation_task_line=citation_task_line,
+        citation_done_block=citation_done_block,
+        cited_labels=cited_labels,
     )
 
 
@@ -3696,6 +3687,66 @@ def _phase_continuation(request: _Request, preflight: _Preflight) -> _Continuati
     )
 
 
+def _requires_preflight(config: ResolvedConfig) -> bool:
+    """Whether the resolved config requires the entry's committed preflight report.
+
+    07-C8.3's ``require_preflight`` is a top-level boolean with toolkit default ``false``, so
+    a repo that never declares it keeps today's behaviour. A missing leaf counts as *not
+    required*: a resolved config built before the key existed must not make the rung demand a
+    report no repo asked for.
+    """
+    entry = config.get("require_preflight")
+    return entry is not None and entry.value is True
+
+
+def _preflight_report_rung(
+    *, control_root: Path, preflight: _Preflight
+) -> int | None:
+    """Read and act on the entry's committed preflight report — the ladder's last rung.
+
+    07-C8.3 makes the planning preflight **settled, committed evidence a human produces**, so
+    this rung only reads what is already in the control worktree: it spawns no Pi, writes
+    nothing (no report, branch, worktree or run record) and moves nothing. It sits beside the
+    other free checks — after the predecessor and cited-spec refusals, before the ``origin``
+    fetch — so no entry a local check would refuse spends the network, and it consumes the
+    ``Done when`` block and cited labels :func:`_phase_preflight` already enumerated rather
+    than reading the roadmap or ``git ls-files`` again.
+
+    The codes are 07-C8.2's, unchanged, and are not interchangeable: **exit 2** is the decision
+    signal (no usable report at all, or a well-formed ``NEEDS A DECISION FIRST`` — the same
+    code ``aidw implement`` uses for a prompt still carrying ``## Open decisions (blocking)``),
+    **exit 3** is a report no human has finished with (a structural defect, or ``BLOCKED``).
+    A present-but-unreadable file is treated as absent — exit 2: there is no content to check,
+    so it is not a structural defect in the report. Returns the exit code, or ``None`` on a
+    ``READY`` report.
+    """
+    entry = preflight.entry
+    report_rel = preflight_report_rel(preflight.resolved_config, entry)
+    report_path = control_root / report_rel
+    try:
+        report = report_path.read_text(encoding="utf-8")
+    except OSError:
+        _refuse_preflight_report_absent(entry, report_rel, report_path)
+        return 2
+    gaps = _preflight_report_gaps(
+        report,
+        done_block=preflight.citation_done_block,
+        cited_labels=preflight.cited_labels,
+    )
+    if gaps:
+        _refuse_preflight_gaps(entry, report_rel, gaps)
+        return 3
+    verdict, _defects = _declared_preflight_verdict(report)
+    if verdict == PREFLIGHT_NEEDS_DECISION:
+        _refuse_needs_decision(entry, report_rel)
+        return 2
+    if verdict == PREFLIGHT_BLOCKED:
+        _refuse_preflight_blocked(entry, report_rel)
+        return 3
+    print(f"preflight: {report_rel} [{verdict}]")
+    return None
+
+
 def _phase_base(
     request: _Request, preflight: _Preflight, continuation: _Continuation
 ) -> _Stop | None:
@@ -3705,11 +3756,11 @@ def _phase_base(
     never a fixed name. A dry run reports every finding as a note and falls through to the
     plan (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z14 — never an early return and never a refusal); a real run
     refuses a wrong branch or a dirty tree (exit 4), then — for a run that is not a
-    takeover — the unticked predecessors (4, L1.2), the cited-spec gaps (3, G1.2) and the
-    stale base (4, L1.1), in that order, because the two local checks are in-memory and an
-    unreachable ``origin`` must not be spent first. Everything here runs before
-    ``load_all``/``create_run``, so a refusal leaves no run directory, branch, worktree or
-    prompt file behind.
+    takeover — the unticked predecessors (4, L1.2), the cited-spec gaps (3, G1.2), the
+    committed preflight report (2/3, 07-C8.3) and the stale base (4, L1.1), in that order,
+    because the local checks are in-memory and an unreachable ``origin`` must not be spent
+    first. Everything here runs before ``load_all``/``create_run``, so a refusal leaves no
+    run directory, branch, worktree or prompt file behind.
     """
 
     repo = request.repo
@@ -3737,6 +3788,15 @@ def _phase_base(
             )
         else:
             print(f"[dry-run] no cited-spec-section problems for `{preflight.entry.task}`.")
+        if _requires_preflight(preflight.resolved_config):
+            # Z14/Z19: a dry run never refuses. The rung is Python-only, so the note can name
+            # the report it would read without reading it.
+            print(
+                "[dry-run] `require_preflight` is true: a real run requires the committed "
+                f"report `{preflight_report_rel(preflight.resolved_config, preflight.entry)}` "
+                f"(produced with {PREFLIGHT_PRODUCER}), refuses exit 2 when it is absent, and "
+                "never writes one."
+            )
         print(
             "[dry-run] a real run will fetch and verify the base branch against "
             f"`{REMOTE}/{repo.base_branch}`."
@@ -3769,6 +3829,14 @@ def _phase_base(
                     specs_dir=preflight.specs_dir,
                 )
                 return _Stop(3)
+            # 07-C8.3: the preflight report is committed evidence, so reading it is the
+            # ladder's last local rung — no Pi, no write, and nothing repeated on a takeover.
+            if _requires_preflight(preflight.resolved_config):
+                report_refusal = _preflight_report_rung(
+                    control_root=repo.root, preflight=preflight
+                )
+                if report_refusal is not None:
+                    return _Stop(report_refusal)
             refusal = _verify_base_branch(repo, no_fetch=request.no_fetch)
             if refusal is not None:
                 return _Stop(refusal)
@@ -3833,215 +3901,6 @@ def _phase_confirm(
         agents=preflight_result.agents,
         default_rel=canonical_prompt_rel(request.phase, request.task),
     )
-
-
-#: Temp-directory prefix for ``P0``'s throwaway run root (07-C8.2 requirement 4). The stage
-#: runs **before** ``create_run``, so its transcript must not land in the runs tree: a refusal
-#: has to leave no run directory behind, and the report is the stage's durable artifact.
-_PREFLIGHT_TMP_PREFIX = "aidw-preflight-"
-
-
-def _invoke_preflight_stage(
-    spec: StageSpec,
-    *,
-    request: _Request,
-    preflight: _Preflight,
-    base: _Base,
-    dry_run: bool,
-) -> StageRecord:
-    """Invoke (or plan) ``P0`` outside run state, on the control worktree.
-
-    ``run_stage`` persists into ``run_dir(runs_root, state.run_id)``, and ``P0``'s whole
-    reason for sitting where it does is that a refusal leaves **no run record**: the exit-2
-    ``NEEDS A DECISION FIRST`` refusal and the exit-3 report/``BLOCKED`` refusals all happen
-    before ``create_run``, before the branch and before the prompt file. So the stage runs
-    under a throwaway run root in a temp directory that is removed on every path — the
-    in-memory ``planned_run`` and ``NullLogger`` pair W1.2/Z14 introduced for the same
-    write-free contract, reused here around a real Pi invocation.
-
-    A dry run plans the stage and writes nothing at all (it passes the real runs root and
-    ``dry_run=True``, where ``run_stage`` performs no filesystem write), so no report appears
-    and the completeness check never runs. A real invocation mints its own run id: the
-    planned record's ``<planned>`` placeholder is not a value Pi accepts for
-    ``--session-id``, and the stage is the one caller that runs a planned record for real.
-    """
-    temporary: Path | None = None
-    if dry_run:
-        runs_root = preflight.runs_root
-    else:
-        temporary = Path(mkdtemp(prefix=_PREFLIGHT_TMP_PREFIX))
-        runs_root = temporary / "runs"
-    label = request.label or f"{request.phase}-{request.task}"
-    run = planned_run(
-        runs_root,
-        request.repo.root,
-        "prompt",
-        label=label,
-        strict=request.strict,
-        branch=preflight.branch_name,
-        toolkit_version=__version__,
-    )
-    if not dry_run:
-        # ``planned_run``'s id is the dry-run placeholder ``<planned>``, and Pi validates
-        # ``--session-id`` itself (alphanumerics plus ``-``, ``_`` and ``.``, alphanumeric at
-        # both ends), so handing it to a **real** invocation made Pi exit 1 before its first
-        # event: every real `aidw prompt` run died in this stage. P0 publishes no record, so
-        # only an id is minted here and nothing is ever created under it. ``--dry-run`` keeps
-        # the placeholder, so its plan lines stay byte-identical (Z14).
-        run = replace(run, run_id=new_run_id(label, "prompt"))
-    try:
-        record = run_stage(
-            spec,
-            repo_root=request.repo.root,
-            toolkit_root=request.aidt.root,
-            state=run,
-            logger=NullLogger(stream=request.stream),
-            agents=base.agents,
-            dry_run=dry_run,
-            runs_root=runs_root,
-        )
-    finally:
-        if temporary is not None:
-            shutil.rmtree(temporary, ignore_errors=True)
-    # The transcript lived in the directory just removed, so the record must not point at it.
-    record.artifacts.pop("out", None)
-    return record
-
-
-def _phase_preflight_stage(
-    request: _Request,
-    preflight: _Preflight,
-    continuation: _Continuation,
-    base: _Base,
-) -> _Preflight | _Stop:
-    """Run ``P0`` (or plan it), then act on its report — the preflight ladder's last rung.
-
-    Requirement 4 put it here: after the base-branch, clean-tree, unticked-predecessor and
-    cited-spec-gap refusals and after the L1.1 fetch (all of :func:`_phase_base`), and before
-    :func:`_phase_worktree` creates anything — so no entry a free check would refuse burns a
-    paid Pi invocation, and a fetch refusal leaves no report in the control worktree. The
-    check order inside this phase is requirement 3's, and it is load-bearing: a report that
-    does not pass the checker is refused **exit 3** (a malformed report is a human's to fix,
-    and the Requirement 4 exit-2 signal owns a *well-formed* ``NEEDS A DECISION FIRST``)
-    before any verdict is acted on, so a ``READY`` with incomplete coverage can never pass.
-
-    The report is written in the **control** worktree — the refusal precedes the branch — and
-    a ``READY`` run carries its relative path forward on :class:`_Preflight` for
-    :func:`_phase_open` to move into the task worktree and :func:`_phase_post_loop` to commit
-    with the prompt. Every refused path leaves it uncommitted there, named by the refusal, as
-    the operator's decision input. A takeover repeats none of this (H1.2's run-scoped rule).
-    """
-    if continuation.takeover:
-        return preflight
-    entry = preflight.entry
-    report_rel = preflight_report_rel(preflight.resolved_config, entry)
-    task_line, done_block = _task_citation_inputs(
-        request.repo, entry, roadmap_dir=preflight.roadmap_dir
-    )
-    specs, _briefs = _prompt_plan(
-        config=preflight.resolved_config,
-        toolkit_root=request.aidt.root,
-        target_root=request.repo.root,
-        phase=request.phase,
-        epic=request.epic,
-        task=request.task,
-        rel=base.default_rel,
-        max_revisions=preflight.max_revisions,
-        rounds=[],
-    )
-    stage = _with_pointer(
-        specs["preflight"],
-        _preflight_report_context(
-            repo=request.repo,
-            entry=entry,
-            entries=preflight.entries,
-            task_line=task_line,
-            done_block=done_block,
-            roadmap_dir=preflight.roadmap_dir,
-            specs_dir=preflight.specs_dir,
-            report_rel=report_rel,
-        ),
-    )
-    record = _invoke_preflight_stage(
-        stage, request=request, preflight=preflight, base=base, dry_run=request.dry_run
-    )
-    if request.dry_run:
-        print(f"stage:  {record.name} [{record.status}] (planned) model={record.model}")
-        print(
-            "[dry-run] the preflight writes no report; a real run refuses exit 2 when its "
-            f"verdict is `{PREFLIGHT_NEEDS_DECISION}`."
-        )
-        return preflight
-    print_stage(record, repo_root=request.repo.root)
-    if record.status != SUCCEEDED:
-        print(f"preflight stage failed: {record.error}", file=sys.stderr)
-        return _Stop(1)
-
-    report_path = request.repo.root / report_rel
-    try:
-        report = report_path.read_text(encoding="utf-8")
-    except OSError:
-        _refuse_preflight_gaps(
-            entry,
-            report_rel,
-            [f"`{PREFLIGHT_REPORT_NAME}` was not written ({report_path})"],
-        )
-        return _Stop(3)
-    cited = _cited_specs(
-        request.repo, entry, task_line, done_block, specs_dir=preflight.specs_dir
-    )
-    gaps = _preflight_report_gaps(
-        report, done_block=done_block, cited_labels=[item.label for item in cited]
-    )
-    if gaps:
-        _refuse_preflight_gaps(entry, report_rel, gaps)
-        return _Stop(3)
-    verdict, _defects = _declared_preflight_verdict(report)
-    if verdict == PREFLIGHT_NEEDS_DECISION:
-        _refuse_needs_decision(entry, report_rel)
-        return _Stop(2)
-    if verdict == PREFLIGHT_BLOCKED:
-        _refuse_preflight_blocked(entry, report_rel)
-        return _Stop(3)
-    print(f"preflight: {report_rel} [{verdict}]")
-    return replace(preflight, ready_report_rel=report_rel)
-
-
-def _adopt_preflight_report(
-    *,
-    control_root: Path,
-    target_root: Path,
-    report_rel: str,
-    logger: RunLogger | NullLogger,
-) -> bool:
-    """Move a ``READY`` report from the control worktree into the task worktree (Req 1).
-
-    Requirement 1's lifecycle: ``P0`` writes it in the control worktree because the refusal
-    precedes any branch; on ``READY`` the workflow moves it to the same relative path in the
-    task worktree once ``_phase_worktree`` has created it — before the author stage, so the
-    author reads the report in the worktree it runs in, and the control tree ends clean. The
-    move is not a commit: :func:`_commit_reviewed_prompt` is the run's single commit point and
-    covers the report and the prompt together, both of them this run's owned paths (docs/specs/06-configuration.md §13; the ``I6 pr`` build-results precedent for ``implementation_results_dir`` artifacts).
-
-    Returns whether the report now sits in the task worktree, and **fails closed** when it does
-    not: the verdict being settled says nothing about where the file lives, so a move that
-    cannot happen leaves the author without its input and the commit without one of its two
-    owned paths. That is exit 3 through :func:`_refuse_preflight_not_adopted`, never a warning
-    — the run is complete-or-refused, and a half-adopted report is neither.
-    """
-    source = control_root / report_rel
-    destination = target_root / report_rel
-    if destination == source:
-        return True
-    try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(destination))
-    except OSError as exc:  # the lifecycle is not best-effort; see the docstring
-        logger.error(f"preflight report not adopted: {report_rel}: {exc}")
-        _refuse_preflight_not_adopted(report_rel, exc)
-        return False
-    logger.info(f"preflight report adopted: {report_rel}")
-    return True
 
 
 def _phase_worktree(
@@ -4276,21 +4135,6 @@ def _phase_author(opened: _Opened) -> _Authored | _Stop:
     author re-runs because its record is not ``succeeded`` (H1.2 req 4).
     """
     request = opened.request
-    # 07-C8.2 req 1: a READY report moves from the control worktree into the task worktree at
-    # the same relative path, before the author stage reads it. A dry run never has one. A move
-    # that cannot happen blocks the run here (exit 3) instead of authoring a prompt whose
-    # settled decisions never reached the worktree and then committing it without the report
-    # (Z61; the run record exists by now, so the stop is recorded, not just printed).
-    if opened.preflight.ready_report_rel is not None and not request.dry_run:
-        adopted = _adopt_preflight_report(
-            control_root=request.repo.root,
-            target_root=opened.located.target.root,
-            report_rel=opened.preflight.ready_report_rel,
-            logger=opened.logger,
-        )
-        if not adopted:
-            _mark_blocked(opened.state, opened.directory)
-            return _Stop(3)
     dry_specs, _dry_briefs = _prompt_plan(
         config=opened.preflight.resolved_config,
         toolkit_root=request.aidt.root,
@@ -5026,21 +4870,13 @@ def _phase_post_loop(prompted: _Prompted, loop: _Loop) -> int:
 
     # The author no longer commits: this is the single commit point for the authored
     # (initial or reviewed) prompt, in the task worktree on the branch it already has
-    # checked out. Only the owned prompt path is committed.
-    # The report is this run's evidence wherever it came from: a fresh run's `READY` preflight
-    # just moved it here, and a resumed run finds the report the failed attempt already wrote
-    # in its own worktree. Computing the path (rather than carrying the `READY` marker only)
-    # is what keeps a resumed run from ending with the evidence uncommitted; the helper skips
-    # a path that is not there.
-    report_rel = opened.preflight.ready_report_rel or preflight_report_rel(
-        opened.preflight.resolved_config, opened.preflight.entry
-    )
+    # checked out. Only the owned prompt path is committed — 07-C8.3 removed the preflight
+    # report from the set, because the report is no longer this run's artifact.
     if _commit_reviewed_prompt(
         opened.located.target.root,
         prompted.rel,
         request.phase,
         request.task,
-        report_rel=report_rel,
     ):
         logger.info(f"reviewed prompt committed or unchanged: {prompted.rel}")
     else:

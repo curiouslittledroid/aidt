@@ -40,9 +40,11 @@ LEGACY_MANIFEST = "VENDOR.md"
 
 #: Prompts the workflows invoke (docs/specs/04-workflows.md §8). Keep in step with the workflow modules.
 REQUIRED_PROMPTS = (
-    # 07-C8.2 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z61): the ``P0`` preflight. Listed here so a rename fails
-    # loudly at `prompts check` instead of at Pi invocation, exactly as every other
-    # scheduled prompt does.
+    # 07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80): ``preflight.md``
+    # is retained but **unreferenced by any stage** — the planning preflight is committed
+    # evidence read by a Python rung, and C8.4 re-renders this prompt for the `aidw preflight`
+    # workflow. It stays in the inventory (as it did from 07-C8.2) so a rename still fails
+    # loudly at `prompts check` instead of at Pi invocation.
     "preflight.md",
     "task-prompt.md",
     "task-review.md",
