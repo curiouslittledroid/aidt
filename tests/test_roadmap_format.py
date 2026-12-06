@@ -48,6 +48,7 @@ from aidw.roadmap import (
     parse_file,
 )
 from aidw.workflows import prompt as prompt_workflow
+from aidw.workflows import citations
 
 if TYPE_CHECKING:  # pragma: no cover - type-only
     # A runtime ``from conftest import …`` binds whichever of the two collected
@@ -466,7 +467,7 @@ def test_example_done_when_block_survives_the_prompt_reread(
     lines = path.read_text(encoding="utf-8").splitlines()
 
     multi = tasks[0]
-    block = prompt_workflow._done_when_block(lines, multi.line - 1)
+    block = citations._done_when_block(lines, multi.line - 1)
 
     # Both continuation lines survive...
     assert block.startswith("  - Done when:")
@@ -480,9 +481,9 @@ def test_example_done_when_block_survives_the_prompt_reread(
     assert len(block.splitlines()) == 2
 
     # The bare form (E5.2) is one line; `Notes:` likewise bounds E6.1's block.
-    single = prompt_workflow._done_when_block(lines, tasks[1].line - 1)
+    single = citations._done_when_block(lines, tasks[1].line - 1)
     assert single.strip() == "Done when: the fixture repo's roadmap parses without any code change."
-    notes_bounded = prompt_workflow._done_when_block(lines, tasks[2].line - 1)
+    notes_bounded = citations._done_when_block(lines, tasks[2].line - 1)
     assert "Notes:" not in notes_bounded
     assert tasks[2].done_when in notes_bounded
 
@@ -511,7 +512,7 @@ def test_citation_channels_are_separate(
         repo,
         tasks[0],
         lines[tasks[0].line - 1],
-        prompt_workflow._done_when_block(lines, tasks[0].line - 1),
+        citations._done_when_block(lines, tasks[0].line - 1),
     )
     assert "- Design 11 → design.md §11" in rendered
     assert "- EXTRACTION.md → docs/migration/EXTRACTION.md §3.7" in rendered
@@ -524,7 +525,7 @@ def test_citation_channels_are_separate(
         repo,
         tasks[2],
         lines[tasks[2].line - 1],
-        prompt_workflow._done_when_block(lines, tasks[2].line - 1),
+        citations._done_when_block(lines, tasks[2].line - 1),
     )
     assert "- EXTRACTION.md → docs/migration/EXTRACTION.md §3.9" in doc_ref_only
 
@@ -571,7 +572,7 @@ def test_done_when_forms_are_metamorphic(
         assert tasks[1].done_when == "second."
         # Both readers agree the block is one line and stop before the next entry.
         lines = text.splitlines()
-        assert "the check passes." in prompt_workflow._done_when_block(lines, 2)
+        assert "the check passes." in citations._done_when_block(lines, 2)
 
 
 def test_blank_line_inside_the_block_truncates_both_readers(
@@ -589,7 +590,7 @@ def test_blank_line_inside_the_block_truncates_both_readers(
 
     tasks = parse_file(path, roadmap_example.phase)
     assert tasks[0].done_when == "the first paragraph."
-    block = prompt_workflow._done_when_block(text.splitlines(), tasks[0].line - 1)
+    block = citations._done_when_block(text.splitlines(), tasks[0].line - 1)
     assert block == "  - Done when: the first paragraph."
 
 
@@ -610,7 +611,7 @@ def test_blank_lines_before_done_when_are_tolerated(
 
     tasks = parse_file(path, roadmap_example.phase)
     assert tasks[0].done_when == "still found."
-    assert "still found." in prompt_workflow._done_when_block(text.splitlines(), 2)
+    assert "still found." in citations._done_when_block(text.splitlines(), 2)
 
 
 def test_field_bullet_indent_is_exactly_two_spaces() -> None:
@@ -646,7 +647,7 @@ def test_a_second_done_when_line_is_never_merged(
     )
     tasks = parse_file(bulleted, roadmap_example.phase)
     assert tasks[0].done_when == "first."  # `parse_file` keeps the first, in both forms
-    block = prompt_workflow._done_when_block(
+    block = citations._done_when_block(
         (header + "  - Done when: first.\n  - Done when: second.\n").splitlines(),
         tasks[0].line - 1,
     )
@@ -660,7 +661,7 @@ def test_a_second_done_when_line_is_never_merged(
     )
     tasks = parse_file(bare, roadmap_example.phase)
     assert tasks[0].done_when == "first."
-    block = prompt_workflow._done_when_block(
+    block = citations._done_when_block(
         (header + "  - Done when: first.\n  Done when: second.\n").splitlines(),
         tasks[0].line - 1,
     )
@@ -687,7 +688,7 @@ def test_a_misindented_field_is_swallowed_into_the_done_when_block(
     path.write_text(text, encoding="utf-8")
 
     tasks = parse_file(path, roadmap_example.phase)
-    block = prompt_workflow._done_when_block(text.splitlines(), tasks[0].line - 1)
+    block = citations._done_when_block(text.splitlines(), tasks[0].line - 1)
 
     assert "Tests:" in block  # mis-indented: swallowed into the Done-when block
     assert "Deliverable:" not in block  # correctly indented: a real boundary
@@ -865,5 +866,5 @@ def test_g14_section_8_2_states_the_path_form_and_both_messages(
     assert prompt_workflow._DOC_PATH_TOKEN_RE.fullmatch("`Manager.md`") is None
     cited = "(`docs/specs/Design 04 - Story Manager.md` §2)"
     assert [
-        token for _start, _end, kind, token in prompt_workflow._citation_tokens(cited)
+        token for _start, _end, kind, token in citations._citation_tokens(cited)
     ] == ["docs/specs/Design 04 - Story Manager.md"]

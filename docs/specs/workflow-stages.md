@@ -43,6 +43,7 @@ rendered with the run's fields.
 
 | Id | Kind | Workflows |
 |---|---|---|
+| `P0` | core | `preflight` |
 | `P1` | core | `prompt` |
 | `P2` | loop-internal | `prompt` |
 | `P2-fix-blocking` | loop-internal | `prompt` |
@@ -473,6 +474,34 @@ Note the asymmetry: `fix`'s approval rounds plan from **`workflows.fix.stages`**
 **not** inside a `fix` approval round. Extra stages around approval inside the loop must be
 declared under `workflows.fix.stages`.
 
+## `aidw preflight` — produce the planning preflight report on its own branch
+
+```text
+preflight (shared ladder; the roadmap readers and the cited-spec gap check; fetch and refuse
+           when the base branch is behind origin)
+  → branch-setup (Python)   worktree add -b <phase>-<task>-preflight
+  → P0 preflight            preflight agent, fresh
+  → commit (Python, one)    the report, the roadmap phase file, the cited spec files
+  → push + open the PR      never a gate, never a merge
+```
+
+### `preflight` — stage inventory
+
+| Id | Runtime name | Agent | Prompt | Variables | Runs when | Context |
+|---|---|---|---|---|---|---|
+| `P0` | `preflight` | `preflight` | `preflight.md` | `{phase}`, `{epic}`, `{task}` | — | — |
+
+The report is committed evidence a human produces and reviews behind a PR **before** the
+task runs, so this workflow has no gate: the merged preflight PR is the approval
+(docs/specs/04-workflows.md §8.8, `docs/specs/08-decisions.md` §17 Z81). `P0` writes exactly
+`<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md`, never
+`preflight.md`, and the Python commit carries only the report, the roadmap phase file and
+each spec file the report's own `## Coverage` dispositions cite — any other dirty path is
+an exit-3 refusal (`docs/specs/06-configuration.md` §13). `aidw preflight --resume`
+re-validates the report and never re-invokes Pi; a `READY` verdict additionally needs the
+report's `## Decision` answers, one `- decision <n> :: <option> — <rationale>` line per
+numbered decision.
+
 ## Loops
 
 ### The `prompt` review loop (`P2`)
@@ -514,6 +543,7 @@ and every other exit's summary is unchanged.
 
 | Workflow | Gates | Asked |
 |---|---|---|
+| `preflight` | none | The merged preflight PR is the approval; a merged report is implicitly accepted. |
 | `prompt` | `approve-task-prompt` | Between the loop and the commit; **off by default**, enabled with `--require-approval`. Also recorded `denied` when the loop ends non-approving (`review-loop`), when a finding is a `spec-gap` (`spec-gap`), or when a finding carries no usable `Kind:` (`unclassified`). |
 | `implement` | `approve-implementation-pr` | Between `I7` and `I6`: the last chance to stop before the commit, push and PR. |
 | `review` | none | `review` publishes and stops; there is no decision to make. |
@@ -583,7 +613,8 @@ workflows:
   the stage unconditional (and `aidw doctor` warns about it).
 - `parallel_groups` members are stage **runtime names** of that workflow's static chain, not ids.
 - Unknown ids are refused; a malformed list is a refusal (exit 2) before any run state exists.
-- **Repo-added stages run in `implement`, `review` and `approve`, not in `prompt` or `fix`.**
+- **Repo-added stages run in `implement`, `review`, `approve` and `preflight`, not in `prompt`
+  or `fix`.**
   Those two resolve their stages by runtime name, so a repo-added entry is planned (the plan and
   the dry run reflect the declaration) but never executed, and the run warns about it — a
   declared stage that silently did not run would be worse than the warning.

@@ -49,7 +49,7 @@ pair. Each is a distinct skill and a distinct contract, so each is a distinct ev
 
 | # | Task type | Stage | Agent | Prompt | Model seam |
 |---|---|---|---|---|---|
-| 1 | **Preflight** | *(none — human diagnostic)* | — | `.pi/prompts/task-preflight.md` | bare `pi -p` |
+| 1 | **Preflight** | `P0` | `preflight` | `prompts/preflight.md` | agent `model:` |
 | 2 | **Task-prompt authoring** | `P1` | `task-author` | `prompts/task-prompt.md` | agent `model:` |
 | 3 | **Coding** | `I1` | `implementer` | `prompts/impliment-task.md` | agent `model:` |
 | 4a | **Code review** | `R1`/`F3` | `code-reviewer` | `prompts/code-review.md` | agent `model:` |
@@ -82,9 +82,11 @@ The harness reuses, does not reimplement:
 - `aidw.verdict.parse_verdict` / `aidw.findings.parse_review_findings` as the **parseability
   grader** — "did the model emit something AIDW can actually consume" is a first-class metric.
 
-For task type 1 (preflight), which has no AIDW stage, the harness invokes `pi -p` directly with
-a model and the prompt text, because `.pi/prompts/` is a human-run diagnostic tree, not part of
-`prompts/` (`aidw/inventory.py` fails `aidw prompts check` on any cross-reference).
+For task type 1 (preflight), the harness uses the same stage seam as every other type: `P0` of
+`aidw preflight` (07-C8.4) runs `prompts/preflight.md` on the `preflight` agent, so a sample is
+`load_agent("preflight")` with the model replaced, the prompt rendered, and the report the stage
+writes graded — there is no separate `pi -p` diagnostic path to keep in step
+(docs/specs/04-workflows.md §8.8).
 
 ## 3. Architecture
 
@@ -92,7 +94,6 @@ a model and the prompt text, because `.pi/prompts/` is a human-run diagnostic tr
 model-evals/                      # new top-level directory (import name: model_evals)
   cli.py                          # `uv run model-evals run <task> --models … --judge … --budget …`
   runner.py                       # load_agent → replace(model=…) → build_argv → pi.execute
-  preflight_runner.py             # the task-type-1 special case (bare `pi -p`)
   fixtures/                       # versioned fixture repos + planters + goldens
     coding/  review/  prompt/  preflight/  fix/
   graders/

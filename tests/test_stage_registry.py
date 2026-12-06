@@ -346,11 +346,13 @@ def test_i4_carries_paths_changed_and_its_architecture_default() -> None:
 
 def test_retained_stage_ids_are_the_vocabulary() -> None:
     """R6: ids are retained. §3.4's `author`/`review`/`implement` example ids are not."""
+    # 07-C8.4 re-owns `P0` as the sixth workflow's only core stage (docs/specs/04-workflows.md
+    # §8.8); 07-C8.3 had retired it with the in-run preflight stage.
     assert registry.STAGE_IDS == frozenset(
-        {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "P1",
+        {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "P0", "P1",
          "P2", "R1", "R2", "F1", "F2", "F3", "F4", "F5", "A1"}
     )
-    for workflow in ("implement", "review", "approve"):
+    for workflow in ("implement", "review", "approve", "preflight"):
         for stage in registry.get_workflow(workflow).stages:
             assert stage.id in registry.STAGE_IDS
     for stage in registry.get_workflow("prompt").stages:

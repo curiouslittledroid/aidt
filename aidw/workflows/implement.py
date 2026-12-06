@@ -102,7 +102,7 @@ The nine stages are not hardcoded here since E4.3: ``run()`` builds them with
 :func:`aidw.runner.plan_stages` over the ``aidw.stage_registry`` defaults, so the target
 repo's per-stage ``prompt:`` overlay applies and the prompts resolve against the located
 worktree (EXTRACTION.md §3.5, D2/D14). The shared preflight ladder
-(:func:`aidw.workflows.preflight.run_preflight`, 06-M1.4/Z23(b)) runs first: the two
+(:func:`aidw.workflows.ladder.run_preflight`, 06-M1.4/Z23(b)) runs first: the two
 config refusals, the E4.4 parallel-group check, and a **declared**
 ``workflows.implement.stages`` list (E4.5a, D12/D13). Disabling, removing or reordering a
 core stage is one ``ERROR`` per violation (stderr + exit 2, before any run record or
@@ -180,7 +180,7 @@ from aidw.target_config import (
     agent_configs_override,
     config_identity,
 )
-from aidw.workflows.preflight import RUNG_CONFIG, run_preflight
+from aidw.workflows.ladder import RUNG_CONFIG, run_preflight
 
 GATE = "approve-implementation-pr"
 

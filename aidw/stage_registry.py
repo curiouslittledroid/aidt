@@ -44,10 +44,12 @@ Dependency direction (EXTRACTION.md §3.5, task E4.1's trap list):
   config.
 
 Stage-id vocabulary (R6 — ids are *retained*, never renamed to the semantic
-``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P1``,
-``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). 07-C8.3 retired ``P0``: the
-planning preflight is committed evidence read by a Python rung, never a stage
-(docs/specs/08-decisions.md §17 Z80), so its id left the vocabulary with it. Two different fields are
+``author``/``review``/``implement`` of §3.4's illustrative YAML): ``I1``–``I9``, ``P0``,
+``P1``, ``P2``, ``R1``, ``R2``, ``F1``–``F5``, ``A1`` (:data:`STAGE_IDS`). 07-C8.3 retired
+``P0`` when the planning preflight became committed evidence read by a Python rung rather
+than a stage (docs/specs/08-decisions.md §17 Z80); 07-C8.4 re-owned it as the sixth
+workflow's only core stage (docs/specs/04-workflows.md §8.8, Z81), so it is back in the
+vocabulary — a different workflow's stage, not a second meaning. Two different fields are
 kept apart on purpose — ``id`` is the retained key (``"I1"``) and ``name`` is the runtime
 stage name (``"impliment-task"``), which is what ``state.json`` and the run artifacts key
 on. §3.4's ``author``/``review``/... ids illustrate the *schema shape* only.
@@ -151,6 +153,7 @@ STAGE_IDS = frozenset(
         "I7",
         "I8",
         "I9",
+        "P0",
         "P1",
         "P2",
         "R1",
@@ -744,16 +747,32 @@ _IMPLEMENT = WorkflowDefinition(
     parallel_groups=(("test", "update-architecture"),),
 )
 
+#: ``P0`` — the planning preflight's only stage, and ``aidw preflight``'s only core stage
+#: (07-C8.4, docs/specs/04-workflows.md §8.8, docs/specs/08-decisions.md §17 Z81). 07-C8.3
+#: retired the id when the preflight became a rung ``aidw prompt`` *reads*; this task gave
+#: the work behind that rung a command of its own, and the id is re-owned here rather than a
+#: new one invented (R6). The stage runs in the ``<branch>-preflight`` worktree and writes
+#: exactly one artifact — the report §8.1's ``require_preflight`` rung later validates — so
+#: the producer and the consumer share one grammar, never two.
+_PREFLIGHT_STAGE = StageDefinition(
+    "P0",
+    "preflight",
+    "preflight",
+    "preflight.md",
+    ("{phase}", "{epic}", "{task}"),
+)
+
+_PREFLIGHT = WorkflowDefinition(name="preflight", stages=(_PREFLIGHT_STAGE,))
+
 _PROMPT = WorkflowDefinition(
     name="prompt",
     stages=(
         # 07-C8.3 (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z80): the
-        # planning preflight is **not** a stage. It is committed evidence a human produces
-        # with the `task-preflight.md` diagnostic, and the prompt workflow's free-check
-        # ladder reads it (``aidw.workflows.prompt._phase_base``, gated on the resolved
-        # `require_preflight`) — a local, zero-Pi rung. 07-C8.2 had shipped it as ``P0``;
-        # that stage, its prompt invocation and its report move are gone, so the static half
-        # is the author alone.
+        # planning preflight is **not** a prompt stage. It is committed evidence a human
+        # produces and commits behind its own PR — since 07-C8.4 with ``aidw preflight`` —
+        # and the prompt workflow's free-check ladder reads it
+        # (``aidw.workflows.prompt._phase_base``, gated on the resolved
+        # `require_preflight`) — a local, zero-Pi rung. The static half is the author alone.
         StageDefinition(
             "P1",
             "task-prompt",
@@ -923,6 +942,10 @@ DEFAULTS: Mapping[str, WorkflowDefinition] = MappingProxyType(
         "review": _REVIEW,
         "fix": _FIX,
         "approve": _APPROVE,
+        # 07-C8.4 (docs/specs/04-workflows.md §8.8, docs/specs/08-decisions.md §17 Z81): a
+        # sixth registry name — and deliberately **not** a sixth chain-dispatchable one
+        # (``aidw.chain_wiring.WORKFLOWS`` stays five keys, chain-contract.md §3.1).
+        "preflight": _PREFLIGHT,
     }
 )
 

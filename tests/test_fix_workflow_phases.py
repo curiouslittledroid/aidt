@@ -283,7 +283,7 @@ def test_run_stage_and_load_all_are_called_as_module_globals() -> None:
     """Requirement 7: a qualified or aliased call would silently defeat the monkeypatches.
 
     ``run_stage`` is patched on ``aidw.workflows.fix`` in every fix test module and
-    ``load_all`` on both ``preflight_workflow`` and ``fix_workflow``. An attribute call
+    ``load_all`` on both ``ladder_workflow`` and ``fix_workflow``. An attribute call
     (``runner.run_stage``) or a renamed import alias runs a real stage — or reads real
     GitHub state — in the suite.
     """

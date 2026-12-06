@@ -64,7 +64,7 @@ from aidw.state import (
 from aidw.target_config import ResolvedConfig, agent_configs_override, config_identity
 from aidw.verdict import APPROVE, BLOCKED as VERDICT_BLOCKED, parse_verdict
 from aidw.workflows.implement import worktree_add_command
-from aidw.workflows.preflight import WarningsHook, run_preflight
+from aidw.workflows.ladder import WarningsHook, run_preflight
 
 R1 = "code-review"
 R2 = "review-findings-to-github"

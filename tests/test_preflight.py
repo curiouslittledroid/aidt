@@ -1,6 +1,6 @@
 """The shared workflow preflight ladder (docs/specs/04-workflows.md §8, docs/specs/06-configuration.md §12.1; 06-M1.4, §17 Z23(b)).
 
-The executable specification of :mod:`aidw.workflows.preflight`: its four refusal rungs
+The executable specification of :mod:`aidw.workflows.ladder`: its four refusal rungs
 and their code order, the refusal contract the caller owns (exit 2 + already-formatted
 stderr, never a print from the helper), re-entrancy for the two workflows that split the
 ladder (``prompt``'s stale-base ordering, ``implement``'s E4.4 groups check), and purity —
@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 from aidw import stage_registry
-from aidw.workflows.preflight import (
+from aidw.workflows.ladder import (
     RUNG_AGENTS,
     RUNG_CONFIG,
     RUNG_DECLARED,

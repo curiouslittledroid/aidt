@@ -47,6 +47,7 @@ import pytest
 from aidw.state import SUCCEEDED, RunState, StageRecord
 from aidw.verdict import APPROVE
 from aidw.workflows import prompt as prompt_workflow
+from aidw.workflows import citations
 
 # --------------------------------------------------------------------------- #
 # The pinned phase pipeline (docs/specs/08-decisions.md §17 Z23(a); prompt-fixed names)
@@ -264,7 +265,6 @@ def test_prompt_driver_contract_and_phase_shape() -> None:
         "effective_max_revisions",
         "review_loop_block",
         "_loop_summary",
-        "_spec_feasibility_gaps",
         "_check_conciseness",
         "_commit_reviewed_prompt",
         "_recorded_fix_rounds",
@@ -281,6 +281,9 @@ def test_prompt_driver_contract_and_phase_shape() -> None:
         "derive_branch_name",
     ):
         assert callable(getattr(prompt_workflow, name))
+    # Z81(b): this reader moved to ``citations``; the reference must not depend on the
+    # prompt module's re-import style, so it is asserted on its own home.
+    assert callable(citations._spec_feasibility_gaps)
 
 
 def test_driver_sequences_every_driver_phase_in_pipeline_order() -> None:

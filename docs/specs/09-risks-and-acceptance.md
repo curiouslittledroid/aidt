@@ -52,7 +52,7 @@ repository** (the toolkit dogfooding its own SDLC, D21):
 10. `uv run aidw review --pr <n> --dry-run` prints the findings manifest and creates no GitHub
     state; `uv run aidw fix --pr <n> --dry-run` lists available approved children via the bundled
     `review_followup.py select`; `uv run aidw approve-followups --pr <n> --dry-run` prints its
-    plan; each of the five workflows and `uv run aidw exec --dry-run` creates no run state.
+    plan; each of the six workflows and `uv run aidw exec --dry-run` creates no run state.
 11. Every stage appends a record to `<state root>/<repo-slug>/runs/<run-id>/state.json`; a failed
     stage can be resumed with `--resume`; a repeated verification gate against an unchanged tree
     is cited as `reused:` rather than re-run.

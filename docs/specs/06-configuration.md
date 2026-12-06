@@ -215,6 +215,7 @@ aidw version
 aidw doctor
 
 # workflows
+aidw preflight <phase> <epic> <task> [--resume] [--strict] [--dry-run]
 aidw prompt    <phase> <epic> <task> [--resume] [--from <stage>] [--from-prompt <path>]
               [--require-approval] [--yes]
               [--no-fetch] [--allow-incomplete-prereqs] [--max-revisions <n>] [--skip-gates ...]

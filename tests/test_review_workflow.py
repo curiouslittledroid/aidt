@@ -27,7 +27,7 @@ from aidw.state import (
     StageRecord,
     run_dir,
 )
-from aidw.workflows import preflight as preflight_workflow
+from aidw.workflows import ladder as ladder_workflow
 from aidw.workflows import review as review_workflow
 
 #: ``worktree_repo`` checks the task branch out in ``<workspace>/task`` (§3.2).
@@ -141,11 +141,11 @@ class _FakeStages:
 def _patch_load_all(monkeypatch, fake) -> None:
     """Install a fake ``load_all`` for both trees ``review`` loads agents from.
 
-    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.ladder``, while the
     PR-head worktree reload stays in the workflow: a fake that must answer both is
     installed on both modules.
     """
-    for module in (preflight_workflow, review_workflow):
+    for module in (ladder_workflow, review_workflow):
         monkeypatch.setattr(module, "load_all", fake)
 
 

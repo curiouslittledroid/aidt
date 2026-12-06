@@ -2343,19 +2343,19 @@ def test_compatibility_check_is_imported_by_the_workflow_not_reverse() -> None:
     Since E4.3 the compatibility check runs inside
     :func:`aidw.target_config.resolve_workflow_config` — the one seam all five workflows use
     so their two config refusals cannot drift — and since 06-M1.4 that seam is reached once,
-    through :func:`aidw.workflows.preflight.run_preflight`, which is what ``prompt.py``
+    through :func:`aidw.workflows.ladder.run_preflight`, which is what ``prompt.py``
     wires in. The direction is unchanged: a workflow imports ``target_config``, never the
     other way round.
     """
     from aidw import target_config
-    from aidw.workflows import preflight as preflight_workflow
+    from aidw.workflows import ladder as ladder_workflow
     from aidw.workflows import prompt as prompt_workflow
 
     assert (
-        preflight_workflow.resolve_workflow_config
+        ladder_workflow.resolve_workflow_config
         is target_config.resolve_workflow_config
     )
-    assert prompt_workflow.run_preflight is preflight_workflow.run_preflight
+    assert prompt_workflow.run_preflight is ladder_workflow.run_preflight
     assert not any(
         module.startswith("aidw.workflows")
         for module in _imported_modules(inspect.getsource(target_config))
@@ -4032,13 +4032,13 @@ def test_a_bad_pointer_names_both_the_pointer_and_the_missing_path(
 def test_the_workflow_seam_delegates_to_the_primitive(tmp_path: Path) -> None:
     """Requirement 2: `resolve_workflow_config` survives, unchanged, as the workflows' seam."""
     from aidw import target_config
-    from aidw.workflows import preflight as preflight_workflow
+    from aidw.workflows import ladder as ladder_workflow
 
     target = _pointer_target(tmp_path)
     _write_relocated_config(target, "schema_version: 1\nmax_revisions: 7\n")
 
     assert (
-        preflight_workflow.resolve_workflow_config
+        ladder_workflow.resolve_workflow_config
         is target_config.resolve_workflow_config
     )
     from_seam, seam_issues = resolve_workflow_config(target, toolkit_version="1.7.0")

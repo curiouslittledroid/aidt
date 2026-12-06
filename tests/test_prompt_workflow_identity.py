@@ -14,7 +14,7 @@ from aidw import __version__, git, lock, state
 from aidw.config import ERROR, Issue
 from aidw.paths import repo_root, toolkit_root
 from aidw.target_config import config_identity, resolve_workflow_config
-from aidw.workflows import preflight as preflight_workflow
+from aidw.workflows import ladder as ladder_workflow
 from aidw.workflows import prompt as prompt_workflow
 
 from prompt_workflow_harness import (
@@ -253,7 +253,7 @@ def test_invalid_agent_config_refuses_before_worktree_or_run_state(
 
     # 06-M1.4: the control-root rung lives in the shared preflight helper; the worktree
     # reload stays in the workflow, so both carry the same fake.
-    for module in (preflight_workflow, prompt_workflow):
+    for module in (ladder_workflow, prompt_workflow):
         monkeypatch.setattr(module, "load_all", _invalid)
     monkeypatch.setattr(prompt_workflow, "run_stage", _explode_stage)
 

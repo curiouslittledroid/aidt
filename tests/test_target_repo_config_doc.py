@@ -622,8 +622,16 @@ def test_a_repo_declared_workflow_name_has_no_entry_point(tmp_path: Path) -> Non
     # The open map accepts it: no ERROR, and it is declared.
     assert [issue for issue in declared.issues if issue.level == ERROR] == []
     assert "my-own-workflow" in declared.workflows
-    # Nothing can run it: the registry's workflow set is the five, and only the five.
-    assert set(DEFAULTS) == {"prompt", "implement", "review", "fix", "approve"}
+    # Nothing can run it: the registry's workflow set is closed, and only these six names —
+    # the five chain-dispatchable workflows plus 07-C8.4's registry-only `preflight`.
+    assert set(DEFAULTS) == {
+        "prompt",
+        "implement",
+        "review",
+        "fix",
+        "approve",
+        "preflight",
+    }
     with pytest.raises(UnknownWorkflowError):
         get_workflow("my-own-workflow")
 

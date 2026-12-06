@@ -10,9 +10,15 @@ with no ``aidw`` import beyond the five workflow modules themselves — and ever
 rebuilding it. The other trapped home is ``aidw/cli.py``: ``doctor`` cannot import ``cli``
 (``cli`` imports ``doctor``), so a mapping defined there would be duplicated by C3.4.
 
-The five keys are exactly :data:`aidw.stage_registry.DEFAULTS`' keys — the registry names a
-chain declares (``approve``, never the command spelling ``approve-followups``). The mapping
-is a read-only view, so a consumer cannot swap a module out from under another.
+The five keys are the **chain-dispatchable** subset of :data:`aidw.stage_registry.DEFAULTS`'
+keys — the registry names a chain declares (``approve``, never the command spelling
+``approve-followups``). Since 07-C8.4 the registry names a sixth workflow, ``preflight``,
+and it is deliberately absent here: a chain holds no step that waits for a merge, so a
+``preflight`` step could only produce a guaranteed exit 2 at the next step
+(docs/specs/04-workflows.md §8.8, ``docs/specs/chain-contract.md`` §3.1). ``aidw.chain_registry``
+refuses that name at load with the reason (``NON_CHAIN_WORKFLOWS``) rather than letting this
+mapping's omission surface as a caller bug. The mapping is a read-only view, so a consumer
+cannot swap a module out from under another.
 """
 
 from __future__ import annotations

@@ -35,7 +35,7 @@ from aidw.state import (
     save,
 )
 from aidw.workflows import implement as implement_workflow
-from aidw.workflows import preflight as preflight_workflow
+from aidw.workflows import ladder as ladder_workflow
 
 
 def _git_run(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -269,11 +269,11 @@ _AGENTS: dict[str, _FakeAgent] = {
 def _patch_load_all(monkeypatch, fake) -> None:
     """Install a fake ``load_all`` for both trees ``implement`` loads agents from.
 
-    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.preflight``, while the
+    Since 06-M1.4 the control-root rung lives in ``aidw.workflows.ladder``, while the
     located worktree's reload stays in the workflow: a fake that must answer both (so its
     ``calls`` list records ``[control, worktree]`` in order) is installed on both modules.
     """
-    for module in (preflight_workflow, implement_workflow):
+    for module in (ladder_workflow, implement_workflow):
         monkeypatch.setattr(module, "load_all", fake)
 
 
