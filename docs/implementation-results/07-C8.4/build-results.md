@@ -3,7 +3,7 @@
 **Branch:** `07-C8.4`
 **Date:** 2026-12-06
 **Spec:** `docs/specs/04-workflows.md` §§8.1, 8.8; `docs/specs/06-configuration.md` §§13, 14; `docs/specs/05-run-state.md` §9; `docs/specs/chain-contract.md` §3.1; `docs/specs/workflow-stages.md`; `docs/specs/08-decisions.md` §17 (Z81, Z82)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#263](https://github.com/curiouslittledroid/aidt/pull/263)
 
 ## Summary
 
