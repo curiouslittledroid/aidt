@@ -3,7 +3,7 @@
 **Branch:** `07-C8.3`
 **Date:** 2026-12-06T07:33:03Z
 **Spec:** `docs/specs/04-workflows.md` §8.1; `docs/specs/06-configuration.md` §12; `docs/specs/target-repo-config.md` (config field inventory); `docs/specs/workflow-stages.md` (`prompt` stage inventory); `docs/specs/aidw-config.schema.json`; `docs/specs/08-decisions.md` §17 (Z80)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #260 — https://github.com/curiouslittledroid/aidt/pull/260
 
 ## Summary
 
