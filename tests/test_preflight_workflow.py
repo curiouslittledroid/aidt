@@ -623,6 +623,40 @@ def test_a_report_citing_a_spec_outside_the_enumeration_is_refused(
     assert _commit_count(_worktree(control)) == 1
 
 
+def test_a_git_status_failure_fails_the_run_instead_of_reading_as_clean(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A non-zero `git status` exit is a failed run (exit 1), never an empty dirty set.
+
+    `_dirty_paths` used to return `[]` on the failure, which `_commit` read as "the
+    owned paths are clean" — pushing the branch without the report commit and opening
+    the PR anyway.  The run fails closed: nothing is committed, pushed or published.
+    """
+    control = _repo(tmp_path)
+    stage = _Stage(_report())
+    gh, pushes = _patch(monkeypatch, stage=stage)
+    delegate = git._git_out
+
+    def fail_status(repo, args, **kwargs):
+        if args[:3] == ["status", "--porcelain", "-z"]:
+            return 1, "", "fatal: unable to read the index"
+        return delegate(repo, args, **kwargs)
+
+    monkeypatch.setattr(git, "_git_out", fail_status)
+    capsys.readouterr()
+
+    assert _run(control) == 1
+    err = capsys.readouterr().err
+    assert "git status failed" in err
+    assert "fatal: unable to read the index" in err
+    assert _latest(control).status == FAILED
+    # Nothing committed, nothing pushed, no PR opened — a green-looking run that
+    # published the wrong content is exactly what this refusal exists to stop.
+    assert _commit_count(_worktree(control)) == 1
+    assert pushes == []
+    assert [argv for argv in gh.created if argv[1:3] == ["pr", "create"]] == []
+
+
 def test_a_second_run_reuses_a_clean_worktree(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -871,6 +905,55 @@ def test_resume_re_reads_roadmap_and_spec_inputs_from_the_preflight_worktree(
     assert stage.calls == 0
     assert _latest(control).status == SUCCEEDED
     assert _committed_paths(worktree) == [REPORT_REL, ROADMAP_REL]
+
+
+def test_resume_commits_a_spec_that_exists_only_in_the_preflight_worktree(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """§8.8: the commit's owned set enumerates cited specs from the tree it commits in.
+
+    A spec drafted during the preflight exists only on the report branch.  Validation
+    re-reads the roadmap entry and its citations from that worktree on `--resume`, so a
+    label resolving only there must also resolve for the commit: enumerating against
+    the control checkout dropped it from the owned set, and a correct report was
+    refused exit 3 as carrying an unattributable path.
+    """
+    new_spec_rel = "docs/specs/05-decisions.md"
+    control = _repo(tmp_path)
+    _blocked_run(control, monkeypatch, _report("NEEDS A DECISION FIRST"))
+    worktree = _worktree(control)
+
+    # The owner drafts a new spec on the report branch and cites it from the entry —
+    # worktree-only edits the control checkout never sees.
+    changed_phase = PHASE_FILE.replace(
+        f"(`{SPEC_REL}` §8.1)",
+        f"(`{SPEC_REL}` §8.1) (`{new_spec_rel}` §2)",
+    )
+    (worktree / ROADMAP_REL).write_text(changed_phase, encoding="utf-8")
+    new_spec = worktree / new_spec_rel
+    new_spec.parent.mkdir(parents=True, exist_ok=True)
+    new_spec.write_text(
+        "# Decisions\n\n## 2. The decision record\n\n"
+        "The rule the new citation settles.\n",
+        encoding="utf-8",
+    )
+    coverage = (
+        f"- entry :: the thing exists⏎\n"
+        f"- cited {new_spec_rel} ::     and the second clause."
+    )
+    (worktree / REPORT_REL).write_text(
+        _report("READY", coverage=coverage), encoding="utf-8"
+    )
+    stage = _Stage(_report("READY"))
+    _patch(monkeypatch, stage=stage)
+    capsys.readouterr()
+
+    assert _run(control, resume=True) == 0
+    assert stage.calls == 0
+    assert _latest(control).status == SUCCEEDED
+    assert sorted(_committed_paths(worktree)) == sorted(
+        [REPORT_REL, ROADMAP_REL, new_spec_rel]
+    )
 
 
 def test_resume_without_a_recorded_run_is_a_usage_error(

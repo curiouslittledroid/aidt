@@ -957,6 +957,17 @@ def _commit(opened: _Opened, report: str) -> _Stop | None:
     worktree = opened.located.target.root
     owned = _owned_paths(opened, report)
     dirty = _dirty_paths(worktree)
+    if dirty is None:
+        # F2 (PR #263 review): an unknown worktree state is a failed run, never "clean" —
+        # returning [] here would push a branch whose report commit was never made.
+        opened.state.status = FAILED
+        save(opened.directory, opened.state)
+        print(
+            "refusing: `git status` failed in the preflight worktree, so the set of "
+            "dirty paths is unknown; nothing was committed or pushed.",
+            file=sys.stderr,
+        )
+        return _Stop(1)
     unattributable = [path for path in dirty if path not in owned]
     if unattributable:
         opened.state.status = BLOCKED
@@ -1000,6 +1011,13 @@ def _owned_paths(opened: _Opened, report: str) -> list[str]:
     against (``_cited_specs``): a ``cited <label>`` disposition that resolves is a path this
     commit may carry, and a label outside the enumeration was already refused as a report
     defect. Order is deterministic (report, roadmap, then cited files in citation order).
+
+    The enumeration reads ``opened.located.target`` — the tree this commit runs in — never
+    the control checkout: on ``--resume`` the report branch is the human's editing surface
+    (§8.8), so a spec drafted there resolves only from the worktree, and re-enumerating
+    against the control root would drop it from the owned set and refuse a correct report
+    as "unattributable" (the same rule ``_read_report`` follows by reading the report from
+    ``opened.located.target``).
     """
     preflight = opened.preflight
     cited_paths: list[str] = []
@@ -1011,7 +1029,7 @@ def _owned_paths(opened: _Opened, report: str) -> list[str]:
     }
     if labels:
         references = _cited_specs(
-            opened.request.repo,
+            opened.located.target,
             preflight.entry,
             preflight.task_line,
             preflight.done_block,
@@ -1020,9 +1038,9 @@ def _owned_paths(opened: _Opened, report: str) -> list[str]:
         for reference in references:
             if reference.label not in labels or reference.path is None:
                 continue
-            # ``relative`` is the repo-relative path the enumeration already prints, and the
-            # worktree is a checkout of the same branch the enumeration read, so the path is
-            # the same file in the tree this commit runs in.
+            # ``relative`` is the repo-relative path of the file the enumeration resolved
+            # against ``opened.located.target`` — the very tree this commit runs in — so
+            # the path it hands ``git add`` names that file and no other.
             relative = reference.relative
             if relative not in cited_paths:
                 cited_paths.append(relative)
@@ -1034,21 +1052,29 @@ def _owned_paths(opened: _Opened, report: str) -> list[str]:
     return list(dict.fromkeys(owned))
 
 
-def _dirty_paths(repo: Path) -> list[str]:
+def _dirty_paths(repo: Path) -> list[str] | None:
     """Every dirty path in the worktree, repo-relative (porcelain v1, ``-z`` form).
 
     ``-z`` keeps a path containing spaces intact (``git status --porcelain`` would quote
     it). A rename/copy entry is followed by the original path as its own token, which is
     skipped: the commit set names destinations.
+
+    Fails closed (F2, PR #263 review): a non-zero ``git status`` exit returns ``None``,
+    never ``[]`` — an unknown worktree state must stop the run, and every other git
+    failure in this module already does (§8.8's exit-code rule). The git diagnostic is
+    printed here so the operator sees the cause; ``_commit`` turns ``None`` into the
+    run failure.
     """
     # ``--untracked-files=all`` is load-bearing: the default porcelain output collapses an
     # entirely-new directory to ``?? <dir>/``, which is not the report path the owned set
     # names and would make a fresh report look unattributable.
-    code, out, _error = git._git_out(
+    code, out, error = git._git_out(
         repo, ["status", "--porcelain", "-z", "--untracked-files=all"]
     )
     if code != 0:
-        return []
+        reason = git._failure_reason(error) or f"git status exited {code}"
+        print(f"git status failed in the preflight worktree ({reason}).", file=sys.stderr)
+        return None
     tokens = out.split("\0")
     paths: list[str] = []
     index = 0
