@@ -101,6 +101,8 @@ Full story, including the order of the appends and the `append_agents_md` marker
 | Gate commands look absent | `aidw doctor` → `gates heading` warning; then `docs/specs/target-repo-config.md`'s `gates_heading` |
 | A prompt edit had no effect | Is the repo shadowing it at `<target>/aidw/prompts/`? Resolution precedence is docs/specs/06-configuration.md §12.3 |
 | An agent used a tool its `tools:` list never granted | MCP tools are **not** gated by `tools:` — see the MCP deep dive. `codemode` can be added by Pi itself |
+| `aidw agents show` disagrees with the model a run actually used | `aidw agents`/`aidw exec` deliberately ignore `paths.agent_configs_dir` — see the target-repo overrides deep dive |
+| A repo config value had no effect | Is it a value (`config.yaml`), a prompt file (`aidw/prompts/`), or an agent shadow (`aidw/agent-configs/`)? The three layers are independent — see the target-repo overrides deep dive |
 | `mcp_config:` set but the stage died with `Unknown option: --mcp-config` | That flag belongs to a Pi extension (e.g. `pi-mcp-adapter`), not stock Pi — see the MCP deep dive |
 | A stage ran that had nothing to do | Check the stage's `when=`/`when_paths` in `docs/specs/workflow-stages.md` |
 | A dry run created no run directory | By design — `--dry-run` creates no run state at all (docs/specs/08-decisions.md §17 Z14) |
@@ -130,6 +132,14 @@ commit** stamp — read the stamp before trusting a claim.
   tree, `--ignore` scope, the two-writer `state.json` lock), the stages people call "gated" that
   are not gates, and `mythical-forge`'s `## Gate commands` file as the worked example of a target
   repo's contract.
+- [What can a target repo override? — the complete surface](docs/faq/target-repo-overrides.md)
+  — the three layers that actually exist (the `aidw_dir` pointer, `config.yaml` values, and the
+  files beside it in `prompts/`, `conventions.md`, `agent-configs/`), the three separate
+  precedence ladders (values, prompts, agents), and what a target repo can **never** override
+  (the shipped `agents/**` context files, the workflow bodies, core stage order, the bundled
+  scripts). Includes why `repo:` is mostly display, why `aidw agents show` ignores your override
+  directory, why an override YAML silently drops that agent's hard rules, and the commands that
+  show what a repo really resolves.
 - [The test stage and TDD — does `/test` just write passing tests, and can a repo do tests-first?](docs/faq/test-stage-and-tdd.md)
   — why `/test` runs a different model than the implementer and is read-only with respect to
   implementation code, why a `Fail` verdict blocks the PR (`Q1.1`/`Z10`), why literal TDD is not
