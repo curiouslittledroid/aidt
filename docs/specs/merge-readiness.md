@@ -92,7 +92,9 @@ gate). Exit codes are in §8.
 ## 4. Measured signals (the `measure` phase)
 
 All of these are computed in Python with no model call. The git reads use the same discipline
-as `aidw.verification`: three read-only `git` spawns per assessment, no network.
+as `aidw.verification`: three read-only `git` spawns for the tree identity (`rev-parse`, the
+`--name-only` diff and `ls-files --others`), plus the two diff reads in the `change` row below —
+five read-only `git` spawns per assessment, no network.
 
 | Id | Value | Source | Why it earns its place |
 |---|---|---|---|
@@ -157,7 +159,21 @@ Closed set, spelled once in code:
 | `api-contract` | `openapi*.y*ml`, `**/routes/**`, `**/api/**`, `*.proto` |
 
 A path may carry more than one tag; rules are evaluated in table order and all matches are
-kept. Unmatched paths are `source`.
+kept — with one exception: `config` applies only when no other class matched, so a lockfile is
+`dependency` (not also `config`) and a file under `.github/` is `infra-ci` (not also `config`).
+Unmatched paths are `source`, which is a fallback tag and **not** a member of the closed class
+set: `change_class` (§5.2) offers the ten classes above and nothing else, and
+`assess.merge.allowed_classes` draws from those ten.
+
+**Rule matching (decision Z79).** A rule is either a repo-relative *prefix* (`docs/`, `tests/`)
+or a *glob* over the repo-relative path (`*.md`, `test_*`, `**/migrations/`, `openapi*.y*ml`);
+the table above is the complete toolkit default set and is evaluated as written. A repo may
+only **add prefix rules** through `assess.classes` (§12): a configured glob is an `ERROR`,
+because a repo-declared path set is prefixes (`when_paths`, Z11/Z12) and a glob that silently
+never matches is the failure Z12(a) records. A prefix matches by
+`path == prefix or path.startswith(prefix + "/")`, the rule `verification._excluded` applies;
+a glob is matched against the whole repo-relative path, with `*` confined to one path segment
+and `**` crossing segments.
 
 ### 5.2 The questions
 
