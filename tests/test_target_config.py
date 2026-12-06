@@ -4190,14 +4190,18 @@ def test_this_repos_config_loads_through_the_pointer_with_zero_issues() -> None:
     assert (pointer.read_bytes(), config.read_bytes()) == before
 
 
-def test_this_repos_chains_are_the_example_chains_and_no_other_key() -> None:
-    """The file is exactly ``schema_version: 2`` + the example's ``chains:`` block.
+def test_this_repos_chains_are_the_example_chains_plus_the_codegraph_index_step() -> None:
+    """The file is ``schema_version: 2`` + the example's ``chains:`` block + one local step.
 
     Prompt-fixed content decision: the repo's config is the three compositions verbatim
     under the mandatory v2 header — no ``paths:`` override, and none of the example's
-    "copy-paste reference" commentary, which would be false here. Comparing the parsed
-    documents (not the bytes) is the contract: the reference's inline comments are prose,
-    its composition is what both files must agree on.
+    "copy-paste reference" commentary, which would be false here. The one repo-local delta
+    is ``task-to-pr``'s ``index`` script step, which builds the CodeGraph index in the task
+    worktree between ``prompt`` and ``implement`` (Z78). The reference file stays the three
+    historical compositions, so the delta is asserted here as exactly one step rather than
+    mirrored into ``chains.example.yaml``. Comparing the parsed documents (not the bytes)
+    is the contract: the reference's inline comments are prose, its composition is what
+    both files must agree on.
     """
     document = yaml.safe_load(
         (REPO_AIDW_DIR / "config.yaml").read_text(encoding="utf-8")
@@ -4206,7 +4210,21 @@ def test_this_repos_chains_are_the_example_chains_and_no_other_key() -> None:
         (REPO_ROOT / "chains.example.yaml").read_text(encoding="utf-8")
     )
 
-    assert document == {"schema_version": 2, "chains": example["chains"]}
+    assert set(document) == {"schema_version", "chains"}
+    assert document["schema_version"] == 2
+
+    chains = copy.deepcopy(document["chains"])
+    steps = chains["task-to-pr"]["steps"]
+    assert [step["id"] for step in steps] == ["prompt", "index", "implement"]
+    (index,) = [step for step in steps if step["id"] == "index"]
+    steps.remove(index)
+    # The local step is the whole delta: a `script` step that initialises the index in the
+    # worktree `prompt` created. Its declared `PATH` is machine-local and is deliberately
+    # not asserted here (the loader validates it as a literal string).
+    assert index["script"]["run"] == ["codegraph", "init"]
+    assert index["script"]["cwd"] == "task_worktree"
+
+    assert chains == example["chains"]
     # Declaration order is `aidw run --list`'s order (contract §11).
     assert tuple(document["chains"]) == (
         "task-to-pr",

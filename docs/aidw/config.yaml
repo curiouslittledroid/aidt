@@ -3,7 +3,8 @@
 # It lives at `docs/aidw/config.yaml` because `aidw/` is this repo's Python package: the
 # root `aidw.config.yaml` pointer (`aidw_dir: docs/aidw`) relocates the whole convention
 # here (docs/specs/01-overview.md §3.2, docs/specs/06-configuration.md §12.1). The toolkit reads it, so the chains below are behaviour, not
-# reference: they are the same three compositions `chains.example.yaml` ships.
+# reference: they are the same three compositions `chains.example.yaml` ships, plus this
+# repository's own `index` setup step in `task-to-pr` (see the note on that step).
 #
 # `chains:` requires `schema_version: 2` (docs/specs/08-decisions.md §17 Z36, docs/specs/chain-contract.md §2.2),
 # and there is deliberately no `paths:` block: unset `paths.specs_dir`/`paths.*` leaves
@@ -27,6 +28,20 @@ chains:
           phase: $input.phase
           epic: $input.epic
           task: $input.task
+      # Build the CodeGraph index before the implementation agents read the code.
+      # `codegraph init` initialises `.codegraph/` and builds the initial index in one
+      # call; the directory's tracked `.gitignore` keeps the worktree clean. The step sits
+      # **after** `prompt` because that is the step that creates the task worktree — a
+      # step before it would resolve `cwd: task_worktree` to nothing and stop at exit 4.
+      # `PATH` is declared because a `script` step's child environment is an allowlist and
+      # never inherits the operator's (docs/specs/chain-contract.md §3.3), so a bare
+      # `run[0]` needs it; the value is this workspace's machine-local nvm prefix.
+      - id: index
+        script:
+          run: [codegraph, init]
+          cwd: task_worktree
+          env:
+            PATH: "/Users/phil/.nvm/versions/node/v24.18.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       - id: implement
         workflow: implement
         args:
