@@ -834,5 +834,76 @@ preserve, because each is cheap to lose and expensive to discover.
   *after* the outcome is recorded, so no model text can change it. There is no assessment
   cache and no `--resume`.
 
+### 8.8 `aidw preflight <phase> <epic> <task>` (**specified by 07-C8.4; not implemented**)
+
+The planning preflight as a command of its own: it produces the committed report §8.1's
+`require_preflight` rung reads, on a branch and behind a PR, so that report's amendments reach
+the **base** branch before the task runs.
+
+```text
+preflight (shared ladder: config refusals, declared stage list, agent configs, declared
+           stages — never a second copy, Z23(b); then the roadmap readers and the
+           cited-spec gap check; fetch and refuse when the base branch is behind origin)
+  → create the preflight worktree for the derived branch (Python-owned branch setup)
+  → P0 preflight       (agent preflight)  writes
+                        <implementation_results_dir>/<phase>-<task>/preflight-report.md inside
+                        that worktree, and nowhere else
+  → commit (Python, one commit): the report, the roadmap phase file, and every spec file the
+                                 report's `## Coverage` dispositions cite
+  → push the branch and open the PR — never a gate, never a merge
+```
+
+- **The branch is the task branch suffixed `-preflight`** — `repo.branch_pattern` formatted from
+  the entry's ids and suffixed, derived rather than a second configurable pattern — so the human
+  gets a tree to edit in and the task branch is never touched. Branch setup is §8.1's: a clean
+  existing worktree is **reused**, a dirty one or a leftover branch with no worktree refuses
+  **exit 4** printing §8.1's two copy-pasteable recovery commands. Why it is its own branch: the
+  amendments must be on the base branch before `prompt` runs — that is what makes `P1`'s input
+  settled, what keeps a task PR about the task, and what lets the next entry's preflight read the
+  corrected spec; on the task branch the planning edits and the implementation would be one
+  review and would be hidden from every later preflight until that task merged.
+- **The ladder is shared, never copied.** `run_preflight` and its four rungs live in
+  `aidw/workflows/ladder.py` (moved there unchanged out of `aidw/workflows/preflight.py`, whose
+  name this workflow takes) and the roadmap and citation readers live in
+  `aidw/workflows/citations.py`; `prompt` and this workflow import both, so a broken config, an
+  invalid declared stage list, a load-time agent refusal, a missing spec section and a stale base
+  refuse exactly as they do for the five (Z23(b)).
+- **The report's contract is §8.1's, unchanged.** `P0` writes the entry's `preflight-report` —
+  `<paths.implementation_results_dir>/<phase>-<task>/preflight-report.md`, never `preflight.md`
+  (§17 Z80(e)) — and the report must satisfy `_preflight_report_gaps`' grammar: a bare
+  `Verdict:` declaration in `READY` / `NEEDS A DECISION FIRST` / `BLOCKED`, numbered `### <n>.`
+  decisions each carrying `Options:`, `Recommended default:`, a backticked `Pin:` and `Costs:`,
+  and a `## Coverage` section last whose fragments reproduce the entry's `Done when` block byte
+  for byte. The workflow and §8.1's rung read that one grammar, so a `READY` report the one
+  producer can write is a `READY` report the other can validate. `P0` returns to the stage
+  vocabulary as this workflow's only core stage (`STAGE_IDS`, and
+  `docs/specs/workflow-stages.md`'s stage-id table) — the id 07-C8.3 retired, re-owned here.
+- **Exit codes** are `0` success, `1` a failed stage, `2` a config/agent/stage-list refusal (or a
+  missing prompt home), `3` a report that is not `READY` or a commit set that cannot be
+  attributed to the report, and `4` the branch-setup refusals above. Every one lands instead of a
+  PR; none merges.
+- **The run ends at a committed, pushed branch with an open PR and nothing else.** No gate is
+  added and no approval is recorded: the human checkpoint is the PR review, and a merge stays the
+  delivery pipeline's (§1.2, `docs/specs/08-decisions.md` §17). A `gh` failure fails the run with
+  the commit already made, so a re-run finds the work rather than a second copy of it.
+- **The commit set is widened, not the committer** (§13): one commit carrying the report, the
+  roadmap phase file and each spec file the report's own `## Coverage` dispositions cite; any
+  other dirty path is refused **exit 3**, so AIDW never commits a path it cannot attribute to
+  the report.
+- **`--resume` re-validates and never re-invokes Pi.** After a human or an agent edits the
+  report's decision answers and/or the cited spec and roadmap text, `--resume` re-reads the
+  report, re-runs `_preflight_report_gaps` and the verdict read, and commits and pushes the same
+  branch on `READY`, updating the PR; a verdict that is not `READY` leaves the worktree dirty and
+  the run `blocked` at exit 3 naming the report and, for `BLOCKED`, the roadmap split the entry
+  needs. A `READY` verdict additionally requires the report's decision answers to carry one entry
+  per numbered decision — the `decision <n>` marker, the chosen option and a one-clause rationale
+  — so a re-validated `READY` is never a report whose decisions nobody answered.
+- **`--dry-run`** plans the stage and the branch-setup command and writes nothing at all (§9.4,
+  Z14): no branch, no worktree, no run record, no report.
+- **Chains do not dispatch it.** `aidw run` accepts no `workflow: preflight` step: a chain holds no
+  step that waits for a merge, so a `preflight` step could only produce a guaranteed exit 2 at the
+  next step. `aidw/chain_wiring.py` therefore stays a five-key map — six registry names, five
+  chain-dispatchable (`docs/specs/chain-contract.md` §3.1).
+
 ---
 

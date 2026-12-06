@@ -185,6 +185,11 @@ repository still reports them.
   set) and `fix`'s `F5 commit-and-push` (§8.4), which publishes a converged fix run's changes only
   when that run closed an issue — a dirty tree with nothing closed is skipped, never committed,
   so unowned dirt is not swept into somebody else's commit.
+- A Python commit point may widen its **owned path set** but never its committer: this run's
+  single commit carries the reviewed prompt (§8.1), and `aidw preflight`'s carries exactly the
+  preflight report, the roadmap phase file and the spec files the report's own `## Coverage`
+  dispositions cite (§8.8) — nothing else, and any other dirty path is an exit-3 refusal, so
+  AIDW never commits a path it cannot attribute to the report.
 
 `github.py` only:
 
