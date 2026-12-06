@@ -48,7 +48,7 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   leaves open — each as a numbered decision with its options, default, pin and costs — and cite
   each settled decision into `Requirements` as the decision it is, with its rationale. The prompt
   must carry **no** `Open decisions (blocking)` entry: `aidw implement` refuses a prompt that still
-  carries one (exit 2, design §17 Z59). An **owner** seam the report does not settle — a config
+  carries one (exit 2, the AIDT decision log (Z59)). An **owner** seam the report does not settle — a config
   surface, an exit code, a schema shape or the content of a recorded artefact — is not yours to
   invent either: report `blocked: <reason>` naming it, so the owner answers before a prompt
   exists. A smaller decision the spec leaves to the implementer keeps the `prompt-fixed` label
@@ -62,9 +62,9 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
   could ever be authored as one prompt), while a change to a test, table, drift guard or document
   that describes **surviving** behaviour is a re-baseline and does count. Enumeration beats a
   count: the entry names what is deleted and what is re-baselined, so this check re-applies a
-  list rather than a recollection (design §17 Z70). Report `blocked: <reason>` naming the split
+  list rather than a recollection (the AIDT decision log (Z70)). Report `blocked: <reason>` naming the split
   it needs — one entry per deliverable class — because the split is a roadmap edit outside this
-  workflow (design §17 Z13) and only a re-authored entry unblocks a re-run.
+  workflow (the AIDT decision log (Z13)) and only a re-authored entry unblocks a re-run.
 - IMPORTANT: when you finish writing the task prompt, return exclusively the path to the prompt
   file created — or, when blocked, `blocked: <reason>` — and nothing else.
 
@@ -103,7 +103,7 @@ Open decisions (blocking) — omit this section entirely when there are none:
 - <One owner decision, numbered: the decision, the options, the default you recommend,
   what each option costs, and the `path:Symbol` pin it changes. A section that survives
   in the prompt is a refusal — `aidw implement` exits 2 until the owner answers each
-  decision in `Requirements` and deletes the section (design §17 Z59).>
+  decision in `Requirements` and deletes the section (the AIDT decision log (Z59)).>
 
 Requirements:
 1. <One behaviour per item, derived from what the cited spec actually says, not
@@ -222,7 +222,7 @@ build/lint/test gate or its checker list here — the `/record-implementation-re
 `/update-traceability` stages own generic verification. A document another stage owns — the
 `design.md` §17 row, the roadmap checkbox, the build-results file, the architecture docs — is
 that stage's gate, never a Done-when item: naming one invites the tester to assert an artefact
-that does not exist yet, because `I2` runs before `I3` (design §17 Z59).
+that does not exist yet, because `I2` runs before `I3` (the AIDT decision log (Z59)).
 
 ### Ask-if-ambiguous clause
 Always include it, but scope it: 2–4 task-specific risks named inline plus the generic guard
@@ -233,7 +233,7 @@ task-specific risks is a sign the prompt author didn't read the spec. Before ret
 preflight either settled it — cite that decision into `Requirements` — or it is a `blocked:`
 report naming the seam. The clause is the implementer's net for what reading the prompt uncovers,
 never the author's route for an open owner decision: an unattended chain cannot answer it, and a
-prompt that asks produces nothing (design §8.1, §17 Z59/Z61).
+prompt that asks produces nothing (the AIDT decision log (Z59, Z61)).
 
 ## Pre-submit self-check
 
