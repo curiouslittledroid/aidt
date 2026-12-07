@@ -115,14 +115,19 @@ Two citation traps, worth stating once:
     argument; and the new tests are green.
   - Tests: `tests/test_outcome.py` — one case per outcome, one per reason (eleven; the
     reserved `preflight-refused` gets an unreachability case instead), and one per precedence
-    tie; a property sweep asserting determinism and no mutation.
+    tie; one per Z18 classification-stop mechanism (`spec-gap`, `unclassified`: a `blocked` run
+    carrying the denied `approve-task-prompt` gate the stop records) asserting `unknown`, not
+    `human-denied` (Z86); a property sweep asserting determinism and no mutation.
   - Deliverable: `aidw/outcome.py` plus its tests.
   - Notes: `interrupted` is `status == running` with `lock_held` false; `running` is
     `status == running` with `lock_held` true. The classifier never reads a DB and never
     writes anything. The precedence order, the per-reason predicates and the reserved reason
     are fixed in `run-observability.md`'s *Reason vocabulary* section and in
     `docs/specs/08-decisions.md` §17 Z85 (this task's own preflight settled them): implement
-    them, never re-decide one locally.
+    them, never re-decide one locally. `human-denied` is the residual gate decision: it
+    excludes the prompt loop's own `review-loop`, `spec-gap` and `unclassified` mechanisms, so
+    a Z18 classification stop — `blocked` plus a denied `approve-task-prompt` gate with one of
+    those two classification mechanisms — classifies `unknown`, not `human-denied` (Z86).
 
 - [ ] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
   - Done when: `aidw runs list` and `aidw runs show` print `outcome (reason)` for
