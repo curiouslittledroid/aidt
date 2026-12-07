@@ -212,6 +212,9 @@ for a human. `Blocked` verdict → the same exit-3 outcome with its own message.
 finding → the same exit-3 outcome before any fix stage, mechanism `spec-gap`; a finding with no
 usable `Kind:` → mechanism `unclassified` and the offending findings printed. Neither
 classification stop is `review-loop`, so `--resume` refuses it instead of offering a fix cycle.
+A recorded `spec-gap` denial is settled with `--from-prompt`: once that record exists, a later
+round's `spec-gap` finding with `Verdict on this finding: resolved` no longer stops the run
+(`docs/specs/04-workflows.md` §8.1, Z87); an unclassified finding is never cleared by a verdict.
 
 ## `aidw implement` — implement a task prompt and open the PR
 

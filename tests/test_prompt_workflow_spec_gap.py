@@ -18,9 +18,13 @@ from prompt_workflow_harness import (
     RUN_LABEL,
     TASK_REVIEW_BLOCKED_DEPENDENCY,
     TASK_REVIEW_CHANGES,
+    _blocked_run,
+    _explode_create,
     _fake_stages,
+    _only_run,
     _patch_prompt_repo,
     _roots,
+    _run_prompt,
     _runs_root,
     _task_worktree,
 )
@@ -359,3 +363,122 @@ def test_g11_task_reviewer_context_mirrors_kind_and_stays_read_only() -> None:
     assert "not a\n  complete review" in agent_md
     # The read-only boundary is unchanged, not relaxed by the new output requirement.
     assert "Read-only" in agent_md
+
+
+# --------------------------------------------------------------------------- #
+# Z87: settling a recorded spec-gap stop through `--from-prompt`
+# --------------------------------------------------------------------------- #
+
+#: The canonical prompt path inside the task worktree — what the author writes, and what a
+#: blocked run leaves uncommitted (so a continuation must clear it first).
+PROMPT_REL = "docs/implementation-results/03-E4.1/03-E4.1-prompt.md"
+
+#: Repo-relative path of the operator-supplied prompt inside the task worktree (X3.2 req 3).
+SUPPLIED_PROMPT_REL = "supplied-prompt.md"
+
+
+def _round_two_review(verdict: str, *, kind: str | None = "spec-gap") -> str:
+    """A round-2 review re-assessing the round-1 finding, as the Z8 protocol requires.
+
+    The delta brief re-emits the previous finding in the reviewer's own block form, ``Kind:``
+    included (G1.1), so a compliant re-assessment restates the block and adds its verdict —
+    the shape that made the stop re-fire on every continuation before Z87.
+    """
+    finding = TASK_REVIEW_SPEC_GAP.split("```text\n", 1)[1].split("\n```", 1)[0]
+    if kind is None:
+        finding = finding.replace("Kind: spec-gap\n", "")
+    return (
+        "## Previous-review findings — per-finding verdicts\n\n"
+        f"```text\n{finding}\nVerdict on this finding: {verdict}\n```\n\n"
+        "## New findings\n\nNo new findings.\n\n## Verdict\n\nApprove\n"
+    )
+
+
+def _continue_recorded_spec_gap(
+    tmp_path: Path, monkeypatch, review_body: str
+) -> tuple[int, list[tuple[str, list[str], str]], state.RunState]:
+    """Stop on a spec-gap, then re-review operator-supplied content (H1.3 / Z87)."""
+    _patch_prompt_repo(tmp_path, monkeypatch)
+    _seen, first = _fake_stages(TASK_REVIEW_SPEC_GAP, approve_review=None)
+    blocked = _blocked_run(tmp_path, monkeypatch, first)
+    stop = blocked.gates[-1]
+    assert (stop.name, stop.decision, stop.mechanism) == (
+        prompt_workflow.GATE,
+        "denied",
+        "spec-gap",
+    )
+    # The blocked run never commits, so the canonical path is dirty; `--from-prompt`
+    # refuses to copy over it (docs/specs/06-configuration.md §13). Clear it as an
+    # operator would, and supply the new content repo-relatively.
+    (_task_worktree(tmp_path) / PROMPT_REL).unlink()
+    (_task_worktree(tmp_path) / SUPPLIED_PROMPT_REL).write_text(
+        "supplied prompt body\n", encoding="utf-8"
+    )
+    seen, second = _fake_stages(review_body, approve_review=None)
+    monkeypatch.setattr(prompt_workflow, "run_stage", second)
+    monkeypatch.setattr(prompt_workflow, "create_run", _explode_create)
+
+    code = _run_prompt(
+        tmp_path, from_prompt=Path(SUPPLIED_PROMPT_REL), approve_all=True
+    )
+    return code, seen, blocked
+
+
+def test_z87_a_recorded_spec_gap_stop_lets_a_later_round_clear_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z87: after the human settles the gap, the re-review's `resolved` verdict approves.
+
+    The trigger is the live dead end: the round-2 delta brief re-presents the spec-gap with
+    its `Kind:`, so without the carve-out a compliant `resolved` re-assessment re-fired the
+    stop and `--from-prompt` could never complete. `--resume` still refuses this block.
+    """
+    code, seen, blocked = _continue_recorded_spec_gap(
+        tmp_path, monkeypatch, _round_two_review("resolved")
+    )
+
+    assert code == 0
+    assert [name for name, _variables, _extra in seen] == ["task-review-1"]
+    continued = _only_run(tmp_path)
+    assert continued.run_id == blocked.run_id
+    assert continued.status == state.SUCCEEDED
+    assert continued.task["from_prompt"]["path"].endswith(SUPPLIED_PROMPT_REL)
+    # The recorded stop stays as history; the continuation's post-loop gate is an approval
+    # (the optional gate is off by default, so its auto-decision is the one recorded).
+    assert [gate.mechanism for gate in continued.gates if gate.decision == "denied"] == [
+        "spec-gap"
+    ]
+    assert continued.gates[-1].decision == "approved"
+    assert continued.gates[-1].mechanism != "spec-gap"
+
+
+def test_z87_an_unresolved_spec_gap_still_stops_on_a_continuation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Only `resolved` clears a recorded spec-gap: `not resolved` keeps the stop."""
+    code, seen, _blocked = _continue_recorded_spec_gap(
+        tmp_path, monkeypatch, _round_two_review("not resolved")
+    )
+
+    assert code == 3
+    assert [name for name, _variables, _extra in seen] == ["task-review-1"]
+    continued = _only_run(tmp_path)
+    assert continued.status == state.BLOCKED
+    gate = continued.gates[-1]
+    assert (gate.decision, gate.mechanism) == ("denied", "spec-gap")
+
+
+def test_z87_an_unclassified_finding_is_never_cleared_by_a_continuation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z87 scopes the carve-out to `spec-gap`: an unclassifiable finding still fails closed."""
+    code, seen, _blocked = _continue_recorded_spec_gap(
+        tmp_path, monkeypatch, _round_two_review("resolved", kind=None)
+    )
+
+    assert code == 3
+    assert [name for name, _variables, _extra in seen] == ["task-review-1"]
+    continued = _only_run(tmp_path)
+    assert continued.status == state.BLOCKED
+    gate = continued.gates[-1]
+    assert (gate.decision, gate.mechanism) == ("denied", "unclassified")
