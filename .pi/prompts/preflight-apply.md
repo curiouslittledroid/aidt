@@ -23,7 +23,6 @@ Apply the preflight report at ${1:-the newest preflight report under the impleme
    applied in a short `## Applied` section placed immediately before `## Coverage`, which stays
    the report's last section.
 5. Run the gates the repo's `AGENTS.md` names and report their real outcomes, then commit on
-   the task branch and raise the PR, naming the preflight report and the decision row in the
-   message.
+   the task branch.
 
 Do not re-decide a decision locally, and do not tidy unrelated docs while you are in them.
