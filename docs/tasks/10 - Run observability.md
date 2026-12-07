@@ -103,7 +103,7 @@ Two citation traps, worth stating once:
 
 ## Epic OB1: The failure taxonomy
 
-- [ ] **OB1.1. Implement `classify_run`: outcome and reason, derived and deterministic** (docs/specs/05-run-state.md §9.2, docs/specs/08-decisions.md §17)
+- [x] **OB1.1. Implement `classify_run`: outcome and reason, derived and deterministic** (docs/specs/05-run-state.md §9.2, docs/specs/08-decisions.md §17)
   - Done when: `aidw/outcome.py` exposes a pure `classify_run(state, *, lock_held)` returning
     an `Outcome` — a frozen dataclass of `outcome` and `reason`, where `reason` is `None` for
     `succeeded`/`running`; every outcome in `succeeded`/`failed`/`blocked`/`aborted`/
