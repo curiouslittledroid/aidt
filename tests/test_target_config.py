@@ -139,7 +139,6 @@ FULL_CONFIG: dict[str, Any] = {
     "paths": {
         "roadmap_dir": "docs/tasks",
         "roadmap_glob": "[0-9]* - *.md",
-        "task_prompts_dir": "docs/task-prompts",
         "implementation_results_dir": "docs/implementation-results",
         "build_results_template": "docs/implementation-results/TEMPLATE.md",
         "architecture_dir": "docs/architecture",
@@ -193,7 +192,6 @@ REPO_CONFIG_KEYS = {"base_branch", "branch_pattern"}
 PATHS_CONFIG_KEYS = {
     "roadmap_dir",
     "roadmap_glob",
-    "task_prompts_dir",
     "implementation_results_dir",
     "build_results_template",
     "architecture_dir",
@@ -286,7 +284,6 @@ def test_full_section_3_4_config_loads_with_every_field_populated(tmp_path: Path
     assert config.paths == PathsConfig(
         roadmap_dir="docs/tasks",
         roadmap_glob="[0-9]* - *.md",
-        task_prompts_dir="docs/task-prompts",
         implementation_results_dir="docs/implementation-results",
         build_results_template="docs/implementation-results/TEMPLATE.md",
         architecture_dir="docs/architecture",
@@ -1306,7 +1303,6 @@ def test_every_seeded_default_is_the_section_3_4_mythical_forge_value() -> None:
     # ``paths:`` — EXTRACTION.md §3.4.
     assert TOOLKIT_DEFAULTS.paths.roadmap_dir == "docs/tasks"
     assert TOOLKIT_DEFAULTS.paths.roadmap_glob == "[0-9]* - *.md"
-    assert TOOLKIT_DEFAULTS.paths.task_prompts_dir == "docs/task-prompts"
     assert (
         TOOLKIT_DEFAULTS.paths.implementation_results_dir
         == "docs/implementation-results"
@@ -1458,7 +1454,6 @@ def test_toolkit_defaults_equal_a_freshly_built_defaults_structure() -> None:
     assert TOOLKIT_DEFAULTS.paths == PathsConfig(
         roadmap_dir="docs/tasks",
         roadmap_glob="[0-9]* - *.md",
-        task_prompts_dir="docs/task-prompts",
         implementation_results_dir="docs/implementation-results",
         build_results_template="docs/implementation-results/TEMPLATE.md",
         architecture_dir="docs/architecture",
@@ -1668,7 +1663,6 @@ MYTHICAL_FORGE_LAYOUT = (
     ("repo.branch_pattern", "{phase}-{task}"),
     ("paths.roadmap_dir", "docs/tasks"),
     ("paths.roadmap_glob", "[0-9]* - *.md"),
-    ("paths.task_prompts_dir", "docs/task-prompts"),
     ("paths.implementation_results_dir", "docs/implementation-results"),
     ("paths.build_results_template", "docs/implementation-results/TEMPLATE.md"),
     ("paths.architecture_dir", "docs/architecture"),
@@ -3045,7 +3039,6 @@ PATTERN_FIELDS = ("roadmap_glob",)
 MISSING_READ_PATH_VALUES = {
     "build_results_template": "docs/implementation-results/MISSING.md",
     "roadmap_dir": "docs/missing-roadmap",
-    "task_prompts_dir": "docs/missing-task-prompts",
     "implementation_results_dir": "docs/missing-results",
     "agent_configs_dir": "aidw/missing-agent-configs",
 }
@@ -3062,7 +3055,6 @@ def _make_read_paths_exist(root: Path) -> None:
     """Create every §3.4 read-path under ``root`` (the D17 layout)."""
     for rel in (
         "docs/tasks",
-        "docs/task-prompts",
         "docs/implementation-results",
     ):
         (root / rel).mkdir(parents=True, exist_ok=True)
@@ -3091,14 +3083,12 @@ def test_path_classification_is_the_roadmap_read_paths_and_the_architecture_writ
     assert READ_PATHS == (
         "build_results_template",
         "roadmap_dir",
-        "task_prompts_dir",
         "implementation_results_dir",
         "agent_configs_dir",
     )
     assert DEFAULTED_READ_PATHS == (
         "build_results_template",
         "roadmap_dir",
-        "task_prompts_dir",
         "implementation_results_dir",
     )
     assert getattr(TOOLKIT_DEFAULTS.paths, "agent_configs_dir") is None
@@ -3204,7 +3194,7 @@ def test_validate_paths_skips_unset_leaves_defensively(tmp_path: Path) -> None:
     resolved = ResolvedConfig(
         {
             "paths.roadmap_dir": ResolvedValue(),
-            "paths.task_prompts_dir": ResolvedValue(None, None),
+            "paths.implementation_results_dir": ResolvedValue(None, None),
         }
     )
 
@@ -3439,7 +3429,7 @@ def test_ensure_write_targets_is_idempotent_and_only_creates_the_target(
 
     assert sorted(p.relative_to(root) for p in root.rglob("*")) == first
     assert target.is_dir()
-    for name in ("tasks", "task-prompts", "implementation-results"):
+    for name in ("tasks", "implementation-results"):
         assert not (root / "docs" / name).exists()
 
 

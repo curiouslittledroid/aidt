@@ -509,7 +509,7 @@ def _assert_nothing_exists(tmp_path: Path) -> None:
     assert state.list_runs(_runs_root(tmp_path)) == []
     assert git.worktree_for_branch(tmp_path, "03-E4.1") is None
     assert not _task_worktree(tmp_path).exists()
-    assert not (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 def _commit_removal(repo: Path, rel: str) -> None:
@@ -653,7 +653,7 @@ def test_ready_proceeds_to_the_author_and_never_takes_the_report(
     assert git.status_short(tmp_path) == ""
     assert git.status_short(worktree) == ""
     assert git.changed_files(worktree, "main") == [
-        "docs/task-prompts/03-E4.1-prompt.md",
+        "docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
     ]
 
 

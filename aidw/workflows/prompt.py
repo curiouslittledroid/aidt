@@ -17,9 +17,12 @@ Stages:
                           continues. The rung writes nothing, moves nothing, commits nothing and
                           invokes no Pi; this run's single commit point owns the authored prompt
                           only.
-1. ``task-prompt``      — agent ``task-author`` writes ``docs/task-prompts/<phase>-<task>-prompt.md``
-                          in the AIDT-created task worktree; AIDT commits the reviewed
-                          prompt after the loop. Immediately after the author, the
+1. ``task-prompt``      — agent ``task-author`` writes
+                          ``<paths.implementation_results_dir>/<branch>/<branch>-prompt.md``
+                          in the AIDT-created task worktree, in the task's own results
+                          directory beside ``preflight-report.md`` — AIDT creates that
+                          directory before the stage (04-X4.1, docs/specs/08-decisions.md §17 Z83)
+                          and commits the reviewed prompt after the loop. Immediately after the author, the
                           workflow measures that just-generated file against the
                           conciseness budget (``prompts/task-prompt.md``): every produced
                           prompt gets a ``budget:`` count line, an over-budget prompt warns
@@ -102,8 +105,9 @@ An author-``blocked:`` run, a human-gate denial, and the two **classification** 
 (``spec-gap`` / ``unclassified``, G1.1) hold no terminal review whose findings a fix batch
 could take, so ``--resume`` keeps H1.2's exit-3 refusal naming the recorded reason.
 ``--from-prompt <path>`` is either shape's path: it copies the operator's content into the
-canonical prompt path (refusing exit 4 when the blocked run left uncommitted edits there,
-docs/specs/06-configuration.md §13), records its provenance in ``state.task["from_prompt"]``, and re-runs the review
+canonical prompt path under ``paths.implementation_results_dir`` (refusing exit 4 when the
+blocked run left uncommitted edits there, docs/specs/06-configuration.md §13), records its
+provenance in ``state.task["from_prompt"]``, and re-runs the review
 loop from ``task-review-1`` under the resolved ``max_revisions``. A blocked continuation whose
 task worktree is gone refuses exit 4 naming the run, the missing worktree and the re-author
 command; it never re-authors silently.
@@ -134,7 +138,7 @@ field and the resolved path, so the operator sees what to create or override; th
 fallback and no agent-side improvisation.
 When the author's first output line is ``blocked: <reason>`` the run ends ``blocked``
 (exit 3) with the reason in the run log and on stderr; the created task worktree and any
-uncommitted change under ``docs/task-prompts/`` in it are reported, never repaired
+uncommitted change under the prompt's directory in it are reported, never repaired
 (docs/specs/06-configuration.md §13, L1.3).
 The approval gate is off by default; pass ``--require-approval`` to pause for a human decision.
 
@@ -1008,7 +1012,7 @@ def _budget_reason(
 def _check_conciseness(prompt_path: Path, rel: str) -> str | None:
     """Count the just-generated prompt, warn when over budget, return the reason (L5.3).
 
-    Reads exactly ``prompt_path`` — never a scan of ``docs/task-prompts/``. Prints the
+    Reads exactly ``prompt_path`` — never a scan of the results directory. Prints the
     ``budget:`` count line on stdout for every produced prompt, independently of the
     outcome. Returns ``None`` when within budget, else the one-line reason for the
     ``--strict`` refusal (the default caller instead prints it as a warning and reviews).
@@ -1037,20 +1041,35 @@ def _check_conciseness(prompt_path: Path, rel: str) -> str | None:
     )
 
 
-#: Directory the author owns. A blocked run reports uncommitted changes here and never
-#: commits or removes them (docs/specs/06-configuration.md §13, L1.3).
-_PROMPTS_DIR = "docs/task-prompts"
+def canonical_prompt_rel(config: ResolvedConfig, branch: str) -> str:
+    """``<implementation_results_dir>/<branch>/<branch>-prompt.md`` — the canonical prompt path.
 
+    Pure: the resolved config and the branch name in, the repo-relative path out. One
+    definition for the four readers that must agree on it: the author's ``default_rel``,
+    the ``--from-prompt`` copy destination, the blocked-run leftover report, and
+    ``aidw implement``'s ``{phase} {epic} {task}`` id form (X3.2 req 2). ``epic`` is
+    deliberately absent — it is not part of the path.
 
-def canonical_prompt_rel(phase: str, task: str) -> str:
-    """``docs/task-prompts/<phase>-<task>-prompt.md`` — the run's canonical prompt path.
-
-    Pure: strings in, the repo-relative path out. One definition for the three readers
-    that must agree on the filename: the author's ``default_rel``, the ``--from-prompt``
-    copy destination, and ``aidw implement``'s ``{phase} {epic} {task}`` id form (X3.2
-    req 2). ``epic`` is deliberately absent — it is not part of the path.
+    The prompt has no directory of its own since 04-X4.1 (docs/specs/08-decisions.md §17
+    Z83): it sits in the task's own implementation-results directory beside
+    ``preflight-report.md`` and the artefacts ``I5``/``I8``/``I9`` write, keyed on the same
+    branch ``repo.branch_pattern`` derives — which is why the branch, never a hand-built
+    ``<phase>-<task>`` string, is the second argument. ``paths.implementation_results_dir``
+    is a repo-relative value (§3.4), so the result is one too.
     """
-    return f"{_PROMPTS_DIR}/{phase}-{task}-prompt.md"
+    results = str(config["paths.implementation_results_dir"].value)
+    return (Path(results) / branch / f"{branch}-prompt.md").as_posix()
+
+
+def prompt_dir_rel(prompt_rel: str) -> str:
+    """The directory part of :func:`canonical_prompt_rel` — one derivation, no second rule.
+
+    Pure: the repo-relative prompt path in, the directory that holds it out. The blocked
+    run's leftover report and the create-the-directory phase both address
+    ``<implementation_results_dir>/<branch>``, so neither may re-derive it from the config
+    and drift from the file it describes.
+    """
+    return prompt_rel.rpartition("/")[0]
 
 
 #: First-line marker the author uses to report it cannot author the task (L1.3).
@@ -1075,19 +1094,20 @@ def _parse_blocked(out: str | None) -> str | None:
     return "\n".join(part.strip() for part in remainder if part.strip()).strip()
 
 
-def _uncommitted_prompt_paths(repo: Path) -> list[str]:
-    """Repo-relative paths under ``docs/task-prompts/`` with uncommitted changes.
+def _uncommitted_prompt_paths(repo: Path, prompt_rel: str) -> list[str]:
+    """Repo-relative paths under the prompt's directory with uncommitted changes.
 
     ``repo`` is the task worktree (where the author writes), never the control root: the
     clean-tree preflight already guaranteed the control tree had no prompt changes.
     Uncommitted changes are enumerated one file at a time. ``git status --porcelain``
-    collapses a wholly-untracked directory to a single ``?? docs/task-prompts/`` line, so
+    collapses a wholly-untracked directory to a single ``?? <dir>/`` line, so
     untracked paths come from :func:`aidw.git.untracked_paths` instead; a blocked run must
     name every file it did not commit, not the directory it sits in.
     """
-    prefix = f"{_PROMPTS_DIR}/"
+    directory = prompt_dir_rel(prompt_rel)
+    prefix = f"{directory}/"
     paths: list[str] = []
-    for line in git.status_short(repo, paths=[_PROMPTS_DIR]).splitlines():
+    for line in git.status_short(repo, paths=[directory]).splitlines():
         if len(line) < 4 or line[:2] == "??":
             continue
         entry = line[3:].strip()
@@ -1102,7 +1122,7 @@ def _uncommitted_prompt_paths(repo: Path) -> list[str]:
     return paths
 
 
-def _report_blocked_leftovers(repo: Path, *, branch: str) -> None:
+def _report_blocked_leftovers(repo: Path, *, branch: str, prompt_rel: str) -> None:
     """Report — never repair — what a blocked run left behind (docs/specs/06-configuration.md §13, L1.3).
 
     Branch setup is deterministic Python, so the task worktree always exists on a blocked
@@ -1111,10 +1131,11 @@ def _report_blocked_leftovers(repo: Path, *, branch: str) -> None:
     caller leaves it in place for a human to decide. ``repo`` is the task worktree, where
     the author's uncommitted changes live.
     """
-    for rel in _uncommitted_prompt_paths(repo):
+    for rel in _uncommitted_prompt_paths(repo, prompt_rel):
         print(
-            f"warning: blocked run left an uncommitted change under `{_PROMPTS_DIR}/`: "
-            f"{rel} (the run neither committed nor removed it).",
+            f"warning: blocked run left an uncommitted change under "
+            f"`{prompt_dir_rel(prompt_rel)}/`: {rel} "
+            "(the run neither committed nor removed it).",
             file=sys.stderr,
         )
     print(
@@ -1697,8 +1718,9 @@ def _apply_from_prompt(
 
     The supplied file **is** the prompt being reviewed, but the review loop, the evidence
     bundle and :func:`_commit_reviewed_prompt` all key off the worktree-relative canonical
-    ``docs/task-prompts/<phase>-<task>-prompt.md``; copying the content in keeps those three
-    working without inventing a second path, and the committed version stays in git history.
+    ``<implementation_results_dir>/<branch>/<branch>-prompt.md``
+    (:func:`canonical_prompt_rel`); copying the content in keeps those three working without
+    inventing a second path, and the committed version stays in git history.
 
     Design §13: a blocked run may itself have left uncommitted edits on that path — exactly
     what :func:`_report_blocked_leftovers` reports and never repairs — so a dirty path
@@ -2186,6 +2208,9 @@ def run(
     located = _phase_worktree(request, preflight, continuation, base)
     if isinstance(located, _Stop):
         return located.code
+    prepared = _phase_prompt_dir(request, located, base)
+    if isinstance(prepared, _Stop):
+        return prepared.code
     locked = _phase_lock(request, located)
     if isinstance(locked, _Stop):
         return locked.code
@@ -2655,7 +2680,9 @@ def _phase_confirm(
             return _Stop(2)
     return _Base(
         agents=preflight_result.agents,
-        default_rel=canonical_prompt_rel(request.phase, request.task),
+        default_rel=canonical_prompt_rel(
+            preflight.resolved_config, preflight.branch_name
+        ),
     )
 
 
@@ -2757,6 +2784,45 @@ def _phase_worktree(
         override_dir=agent_configs_override(preflight.resolved_config, target.root),
     )
     return _Located(target=target, agents=agents)
+
+
+def _phase_prompt_dir(
+    request: _Request, located: _Located, base: _Base
+) -> _Stop | None:
+    """Create the task's results directory in the task worktree before any stage runs.
+
+    The prompt's home is ``<implementation_results_dir>/<branch>/`` — the same directory
+    ``preflight-report.md`` and the record stage's artefacts live in (04-X4.1,
+    docs/specs/08-decisions.md §17 Z83) — and it is **derived per run**, so nothing in the
+    ladder has created it: the preflight is a human-run workflow a repo with
+    ``require_preflight: false`` never ran, and ``implementation_results_dir`` itself is a
+    read-path that only has to exist at its top level. AIDT therefore owns the directory,
+    not the author: an agent that had to ``mkdir`` its own output directory could "fix" a
+    failed create by inventing a second location, which is the improvisation §3.4 forbids.
+
+    Runs after the worktree is located (``located.target.root`` is the tree the author
+    writes in and the one the prompt is committed on) and before the run lock, so a
+    failure leaves no run record. ``--dry-run`` creates nothing and reports the planned
+    directory as a note (Z14/W1.2); an ``OSError`` is exit 4 naming the path, matching the
+    ``--from-prompt`` write refusal's code.
+    """
+
+    directory = prompt_dir_rel(base.default_rel)
+    if request.dry_run:
+        print(f"[dry-run] a real run creates the task's results directory `{directory}`.")
+        return None
+    target = located.target.root / directory
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"cannot create the task's results directory {target}: {exc}. The task prompt "
+            f"is written to `{base.default_rel}`, so that directory must exist; create it "
+            "and re-run, or declare a writable `paths.implementation_results_dir`.",
+            file=sys.stderr,
+        )
+        return _Stop(EXIT_REFUSED)
+    return None
 
 
 def _phase_lock(request: _Request, located: _Located) -> _Locked | _Stop:
@@ -2991,7 +3057,11 @@ def _phase_prompt(authored: _Authored) -> _Prompted | _Stop:
     if blocked_reason is not None:
         reason = blocked_reason or "no reason given"
         opened.logger.error(f"task-prompt author reported blocked: {reason}")
-        _report_blocked_leftovers(target.root, branch=opened.preflight.branch_name)
+        _report_blocked_leftovers(
+            target.root,
+            branch=opened.preflight.branch_name,
+            prompt_rel=opened.base.default_rel,
+        )
         _mark_blocked(state, opened.directory)
         print(f"blocked: {reason}", file=sys.stderr)
         return _Stop(3)

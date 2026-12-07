@@ -32,8 +32,10 @@ AIDT owns branch setup (EXTRACTION.md §3.2): `aidw prompt` creates the task bra
 - Read the roadmap document that holds the entry: the file in `paths.roadmap_dir` whose name
   matches `paths.roadmap_glob` and whose title matches the task's phase.
 - Expand Phase {phase} Epic {epic} Task {task} into a full prompt using the `Prompt Format`. Store
-  it in `paths.task_prompts_dir` as `<phase>-<task>-prompt.md` — the same `<phase>-<task>` branch
-  name the task will run under.
+  it under `paths.implementation_results_dir` as `<branch>/<branch>-prompt.md` — the branch is the
+  `<phase>-<task>` name the task will run under, and AIDT has already created that directory
+  beside the planning preflight's `preflight-report.md`. Never create a second directory and never
+  write anywhere else.
 - Replace every <placeholder> in the `Prompt Format` with specific implementation details.
 - Obey the `Conciseness budget` below. If the draft exceeds it, cut pasted content first
   (schemas, code, static data, test scripts) and replace with pointers — never cut traps,

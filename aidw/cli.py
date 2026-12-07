@@ -74,11 +74,13 @@ from aidw.report import (
 )
 from aidw.runner import StageSpec, resolve_prompt, run_stage
 from aidw.target_config import (
+    ResolvedConfig,
     ResolvedValue,
     load_and_resolve,
     load_target_config,
     pointer_issues,
     resolve_config_path,
+    resolve_workflow_config,
 )
 from aidw.workflows import approve as approve_workflow
 from aidw.workflows import chain as chain_workflow
@@ -665,26 +667,41 @@ def prompt(
     raise typer.Exit(code)
 
 
-def task_prompt_argument(args: Sequence[str]) -> Optional[Path]:
+def task_prompt_argument(
+    args: Sequence[str], config: ResolvedConfig | None = None
+) -> Optional[Path]:
     """``implement``'s task-prompt path from its one-or-three positional shape (X3.2 req 2).
 
-    Pure: the argument strings in, the path (or ``None``) out — no I/O, no mutation — so the
-    caller can refuse a malformed shape before :func:`_roots` resolves anything. Two shapes
-    are accepted: the single path an existing invocation passes, and the ``{phase} {epic}
-    {task}`` id form, derived through :func:`aidw.workflows.prompt.canonical_prompt_rel` —
-    the same helper ``aidw prompt`` uses for its ``default_rel`` — so the two commands
-    cannot disagree about the canonical filename. ``epic`` is parity-only: the canonical
-    path carries no epic. The returned id-form path is repo-relative, so
-    :func:`aidw.workflows.implement.resolve_prompt_argument` resolves it worktree-first
-    exactly as it resolves the path form.
+    Two shapes are accepted: the single path an existing invocation passes, and the
+    ``{phase} {epic} {task}`` id form. The id form is derived through
+    :func:`aidw.workflows.prompt.canonical_prompt_rel` — the same helper ``aidw prompt`` uses
+    for its ``default_rel`` — so the two commands cannot disagree about the canonical path,
+    which since 04-X4.1 is
+    ``<paths.implementation_results_dir>/<branch>/<branch>-prompt.md``
+    (docs/specs/08-decisions.md §17 Z83) and therefore needs the resolved ``config``. ``epic``
+    is parity-only: the canonical path carries no epic. The returned id-form path is
+    repo-relative, so :func:`aidw.workflows.implement.resolve_prompt_argument` resolves it
+    worktree-first exactly as it resolves the path form.
+
+    The count rule stays pure and config-free so :func:`implement` can refuse a malformed
+    shape before :func:`_roots` resolves anything: a shape that is neither one nor three
+    positionals returns ``None`` whatever ``config`` says, and a single path is returned
+    unchanged.
     """
     parts = list(args)
     if len(parts) == 1:
         return Path(parts[0])
-    if len(parts) == 3:
-        phase, _epic, task = parts
-        return Path(prompt_workflow.canonical_prompt_rel(phase, task))
-    return None
+    if len(parts) != 3 or config is None:
+        return None
+    phase, _epic, task = parts
+    branch = implement_workflow.derive_branch_name(
+        str(config["repo.branch_pattern"].value), phase=phase, task=task
+    )
+    if branch is None:
+        # A malformed pattern is the workflow's own exit-2 refusal, with its own message;
+        # this pure helper cannot render it, and inventing a path would hide it.
+        return None
+    return Path(prompt_workflow.canonical_prompt_rel(config, branch))
 
 
 @_command()
@@ -695,7 +712,7 @@ def implement(
         help=(
             "The generated task prompt's path, or the `{phase} {epic} {task}` id form "
             "(e.g. `04 X3 X3.2`), which resolves to the canonical "
-            "`docs/task-prompts/<phase>-<task>-prompt.md`."
+            "`<implementation_results_dir>/<branch>/<branch>-prompt.md`."
         ),
     ),
     pr: Optional[int] = typer.Option(None, "--pr", help="Existing PR number, if any."),
@@ -714,8 +731,7 @@ def implement(
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Implement a task prompt and open the PR (workflow group 2)."""
-    task_prompt_path = task_prompt_argument(args)
-    if task_prompt_path is None:
+    if len(args) not in (1, 3):
         typer.echo(
             "implement takes either a task-prompt path or the `{phase} {epic} {task}` id "
             "form (e.g. `aidw implement 04 X3 X3.2`); got "
@@ -724,6 +740,20 @@ def implement(
         )
         raise typer.Exit(EXIT_USAGE)
     repo, aidt, workspace = _roots()
+    # The id form's path is config-derived (04-X4.1), so the config is resolved only for it:
+    # a plain path invocation keeps working in a repo whose config this toolkit cannot read,
+    # until the workflow's own preflight refuses it with the same exit code and message.
+    task_prompt_path = task_prompt_argument(
+        args, _resolved_target_config(repo) if len(args) == 3 else None
+    )
+    if task_prompt_path is None:
+        typer.echo(
+            f"cannot derive the task prompt's path from `{' '.join(args)}`: a "
+            "`repo.branch_pattern` that references both `{phase}` and `{task}` is "
+            "required, or pass the prompt path directly",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
     code = implement_workflow.run(
         task_prompt_path=task_prompt_path,
         repo=repo,
@@ -841,6 +871,27 @@ def approve_followups(
         stream=bool(_state["verbose"]),
     )
     raise typer.Exit(code)
+
+
+def _resolved_target_config(repo: TargetRepo) -> ResolvedConfig:
+    """The target's resolved config, or a ``format_issues`` refusal at exit 2.
+
+    One resolution for the two CLI surfaces that need a resolved leaf before a workflow
+    exists: ``implement``'s ``{phase} {epic} {task}`` id form needs
+    ``paths.implementation_results_dir`` and ``repo.branch_pattern`` to build the prompt's
+    path, and ``run`` hands that same leaf to the chain engine for the ``task_prompt``
+    built-in (04-X4.1, docs/specs/08-decisions.md §17 Z83).
+    :func:`aidw.target_config.resolve_workflow_config` is the workflows' own seam, so the
+    refusals here — a config carrying validation ``ERROR``s and
+    :func:`aidw.target_config.check_compatibility` — are exit 2 with the same text the
+    workflow preflight would print, before any run record, chain record or worktree exists
+    (docs/specs/06-configuration.md §12, docs/specs/chain-contract.md §10).
+    """
+    resolved, issues = resolve_workflow_config(repo.root, toolkit_version=__version__)
+    if resolved is None:
+        typer.echo(format_issues(issues), err=True)
+        raise typer.Exit(EXIT_USAGE)
+    return resolved
 
 
 def _configured_chains(repo: TargetRepo) -> dict[str, ChainDefinition]:
@@ -1160,6 +1211,10 @@ def run_chain(
     except (UnknownChainError, ChainFieldError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(EXIT_USAGE) from None
+    # The ``task_prompt`` built-in's directory is config-derived (04-X4.1): resolved here,
+    # once, so the engine holds no config I/O and a broken config is this exit-2 refusal
+    # rather than a token's exit 4.
+    resolved = _resolved_target_config(repo)
     # The engine (07-C4.2, docs/specs/04-workflows.md §8.6, `docs/specs/chain-contract.md` §3.1): steps in declared
     # order, one whole workflow run each, the first non-zero exit returned unchanged
     # (§10). `--dry-run` prints the plan and writes nothing (§11). `--resume`/`--from`
@@ -1174,6 +1229,9 @@ def run_chain(
             repo=repo,
             aidt=aidt,
             workspace=workspace,
+            implementation_results_dir=str(
+                resolved["paths.implementation_results_dir"].value
+            ),
             dry_run=dry_run,
             stream=bool(_state["verbose"]),
             resume=resume,

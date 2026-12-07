@@ -70,6 +70,9 @@ DRIVER_PHASES = (
     # 07-C8.3: the committed preflight report is read *inside* `_phase_base`'s ladder, so
     # there is no pre-worktree stage left; branch setup follows the confirmation.
     "_phase_worktree",
+    # 04-X4.1: the task's own implementation-results directory is created between the
+    # worktree locate and the lock, so the author has somewhere AIDT owns to write.
+    "_phase_prompt_dir",
     "_phase_lock",
     "_phase_open",
     "_phase_author",

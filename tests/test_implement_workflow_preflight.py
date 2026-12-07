@@ -85,7 +85,7 @@ def test_derive_branch_name_rejects_malformed_patterns() -> None:
 
 def test_build_plan_order_and_agents() -> None:
     plan = implement_workflow.build_plan(
-        aidt=Path("/aidt"), prompt_rel="docs/task-prompts/03-E4.1-prompt.md",
+        aidt=Path("/aidt"), prompt_rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         branch="03-E4.1", task_id="03-E4.1",
         roadmap_file="/repo/docs/tasks/03 - Extraction.md", checkbox_id="E4.1",
     )
@@ -113,7 +113,7 @@ def test_build_plan_order_and_agents() -> None:
     ]
     # Since E4.3 `build_plan` is the registry's expansion, so `variables` is the registry's
     # frozen tuple (`aidw.stage_registry.PlannedStage`), not a mutable list.
-    assert plan[0].variables == ("docs/task-prompts/03-E4.1-prompt.md",)
+    assert plan[0].variables == ("docs/implementation-results/03-E4.1/03-E4.1-prompt.md",)
     assert plan[1].variables == () and plan[1].extra
     assert plan[2].variables == ("03-E4.1",)
     assert plan[3].variables == ("03-E4.1", "main")
@@ -125,7 +125,7 @@ def test_build_plan_order_and_agents() -> None:
 
 def test_build_plan_uses_the_configured_base_branch() -> None:
     plan = implement_workflow.build_plan(
-        aidt=Path("/aidt"), prompt_rel="docs/task-prompts/03-E4.1-prompt.md",
+        aidt=Path("/aidt"), prompt_rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         branch="03-E4.1", task_id="03-E4.1", base_branch="develop",
         roadmap_file="/repo/docs/tasks/03 - Extraction.md", checkbox_id="E4.1",
     )
@@ -245,7 +245,9 @@ def test_dry_run_plans_locate_and_all_eight_stages(
     # A dry run performs no worktree writes.
     assert not (tmp_path / "03-E4.1").exists()
     # The prompt argument is re-based onto the planned worktree (req 2/req 6).
-    assert recorder.specs[0].variables == ["docs/task-prompts/03-E4.1-prompt.md"]
+    assert recorder.specs[0].variables == [
+        "docs/implementation-results/03-E4.1/03-E4.1-prompt.md"
+    ]
     # The plan lines print the retained stage id, which since E4.3 rides on
     # ``StageSpec.id`` (``id`` and ``name`` are different fields): a lost carrier would
     # silently drop the ``I1 …`` prefix and change this output.
@@ -408,7 +410,7 @@ def test_base_branch_flows_through_the_whole_run(tmp_path: Path, monkeypatch) ->
 
     assert code == 0
     assert len(summaries) == 1
-    prompt_rel = "docs/task-prompts/03-E4.1-prompt.md"
+    prompt_rel = "docs/implementation-results/03-E4.1/03-E4.1-prompt.md"
     # develop contains g.txt while main does not; the gate summary must use the
     # configured base just as the PR record does, so it must not report g.txt.
     assert "g.txt" not in summaries[0]
@@ -456,7 +458,7 @@ def test_missing_prompt_is_usage_error(tmp_path: Path, monkeypatch) -> None:
     control, _prompt = _layout(tmp_path)
     _patch(monkeypatch)
     code = implement_workflow.run(
-        task_prompt_path=control / "docs" / "task-prompts" / "nope.md",
+        task_prompt_path=control / "docs" / "implementation-results" / "03-E4.1" / "nope.md",
         **_roots(control),
     )
     assert code == 2
@@ -472,13 +474,13 @@ def test_relative_prompt_resolves_inside_the_worktree(
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
     code = implement_workflow.run(
-        task_prompt_path=Path("docs/task-prompts/03-E4.1-prompt.md"),
+        task_prompt_path=Path("docs/implementation-results/03-E4.1/03-E4.1-prompt.md"),
         **_roots(control),
         approve_all=True,
     )
 
     assert code == 0
-    assert recorder.specs[0].variables == ["docs/task-prompts/03-E4.1-prompt.md"]
+    assert recorder.specs[0].variables == ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     assert recorder.repo_roots[0] == worktree
 
 
@@ -491,7 +493,9 @@ def test_config_error_wins_over_missing_worktree(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
     code = implement_workflow.run(
-        task_prompt_path=control / "docs" / "task-prompts" / "03-E4.1-prompt.md",
+        task_prompt_path=(
+            control / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
+        ),
         **_roots(control),
     )
 
@@ -530,7 +534,7 @@ def test_relative_prompt_cannot_escape_the_task_worktree(
     tmp_path: Path, monkeypatch
 ) -> None:
     control, _worktree, _prompt = _located_layout(tmp_path)
-    escaped = tmp_path / "escaped" / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    escaped = tmp_path / "escaped" / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     escaped.parent.mkdir(parents=True)
     escaped.write_text("outside the worktree\n", encoding="utf-8")
     _patch(monkeypatch)
@@ -538,7 +542,7 @@ def test_relative_prompt_cannot_escape_the_task_worktree(
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
     code = implement_workflow.run(
-        task_prompt_path=Path("../escaped/docs/task-prompts/03-E4.1-prompt.md"),
+        task_prompt_path=Path("../escaped/docs/implementation-results/03-E4.1/03-E4.1-prompt.md"),
         **_roots(control),
         approve_all=True,
     )
@@ -560,7 +564,7 @@ def test_located_worktree_missing_prompt_is_usage_error(
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
     code = implement_workflow.run(
-        task_prompt_path=Path("docs/task-prompts/03-E4.1-prompt.md"),
+        task_prompt_path=Path("docs/implementation-results/03-E4.1/03-E4.1-prompt.md"),
         **_roots(control),
     )
 
@@ -578,7 +582,7 @@ def test_located_worktree_missing_prompt_is_usage_error_in_dry_run(
     monkeypatch.setattr(implement_workflow, "run_stage", recorder)
 
     code = implement_workflow.run(
-        task_prompt_path=Path("docs/task-prompts/03-E4.1-prompt.md"),
+        task_prompt_path=Path("docs/implementation-results/03-E4.1/03-E4.1-prompt.md"),
         **_roots(control),
         dry_run=True,
     )

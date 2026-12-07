@@ -44,7 +44,6 @@ _STATE_DIR_SUFFIX = "-state"
 #: (roadmap-format.md §8.1 accepts the zero-padded form), which is the comparison the check
 #: pins. A test that needs a gap overrides this file rather than stripping a citation.
 READ_PATH_FILES = {
-    "docs/task-prompts/.gitkeep": "",
     "docs/implementation-results/TEMPLATE.md": "# Build results template\n",
     "design.md": (
         "# Design\n"
@@ -75,7 +74,7 @@ Kind: prompt-gap
 What I found: The deliverable leaves a stale path reference.
 Why it matters: A reviewer lands on a missing file.
 Trigger and effect: After the rename the pointer is dead.
-Where: docs/task-prompts/03-E4.1-prompt.md, Deliverables.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Deliverables.
 Suggested fix: Add the path update to the deliverables.
 ```
 
@@ -86,7 +85,7 @@ Kind: prompt-gap
 What I found: The prompt is silent on matrix coverage.
 Why it matters: A convention-mandated check is skipped silently.
 Trigger and effect: The implementer omits the matrix review.
-Where: docs/task-prompts/03-E4.1-prompt.md, requirement 7.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, requirement 7.
 Suggested fix: Add one line recording the out-of-scope decision.
 ```
 
@@ -97,7 +96,7 @@ Kind: prompt-gap
 What I found: The annotations contradict the import strategy.
 Why it matters: Minor compile churn or diff noise.
 Trigger and effect: The implementer picks either strategy.
-Where: docs/task-prompts/03-E4.1-prompt.md, Deliverables vs requirement 4.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Deliverables vs requirement 4.
 Suggested fix: Pick one consumer-import strategy and align them.
 ```
 
@@ -113,7 +112,7 @@ Kind: prompt-gap
 What I found: Something is wrong.
 Why it matters: It matters.
 Trigger and effect: Always.
-Where: docs/task-prompts/03-E4.1-prompt.md.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md.
 Suggested fix: Fix it.
 
 ## Verdict
@@ -132,7 +131,7 @@ TASK_REVIEW_BOLD = """\
 **What I found:** The importer enumeration omits a real fourth importer.
 **Why it matters:** Literal compliance produces a non-building PR.
 **Trigger and effect:** Any implementation that trusts the list.
-**Where:** docs/task-prompts/03-E4.1-prompt.md, Context.
+**Where:** docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Context.
 **Suggested fix:** Add the missing importer.
 
 **Priority: Could fix**
@@ -142,7 +141,7 @@ TASK_REVIEW_BOLD = """\
 **What I found:** The annotations contradict the import strategy.
 **Why it matters:** Minor diff noise.
 **Trigger and effect:** The implementer picks either strategy.
-**Where:** docs/task-prompts/03-E4.1-prompt.md, Deliverables.
+**Where:** docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Deliverables.
 **Suggested fix:** Pick one strategy.
 
 ## Verdict
@@ -263,8 +262,8 @@ def _make_control_repo(
     # The §3.4 read-paths ``aidw prompt``'s preflight validates (E3.7), committed so the
     # control worktree stays clean and every task worktree inherits them. Without them
     # every prompted run refuses at that preflight; ``TEMPLATE.md`` covers both
-    # ``implementation_results_dir`` and ``build_results_template``, and the placeholder
-    # file is what makes ``docs/task-prompts/`` exist (git tracks no empty directory).
+    # ``implementation_results_dir`` and ``build_results_template`` (04-X4.1 removed the
+    # separate prompt directory, so no placeholder file is needed for one).
     for rel, text in READ_PATH_FILES.items():
         files.setdefault(rel, text)
     for rel, text in files.items():
@@ -327,6 +326,25 @@ def _fix_round(stage_name: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+#: The fixture task's phase/task ids and the results directory the prompt's path is derived
+#: from (04-X4.1: the prompt lives in the task's own implementation-results directory).
+FIXTURE_PHASE = "03"
+FIXTURE_TASK = "E4.1"
+FIXTURE_RESULTS_DIR = "docs/implementation-results"
+
+
+def _fixture_prompt_rel(branch_pattern: str = "{phase}-{task}") -> str:
+    """The prompt path the fake author writes, derived exactly as the workflow derives it.
+
+    One derivation for the fakes: the branch is the configured pattern applied to the
+    fixture ids, and the prompt sits at ``<results>/<branch>/<branch>-prompt.md`` behind it
+    (04-X4.1, docs/specs/08-decisions.md §83), so a test that changes ``branch_pattern``
+    moves the fake's output with the workflow instead of asserting a second spelling.
+    """
+    branch = branch_pattern.format(phase=FIXTURE_PHASE, task=FIXTURE_TASK)
+    return f"{FIXTURE_RESULTS_DIR}/{branch}/{branch}-prompt.md"
+
+
 def _fake_stages(
     review_body: str,
     *,
@@ -336,6 +354,7 @@ def _fake_stages(
     blocked_review: int | None = None,
     prompt_body: str = "prompt body\n",
     round_bodies: dict[int, str] | None = None,
+    branch_pattern: str = "{phase}-{task}",
 ):
     """A fake ``run_stage`` returning canned review text, approving at ``approve_review``.
 
@@ -365,7 +384,7 @@ def _fake_stages(
         repo_roots.append(repo)
         state = kwargs["state"]
         if spec.name == "task-prompt" and not kwargs.get("dry_run"):
-            created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+            created = repo / _fixture_prompt_rel(branch_pattern)
             created.parent.mkdir(parents=True, exist_ok=True)
             created.write_text(prompt_body, encoding="utf-8")
 
@@ -385,7 +404,7 @@ def _fake_stages(
             body = "fixed\n"
             revision = _fix_round(spec.name)
             if revision is not None:
-                prompt_file = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+                prompt_file = repo / _fixture_prompt_rel(branch_pattern)
                 marker = f"<!-- fix round {revision} -->\n"
                 text = prompt_file.read_text(encoding="utf-8")
                 if marker not in text:
@@ -533,7 +552,7 @@ def _blocked_author_stages(
 
         if spec.name == "task-prompt":
             if write_prompt:
-                created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+                created = repo / _fixture_prompt_rel()
                 created.parent.mkdir(parents=True, exist_ok=True)
                 created.write_text("prompt body\n", encoding="utf-8")
 

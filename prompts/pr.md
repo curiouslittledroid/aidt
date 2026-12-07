@@ -31,14 +31,14 @@ the PR.
   ```bash
   # what this gate's command cannot read: the documents the *other* stages write — read
   # each resolved value from `aidw config show` and pass it as one --ignore prefix
-  SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir> --ignore <task_prompts_dir>"
+  SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir>"
   aidw gate run lint  $SCOPE -- <the repo's lint command, as the repo writes it>
   aidw gate run suite $SCOPE -- <the repo's full test command>
   ```
 
-  `--ignore` declares paths the gate's command cannot read. The four above are the other stages'
-  configured write-targets — `implementation_results_dir`, `architecture_dir`, `roadmap_dir`,
-  `task_prompts_dir` — resolved for this repo by `aidw config show` and never retyped from another
+  `--ignore` declares paths the gate's command cannot read. The three above are the other stages'
+  configured write-targets — `implementation_results_dir`, `architecture_dir`, `roadmap_dir` —
+  resolved for this repo by `aidw config show` and never retyped from another
   repo's defaults: a document those stages wrote cannot change a lint, build or test result. If a
   stage of this workflow writes anywhere else — a traceability report directory, for example — add
   that too: the list is every path a stage *writes* and no path a gate *reads*.

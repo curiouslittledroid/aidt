@@ -231,7 +231,7 @@ cannot read:
 
 ```bash
 SCOPE="--ignore docs/implementation-results --ignore docs/architecture \
-       --ignore docs/tasks --ignore docs/task-prompts"
+       --ignore docs/tasks"
 aidw gate run lint $SCOPE -- pnpm -r lint
 ```
 
@@ -249,9 +249,10 @@ Rules:
   know your intent, so this is a review rule, not a runtime one — it fails only when someone
   notices a green citation for a tree that should have been re-tested.)
 
-The same four resolved write-targets — `paths.implementation_results_dir`, `architecture_dir`,
-`roadmap_dir`, `task_prompts_dir` — are what the toolkit's own prompts tell the agent to pass, read
-from `aidw config show` and never retyped from another repo's defaults.
+The same three resolved write-targets — `paths.implementation_results_dir`, `architecture_dir`,
+`roadmap_dir` — are what the toolkit's own prompts tell the agent to pass, read
+from `aidw config show` and never retyped from another repo's defaults. (The task prompt is
+not a fourth: it lives inside `implementation_results_dir`, so that one prefix covers it.)
 
 ### 2.5 Cite-or-run: the exact reuse rule
 
@@ -503,8 +504,8 @@ SCOPE="--ignore docs/implementation-results --ignore docs/architecture \
 aidw gate run lint $SCOPE -- pnpm -r lint
 ```
 
-Those four are the resolved `paths.implementation_results_dir`, `architecture_dir`, `roadmap_dir`
-and `task_prompts_dir`, and the reasoning in the file is the toolkit's reasoning verbatim:
+Those three are the resolved `paths.implementation_results_dir`, `architecture_dir` and
+`roadmap_dir`, and the reasoning in the file is the toolkit's reasoning verbatim:
 
 > "Pass the configured write-targets as `--ignore` prefixes, so the tree a gate certifies matches
 > the tree `/pr` delivers — this stage writes its document *after* gating. … Never add another

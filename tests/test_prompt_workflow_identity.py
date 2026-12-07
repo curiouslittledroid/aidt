@@ -140,7 +140,7 @@ def test_full_run_creates_one_worktree_keeps_control_clean_and_commits_only_prom
     assert git.status_short(tmp_path) == ""
     assert git.rev_parse(tmp_path, "main") == base_sha
     assert git.changed_files(worktree, "main") == [
-        "docs/task-prompts/03-E4.1-prompt.md",
+        "docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
     ]
     assert git.changed_files(tmp_path, "main") == []
     latest = state.list_runs(_runs_root(tmp_path))[-1]
@@ -174,7 +174,7 @@ def test_non_default_base_branch_flows_through_and_worktree_branches_from_it(
     assert head is not None and git.is_ancestor(worktree, base_sha, head) is True
     # 07-C8.3: the single commit owns the prompt only, never the preflight report.
     assert git.changed_files(worktree, "trunk") == [
-        "docs/task-prompts/03-E4.1-prompt.md",
+        "docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
     ]
     assert state.list_runs(_runs_root(tmp_path))[-1].git["branch"] == "03-E4.1"
 
@@ -194,9 +194,11 @@ def test_non_default_branch_pattern_names_branch_worktree_and_state_consistently
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     _patch_prompt_repo(tmp_path, monkeypatch)
-    seen, fake = _fake_stages(TASK_REVIEW_CHANGES, approve_review=1)
-    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
     pattern = "ai-{phase}-{task}"
+    seen, fake = _fake_stages(
+        TASK_REVIEW_CHANGES, approve_review=1, branch_pattern=pattern
+    )
+    monkeypatch.setattr(prompt_workflow, "run_stage", fake)
 
     code = prompt_workflow.run(
         phase="03",

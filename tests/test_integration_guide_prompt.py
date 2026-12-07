@@ -203,7 +203,7 @@ def test_it_reads_build_results_the_task_prompt_and_the_changed_files() -> None:
 
     assert "<implementation_results_dir>/<branch>/build-results.md" in rendered
     assert "read it **in full**" in _flat(rendered)
-    assert "paths.task_prompts_dir" in rendered
+    assert "<implementation_results_dir>/<branch>/<branch>-prompt.md" in rendered
     # The changed files come from read-only git, the only commands the stage may run.
     assert "git diff --name-only" in rendered
     assert "git status" in rendered

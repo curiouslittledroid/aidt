@@ -7,6 +7,7 @@ Z23(c)): relocation only, no test body changed — same collected test count."""
 
 from __future__ import annotations
 
+import shutil
 import re
 import subprocess
 from pathlib import Path
@@ -220,7 +221,7 @@ def test_preflight_behind_refuses_before_writing(
     assert state.list_runs(_runs_root(clone)) == []
     assert git.current_branch(clone) == "main"
     assert git.rev_parse(clone, "03-E4.1") is None
-    assert not (clone / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (clone / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 def test_preflight_diverged_refuses_without_a_destructive_command(
@@ -516,7 +517,7 @@ def test_l12_incomplete_predecessor_refuses_without_writing(
     assert "or re-run with `--allow-incomplete-prereqs`" in err
     assert state.list_runs(_runs_root(tmp_path)) == []
     assert git.current_branch(tmp_path) == "main"
-    assert not (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 def test_l12_refusal_names_all_predecessors_in_roadmap_order(
@@ -646,7 +647,7 @@ def test_l12_dry_run_reports_incomplete_predecessors(
     out = capsys.readouterr().out
     assert "[dry-run] incomplete predecessors for `E4.1`" in out
     assert "E3.1 — An earlier unticked task" in out
-    assert (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists() is False
+    assert (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists() is False
 
 
 def test_l12_dry_run_states_when_there_are_none(
@@ -767,8 +768,8 @@ def test_l13_blocked_report_ends_the_run_without_authoring(
     # committed or written under the author's directory.
     assert "blocked run left the task worktree" in err
     assert str(worktree) in err and "branch `03-E4.1`" in err
-    assert git.status_short(worktree, paths=["docs/task-prompts"]) == ""
-    assert not (worktree / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1"]) == ""
+    assert not (worktree / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
     assert worktree.is_dir()
     assert git.current_branch(tmp_path) == "main"
 
@@ -793,9 +794,9 @@ def test_l13_blocked_detection_precedes_path_resolution(
     assert latest.status == state.BLOCKED
     # The file the author left in the worktree is not committed and not removed.
     worktree = _task_worktree(tmp_path)
-    leftover = worktree / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    leftover = worktree / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     assert leftover.exists()
-    assert git.status_short(worktree, paths=["docs/task-prompts"]).startswith("??")
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1"]).startswith("??")
 
 
 def test_l13_leftover_prompt_is_reported_not_removed(
@@ -812,9 +813,9 @@ def test_l13_leftover_prompt_is_reported_not_removed(
     assert code == 3
     err = capsys.readouterr().err
     worktree = _task_worktree(tmp_path)
-    assert "docs/task-prompts/03-E4.1-prompt.md" in err
+    assert "docs/implementation-results/03-E4.1/03-E4.1-prompt.md" in err
     assert "neither committed nor removed" in err
-    assert (worktree / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert (worktree / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 def test_l13_blocked_run_reports_created_worktree_unconditionally(
@@ -1133,7 +1134,9 @@ def test_e37_missing_configured_read_path_refuses_before_any_state(
     _patch_prompt_repo(
         tmp_path,
         monkeypatch,
-        config_text="schema_version: 1\npaths:\n  task_prompts_dir: docs/no-prompts\n",
+        config_text=(
+            "schema_version: 1\npaths:\n  implementation_results_dir: docs/no-results\n"
+        ),
     )
     seen, fake = _fake_stages(TASK_REVIEW_CHANGES, approve_review=None)
     monkeypatch.setattr(prompt_workflow, "run_stage", fake)
@@ -1161,8 +1164,8 @@ def test_e37_missing_configured_read_path_refuses_before_any_state(
     assert "error: config.yaml:" in err
     # §3.4: the message names the field *and* the path, so the operator knows what to
     # create or override.
-    assert "`paths.task_prompts_dir`" in err
-    assert str(tmp_path / "docs" / "no-prompts") in err
+    assert "`paths.implementation_results_dir`" in err
+    assert str(tmp_path / "docs" / "no-results") in err
     assert "source: config" in err
     assert seen == []
     assert state.list_runs(_runs_root(tmp_path)) == []
@@ -1176,13 +1179,13 @@ def test_e37_missing_default_read_path_refuses_in_a_configless_repo(
 ) -> None:
     """D17/R7: the defaults are validated too, and before the dirty-tree preflight.
 
-    The fixture commits ``docs/task-prompts/.gitkeep`` (so the default read-path exists);
-    removing it leaves the tree dirty *and* the path missing. The path refusal is exit 2
-    and the dirty-tree refusal is exit 4, so the exit code also pins the ordering.
+    The fixture commits ``docs/implementation-results/TEMPLATE.md`` (so the default
+    read-paths exist); removing the whole directory leaves the tree dirty *and* the paths
+    missing. The path refusal is exit 2 and the dirty-tree refusal is exit 4, so the exit
+    code also pins the ordering.
     """
     _patch_prompt_repo(tmp_path, monkeypatch)
-    (tmp_path / "docs" / "task-prompts" / ".gitkeep").unlink()
-    (tmp_path / "docs" / "task-prompts").rmdir()
+    shutil.rmtree(tmp_path / "docs" / "implementation-results")
     assert not (tmp_path / "aidw" / "config.yaml").exists()
     assert git.is_clean(tmp_path) is False
     # No model may be reached: the refusal precedes every stage (and the branch setup).
@@ -1194,8 +1197,8 @@ def test_e37_missing_default_read_path_refuses_in_a_configless_repo(
 
     assert code == 2
     err = capsys.readouterr().err
-    assert "`paths.task_prompts_dir`" in err
-    assert str(tmp_path / "docs" / "task-prompts") in err
+    assert "`paths.implementation_results_dir`" in err
+    assert str(tmp_path / "docs" / "implementation-results") in err
     assert "source: default" in err
 
 
@@ -1281,7 +1284,7 @@ def test_l61_e16_fixture_ordering_refusal_precedes_the_fetch(
     assert state.list_runs(_runs_root(clone)) == []
     assert git.current_branch(clone) == "main"
     assert git.rev_parse(clone, "03-E4.1") is None
-    assert not (clone / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (clone / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 # --------------------------------------------------------------------------- #
 # core vs repo-optional preflight (E4.5a, D12/D13, EXTRACTION.md §3.5)
 # --------------------------------------------------------------------------- #

@@ -257,8 +257,9 @@ the `<phase>-<task>` branch and its worktree itself, runs the stages inside it, 
 reviewed prompt there — no stage runs `git checkout -b`. `--dry-run` plans the stages from any
 branch without those preconditions.
 
-The generated prompt lands in the target repo's task-prompts directory,
-`docs/task-prompts/<phase>-<task>-prompt.md` by default (`paths.task_prompts_dir`).
+The generated prompt lands in the task's own implementation-results directory,
+`<implementation_results_dir>/<branch>/<branch>-prompt.md`, beside `preflight-report.md` and
+`build-results.md` — AIDT creates that directory before the authoring stage.
 
 The **planning preflight is not a stage**: its report is settled evidence a human produces and
 commits in its own PR. With `require_preflight: true` in the target's `aidw/config.yaml`

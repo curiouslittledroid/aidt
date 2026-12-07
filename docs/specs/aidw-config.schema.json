@@ -49,8 +49,10 @@
       "properties": {
         "roadmap_dir": { "type": "string" },
         "roadmap_glob": { "type": "string" },
-        "task_prompts_dir": { "type": "string" },
-        "implementation_results_dir": { "type": "string" },
+        "implementation_results_dir": {
+          "type": "string",
+          "description": "Where the record stage writes <branch>/build-results.md and where the prompt workflow writes <branch>/<branch>-prompt.md. The task prompt has no directory of its own (04-X4.1, Z83)."
+        },
         "build_results_template": { "type": "string" },
         "architecture_dir": { "type": "string" },
         "agent_configs_dir": {

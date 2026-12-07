@@ -137,7 +137,7 @@ def test_l24_bundle_contains_the_six_elements(tmp_path: Path, monkeypatch) -> No
     )
 
     # 1. prompt path (repo-relative).
-    assert "docs/task-prompts/03-E4.1-prompt.md" in bundle
+    assert "docs/implementation-results/03-E4.1/03-E4.1-prompt.md" in bundle
     # 2. roadmap entry + full Done when (a late continuation line must survive; a
     #    first-line-only read of `RoadmapTask.done_when` would truncate it).
     assert "E4.1 — Implement Total Defense" in bundle
@@ -308,7 +308,7 @@ def test_l24_writer_failure_returns_none_and_warns(
         repo=repo,
         entry=entry,
         entries=entries,
-        rel="docs/task-prompts/03-E4.1-prompt.md",
+        rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         roadmap_dir="docs/tasks",
     )
 
@@ -351,7 +351,7 @@ def test_l24_missing_gate_source_notes_the_section_unavailable(
     gate_section = bundle.split("## Gate commands", 1)[1].split("## Base-branch", 1)[0]
     assert "unavailable" in gate_section
     # The rest of the bundle is still present and usable.
-    assert "docs/task-prompts/03-E4.1-prompt.md" in bundle
+    assert "docs/implementation-results/03-E4.1/03-E4.1-prompt.md" in bundle
     assert "design.md §8.1" in bundle
 # ---------------------------------------------------------------------------
 # L3.3 — snapshot the prompt at every fix stage (docs/specs/05-run-state.md §9.1)
@@ -482,7 +482,7 @@ def test_l33_snapshots_are_not_tracked_and_not_committed(
     # is `03-E4.1-prompt.md`, which ends in `-prompt.md`), and since 07-C8.3 the prompt is
     # the only path it owns — the preflight report is committed evidence from its own PR.
     committed = _committed_paths(worktree)
-    assert committed == ["docs/task-prompts/03-E4.1-prompt.md"]
+    assert committed == ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     assert all(not path.endswith(".prompt.md") for path in committed)
     # Snapshots are plain run-directory artifacts, not a new state-schema field.
     state_json = (_runs_root(tmp_path) / run_id / "state.json").read_text(
@@ -539,7 +539,7 @@ def test_l33_unreadable_prompt_skips_the_snapshot_with_a_warning(
 
 def test_l33_snapshot_writer_copies_the_prompt_verbatim(tmp_path: Path) -> None:
     """The snapshot is the prompt bytes, and the source is not mutated (purity)."""
-    prompt = tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    prompt = tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     prompt.parent.mkdir(parents=True)
     body = "prompt body\n\nsecond line\n"
     prompt.write_text(body, encoding="utf-8")
@@ -617,7 +617,7 @@ def test_g14_the_bundle_renders_the_same_absent_and_ambiguous_messages(
         repo=repo,
         entry=entry,
         entries=[entry],
-        rel="docs/task-prompts/03-E4.1-prompt.md",
+        rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         roadmap_dir="docs/tasks",
     )
     section = bundle.split("## Cited spec sections", 1)[1].split(

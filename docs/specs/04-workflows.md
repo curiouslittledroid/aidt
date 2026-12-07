@@ -16,7 +16,7 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
            the entry's committed preflight-report.md; fetch and refuse when the base branch
            is behind origin)
   → create the task worktree for the derived branch (Python-owned branch setup)
-  → P1 task-prompt        (agent task-author)      writes <task_prompts_dir>/<id>-prompt.md
+  → P1 task-prompt        (agent task-author)      writes <implementation_results_dir>/<branch>/<branch>-prompt.md
   → P2 task-review-1..N   (agent task-reviewer)    read-only verdict
   ⟳  if Request changes: P2a task-prompt-fixes (agent task-fixer; one stage per finding)
                           then task-review-reconcile-N (agent task-fixer; one per batch)
@@ -399,8 +399,9 @@ preflight (target config + compatibility, declared stage-list validity,
   `parallel_group` — and the five-section narrative structure lives in
   `prompts/summarize-implementation-results.md`, with no new config path and no template.
 - `I9` is the **integration-test guide** (X1.2, Z6): an instruction document, never an
-  execution. It reads `I5`'s `<branch>/build-results.md`, the task prompt under
-  `paths.task_prompts_dir` and the branch's changed files through read-only `git`, and writes
+  execution. It reads `I5`'s `<branch>/build-results.md`, the task prompt in the same
+  directory (`<implementation_results_dir>/<branch>/<branch>-prompt.md`) and the branch's
+  changed files through read-only `git`, and writes
   `<branch>/integration-test-guide.md` beside them — a step-by-step procedure a human follows
   to integration-test the change by hand across the surfaces it actually touches. Each
   scenario carries prerequisites, the exact commands or steps, the expected observable result,
@@ -435,8 +436,8 @@ preflight (target config + compatibility, declared stage-list validity,
   `--dry-run` still plan I7 in its run position and a dry run evaluates no evidence. Green
   iff `verification.tree_identity`'s identity for the tree the tick edits — computed with the
   **default** `base` (`BASE_DEFAULT`, what `aidw gate run` resolves when the prompts pass no
-  `--base`) and with the four resolved document write-targets
-  (`implementation_results_dir`, `architecture_dir`, `roadmap_dir`, `task_prompts_dir`) as its
+  `--base`) and with the three resolved document write-targets
+  (`implementation_results_dir`, `architecture_dir`, `roadmap_dir`) as its
   `--ignore` scope plus the state root as its `exclude` — is not `None`, at least one recorded
   `gate_outcomes` row is for exactly that tree, and **every** such row `passed`. Any other
   verdict withholds the stage: the outcome is a `skipped` stage record naming the failing

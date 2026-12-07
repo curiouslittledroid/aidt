@@ -159,19 +159,19 @@ PRODUCT_DOCS = (
     "AWS",
 )
 
-#: The four §3.4 ``paths.*`` write-targets the ``--ignore`` scope derives from (R18).
+#: The three §3.4 ``paths.*`` write-targets the ``--ignore`` scope derives from (R18).
+#: 04-X2.1 removed ``task_prompts_dir``: the task prompt lives inside
+#: ``implementation_results_dir`` now, so the scope has three prefixes, not four.
 SCOPE_KEYS = (
     "implementation_results_dir",
     "architecture_dir",
     "roadmap_dir",
-    "task_prompts_dir",
 )
 
 #: The keys each prompt must point at instead of a literal — "the prompts point at keys,
 #: not one repo's literals" (§6 E7.2). ``github.markers.parent`` is D5-frozen config.
 NAMED_KEYS: Mapping[str, tuple[str, ...]] = {
     "test.md": (
-        "task_prompts_dir",
         "implementation_results_dir",
         "architecture_dir",
         "roadmap_dir",
@@ -181,7 +181,6 @@ NAMED_KEYS: Mapping[str, tuple[str, ...]] = {
     "record-implementation-results.md": (
         *SCOPE_KEYS,
         "build_results_template",
-        "task_prompts_dir",
     ),
     "impliment-task.md": (
         *SCOPE_KEYS,
@@ -261,7 +260,6 @@ def _mythical_forge_shaped_config() -> ResolvedConfig:
 NEUTRAL_PATHS = PathsConfig(
     roadmap_dir="plan/roadmap",
     roadmap_glob="task-*.md",
-    task_prompts_dir="plan/briefs",
     implementation_results_dir="build/output",
     build_results_template="build/output/RESULTS-TEMPLATE.md",
     architecture_dir="design/architecture",
@@ -348,7 +346,6 @@ def test_the_matcher_separates_config_keys_from_product_paths() -> None:
         "implementation_results_dir",
         "build_results_template",
         "roadmap_dir",
-        "task_prompts_dir",
         "architecture_dir",
         "github.markers.parent",
         "paths.implementation_results_dir",
@@ -506,7 +503,6 @@ def test_the_neutral_config_overrides_every_named_path_key_with_a_distinct_value
         "implementation_results_dir",
         "architecture_dir",
         "roadmap_dir",
-        "task_prompts_dir",
         "build_results_template",
     }
 
@@ -517,7 +513,7 @@ def test_the_neutral_config_overrides_every_named_path_key_with_a_distinct_value
         assert neutral[path].value != mythical[path].value, path
         assert _forbidden_hits(str(neutral[path].value)) == [], path
         # The whole fixture shares no layout with the defaults, not just the named leaves.
-    for key in ("roadmap_dir", "roadmap_glob", "task_prompts_dir", "architecture_dir"):
+    for key in ("roadmap_dir", "roadmap_glob", "implementation_results_dir"):
         assert neutral[f"paths.{key}"].value != mythical[f"paths.{key}"].value
 
 
@@ -656,14 +652,13 @@ RETAINED_DEFAULTS: Mapping[str, tuple[str, ...]] = {
 #: A prompt that named the literal would be wrong for every repo whose layout differs — which is
 #: precisely the failure these three were rewritten to remove.
 RETAINED_KEYS: Mapping[str, tuple[str, ...]] = {
-    "task-prompt.md": ("roadmap_dir", "task_prompts_dir"),
+    "task-prompt.md": ("roadmap_dir", "implementation_results_dir"),
     # W1.1/Z13 reverses the H3.1 note that used to live here. H3.1 moved the roadmap
     # *tick* to the core ``/update-roadmap`` stage, but I3 must still name ``roadmap_dir``:
     # it now names the tree it may never edit, and naming the config key is what keeps that
     # prohibition free of the ``docs/tasks`` product literal. Leaving the old comment would
     # assert the opposite of the prompt and make this coverage pin nothing.
     "update-traceability.md": (
-        "task_prompts_dir",
         "implementation_results_dir",
         "roadmap_dir",
     ),
@@ -789,7 +784,7 @@ def test_the_traceability_default_states_the_roadmap_ownership_rule() -> None:
 #: in `task-review.md` (Z59 twice) and one in `test.md` (Z59).
 DECISION_LOG_ARITY: Mapping[str, tuple[str, ...]] = {
     "task-prompt.md": ("03", "E4", "E4.1"),
-    "task-review.md": ("docs/task-prompts/03-E4.1-prompt.md",),
+    "task-review.md": ("docs/implementation-results/03-E4.1/03-E4.1-prompt.md",),
     "test.md": (),
 }
 

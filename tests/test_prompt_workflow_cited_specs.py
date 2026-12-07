@@ -425,7 +425,7 @@ def test_g12_missing_cited_section_refuses_exit_3_before_any_side_effect(
     assert state.list_runs(_runs_root(clone)) == []
     assert git.worktree_for_branch(clone, "03-E4.1") is None
     assert git.rev_parse(clone, "refs/heads/03-E4.1") is None
-    assert not (clone / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (clone / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
     assert not _task_worktree(clone).exists()
 
 
@@ -518,7 +518,7 @@ def test_g12_dry_run_reports_the_gaps_and_still_plans(
     assert "dry-run complete; Pi not invoked" in out
     assert not _runs_root(tmp_path).exists()
     assert not _task_worktree(tmp_path).exists()
-    assert not (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 def test_g12_dry_run_reports_no_problems_when_citations_resolve(
@@ -1069,7 +1069,7 @@ def test_g13_evidence_bundle_renders_the_resolved_path_and_checked_sections(
         repo=repo,
         entry=entry,
         entries=[entry],
-        rel="docs/task-prompts/03-E4.1-prompt.md",
+        rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         roadmap_dir="docs/tasks",
         specs_dir="docs/specs",
     )

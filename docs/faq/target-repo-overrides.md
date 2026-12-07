@@ -113,13 +113,12 @@ gets the defaults. The loader is fail-closed: **unknown keys are errors at every
   into live GitHub issues**, so the defaults are today's literals and a config that omits the block
   resolves them byte-identically.
 
-### 3.2 `paths:` — eight leaves
+### 3.2 `paths:` — seven leaves
 
 | Leaf | Default | Kind |
 |---|---|---|
 | `roadmap_dir` | `docs/tasks` | read-path |
 | `roadmap_glob` | `[0-9]* - *.md` | a pattern, never validated as a path |
-| `task_prompts_dir` | `docs/task-prompts` | read-path |
 | `implementation_results_dir` | `docs/implementation-results` | read-path |
 | `build_results_template` | `docs/implementation-results/TEMPLATE.md` | read-path |
 | `architecture_dir` | `docs/architecture` | **write-target** — may be absent, created on demand |

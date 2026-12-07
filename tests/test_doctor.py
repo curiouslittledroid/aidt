@@ -120,10 +120,9 @@ def _git_run(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
 #: repo too: a fixture without them is a FAIL, not a convenience. ``TEMPLATE.md``
 #: satisfies both ``implementation_results_dir`` and ``build_results_template``; the two
 #: ``.gitkeep`` files exist because git tracks no empty directory, so a placeholder is what
-#: makes ``docs/tasks/``/``docs/task-prompts/`` exist in a clone and its worktrees.
+#: makes ``docs/tasks/``/``docs/implementation-results/`` exist in a clone and its worktrees.
 _READ_PATH_FILES = {
     "docs/tasks/.gitkeep": "",
-    "docs/task-prompts/.gitkeep": "",
     "docs/implementation-results/TEMPLATE.md": "# Build results template\n",
 }
 
@@ -1645,14 +1644,14 @@ def test_nonexistent_read_path_fails_naming_the_field_and_the_path(
     _bare, control = _make_supported(tmp_path)
     _write_target_config(
         control,
-        "schema_version: 1\npaths:\n  task_prompts_dir: docs/no-prompt-dir\n",
+        "schema_version: 1\npaths:\n  implementation_results_dir: docs/no-results-dir\n",
     )
-    missing = control / "docs" / "no-prompt-dir"
+    missing = control / "docs" / "no-results-dir"
 
     check = _named(collect_checks(explicit=control), "target config")
 
     assert check.status == FAIL
-    assert "`paths.task_prompts_dir`" in check.detail
+    assert "`paths.implementation_results_dir`" in check.detail
     assert str(missing) in check.detail
     assert "source: config" in check.detail
     # §3.1: doctor is read-only, so it reports the absence instead of creating the dir.

@@ -44,8 +44,11 @@ from aidw.paths import TargetRepo, WorkspacePaths
 from aidw.workflows import implement as implement_workflow
 from aidw.workflows import review as review_workflow
 
-#: ``docs/task-prompts/`` — where the prompt stage writes ``<phase>-<task>*-prompt.md``.
-TASK_PROMPTS_SUBDIR: tuple[str, ...] = ("docs", "task-prompts")
+#: The default ``paths.implementation_results_dir`` — where the prompt workflow writes
+#: ``<branch>/<branch>-prompt.md`` (04-X4.1, docs/specs/08-decisions.md §17 Z83). Only a
+#: fallback for a context built without a resolved config; a real chain passes the resolved
+#: leaf (``ChainContext.implementation_results_dir``).
+IMPLEMENTATION_RESULTS_DEFAULT = "docs/implementation-results"
 
 #: §4.1's two reserved input names: the built-ins' branch source (Z53 (b)). A chain may
 #: legally declare neither (§4.1), which is why the derivation fail-closes instead of
@@ -86,19 +89,24 @@ def runs_root(workspace: WorkspacePaths) -> Path:
     return workspace.state_root / "runs"
 
 
-def find_task_prompt(root: Path, phase: str, task: str) -> Path | None:
-    """Newest ``docs/task-prompts/<phase>-<task>*.md`` (the author may not use ``-prompt``).
+def find_task_prompt(
+    root: Path, branch: str, results_dir: str = IMPLEMENTATION_RESULTS_DEFAULT
+) -> Path | None:
+    """Newest ``<results_dir>/<branch>/<branch>*.md`` (the author may not use ``-prompt``).
 
     ``root`` is the tree to read: the **task worktree** for the ``task_prompt`` token (§5.4
     is explicit that the control worktree is never read), and a plan (which writes no
     prompt) passes the control root, which is why the root is a parameter rather than a
-    constant.
+    constant. ``results_dir`` is the resolved ``paths.implementation_results_dir`` and
+    ``branch`` the ``repo.branch_pattern`` derivation — the prompt has no directory of its
+    own since 04-X4.1 (docs/specs/08-decisions.md §17 Z83), so its path is the run's own
+    results directory plus the branch, never a directory named here.
     """
-    directory = root.joinpath(*TASK_PROMPTS_SUBDIR)
+    directory = Path(root) / results_dir / branch
     if not directory.is_dir():
         return None
     candidates = sorted(
-        directory.glob(f"{phase}-{task}*.md"),
+        directory.glob(f"{branch}*.md"),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
@@ -208,7 +216,10 @@ def task_worktree(
 
 
 def task_prompt(
-    repo: TargetRepo, workspace: WorkspacePaths, inputs: Mapping[str, Any]
+    repo: TargetRepo,
+    workspace: WorkspacePaths,
+    inputs: Mapping[str, Any],
+    results_dir: str = IMPLEMENTATION_RESULTS_DEFAULT,
 ) -> Path:
     """The newest task prompt **inside the task worktree** (§5.4), or exit 4 when absent.
 
@@ -216,13 +227,20 @@ def task_prompt(
     the task branch by ``prompt``, and a control-worktree scan would happily find a prompt
     the task branch does not have. A missing worktree is the same unmet token — there is
     nothing to read inside it — so its reason is :func:`task_worktree`'s.
+
+    ``results_dir`` is the resolved ``paths.implementation_results_dir`` the chain context
+    carries: the prompt has no directory of its own (04-X4.1, docs/specs/08-decisions.md §17
+    Z83), so the directory — and the reason when the prompt is absent — is derived, never
+    spelled here.
     """
     worktree = task_worktree(repo, workspace, inputs)
-    phase, task = str(inputs[PHASE_INPUT]), str(inputs[TASK_INPUT])
-    prompt = find_task_prompt(worktree, phase, task)
+    # The same derivation the worktree was located by (:func:`branch_name`), never a second
+    # spelling: the prompt's directory is the branch, so the two cannot disagree.
+    branch = branch_name(repo, inputs)
+    prompt = find_task_prompt(worktree, branch, results_dir)
     if prompt is None:
         raise DiscoveryError(
-            f"no `docs/task-prompts/{phase}-{task}*.md` inside the task worktree "
+            f"no `{results_dir}/{branch}/{branch}*.md` inside the task worktree "
             f"`{worktree}`"
         )
     return prompt

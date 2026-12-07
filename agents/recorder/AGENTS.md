@@ -72,7 +72,8 @@ integration-test guide a human follows, and flipping the one roadmap checkbox th
 
 - Read the build results under the configured results directory
   (`paths.implementation_results_dir`), at `<branch>/build-results.md` beneath it, in full, plus
-  the task prompt under `paths.task_prompts_dir` and the branch's changed files via read-only
+  the task prompt in the same directory (`<branch>/<branch>-prompt.md`) and the branch's changed
+  files via read-only
   `git` (`git diff --name-only`, `git status`, file reads).
 - Write one file and nothing else: `<branch>/integration-test-guide.md` beneath that same
   configured results directory. Change no code, tests, specs, the roadmap, architecture docs,

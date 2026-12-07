@@ -64,7 +64,7 @@ def test_l21_rendered_reviewer_prompt_states_dependency_and_blocked_rules() -> N
     """The rendered reviewer prompt carries L2.1's three rules, product-neutrally."""
     rendered = render_prompt_file(
         toolkit_root() / "prompts" / "task-review.md",
-        ["docs/task-prompts/03-E4.1-prompt.md"],
+        ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"],
     )
 
     rules = {
@@ -86,7 +86,7 @@ def test_l21_rendered_reviewer_prompt_states_dependency_and_blocked_rules() -> N
     for line in added_lines:
         assert "pnpm" not in line
         assert "Design 21" not in line
-        assert "docs/task-prompts" not in line
+        assert "docs/implementation-results/03-E4.1" not in line
         assert "origin/00-E1.5" not in line
 
     # Format unchanged: the finding labels, priorities and verdict tokens are byte-stable.
@@ -113,7 +113,7 @@ def test_l22_rendered_reviewer_prompt_requires_verified_revision() -> None:
     """L2.2: `Where:` carries the file/symbol and the revision/command it was verified at."""
     prompt_path = toolkit_root() / "prompts" / "task-review.md"
     rendered = render_prompt_file(
-        prompt_path, ["docs/task-prompts/03-E4.1-prompt.md"]
+        prompt_path, ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     )
 
     where_lines = [line for line in rendered.splitlines() if line.startswith("Where:")]
@@ -129,7 +129,7 @@ def test_l22_rendered_reviewer_prompt_requires_verified_revision() -> None:
 
     # Neutrality is asserted on the added line only: the pre-existing Scope bullet
     # already names `Design 21`, and bucket (i) ships as-is (EXTRACTION.md §4.2).
-    for forbidden in ("pnpm", "Design 21", "docs/task-prompts", "origin/00-E1.5"):
+    for forbidden in ("pnpm", "Design 21", "docs/implementation-results/03-E4.1", "origin/00-E1.5"):
         assert forbidden not in added_line, forbidden
     assert not re.search(r"\b0[0-9]-E[0-9]", added_line), "no product task-id example"
 
@@ -170,7 +170,7 @@ def test_l31_rendered_fixer_prompt_and_agent_context_state_verify_and_pushback()
     """L3.1: the fixer verifies the finding, may push back, and never guesses an ambiguity."""
     prompt_path = toolkit_root() / "prompts" / "task-review-fixes.md"
     rendered = render_prompt_file(
-        prompt_path, ["docs/task-prompts/03-E4.1-prompt.md"]
+        prompt_path, ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     )
 
     assert "Fix the issues as you suggest" not in rendered
@@ -206,7 +206,7 @@ def test_l31_rendered_fixer_prompt_and_agent_context_state_verify_and_pushback()
     for line in added_lines:
         assert "pnpm" not in line
         assert "Design 21" not in line
-        assert "docs/task-prompts" not in line
+        assert "docs/implementation-results/03-E4.1" not in line
         assert not re.search(r"\b0[0-9]-E[0-9]", line), "no product task-id example"
 
     fixer_md = (toolkit_root() / "agents" / "task-fixer" / "AGENTS.md").read_text(
@@ -255,7 +255,7 @@ def test_l32_fixer_sweeps_the_document_and_names_the_six_sections() -> None:
     """L3.2: the fixer ends by sweeping the prompt and names exactly six sections."""
     prompt_path = toolkit_root() / "prompts" / "task-review-fixes.md"
     rendered = render_prompt_file(
-        prompt_path, ["docs/task-prompts/03-E4.1-prompt.md"]
+        prompt_path, ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     )
 
     # The sweep is appended after L3.1's verify-then-fix text: verification stays
@@ -308,7 +308,7 @@ def test_l32_fixer_sweeps_the_document_and_names_the_six_sections() -> None:
     for line in added_lines:
         assert "pnpm" not in line
         assert "Design 21" not in line
-        assert "docs/task-prompts" not in line
+        assert "docs/implementation-results/03-E4.1" not in line
         assert not re.search(r"\b0[0-9]-E[0-9]", line), "no product task-id example"
 
     # Rendering contract: the prompt still references exactly `$1`.

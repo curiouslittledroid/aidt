@@ -61,6 +61,10 @@ ABSENT_TASK = "Z9.9"
 
 BUILTINS = ("task_worktree", "pr_worktree", "pr_number", "task_prompt", "review_followups")
 
+#: The resolved ``paths.implementation_results_dir`` the fixture context carries — where
+#: ``task_prompt`` looks for ``<branch>/<branch>-prompt.md`` (04-X4.1).
+RESULTS_DIR = "docs/implementation-results"
+
 
 # --------------------------------------------------------------------------- #
 # The fixture world: a real §3.2 layout, real run state, a faked `gh`
@@ -91,6 +95,7 @@ class World:
                 dict(inputs if inputs is not None else {"phase": PHASE, "task": TASK})
             ),
             dry_run=dry_run,
+            implementation_results_dir=RESULTS_DIR,
         )
 
     @property
@@ -136,11 +141,13 @@ def world(tmp_path: Path, worktree_repo: Any) -> World:
     worktree = worktree_repo.add_task(BRANCH)
     promptless = worktree_repo.add_task(f"{PHASE}-{PROMPTLESS_TASK}")
 
-    prompt = worktree / "docs" / "task-prompts" / f"{BRANCH}-prompt.md"
+    prompt = worktree / RESULTS_DIR / BRANCH / f"{BRANCH}-prompt.md"
     prompt.parent.mkdir(parents=True, exist_ok=True)
     prompt.write_text("body\n", encoding="utf-8")
 
-    decoy = control / "docs" / "task-prompts" / f"{BRANCH}-prompt.md"
+    # The decoy sits at the same repo-relative path in the *control* worktree (04-X4.1: the
+    # prompt has no directory of its own, so its home is the task's results directory).
+    decoy = control / RESULTS_DIR / BRANCH / f"{BRANCH}-prompt.md"
     decoy.parent.mkdir(parents=True, exist_ok=True)
     decoy.write_text("decoy\n", encoding="utf-8")
 
@@ -328,14 +335,14 @@ def test_task_worktree_and_task_prompt_resolve_from_the_task_branch(world: World
     assert chain.resolve_token("task_worktree", context) == world.worktree
 
     # A later matching file wins, and both candidates are searched inside the task worktree.
-    newer = world.worktree / "docs" / "task-prompts" / f"{BRANCH}-new.md"
+    newer = world.worktree / RESULTS_DIR / BRANCH / f"{BRANCH}-new.md"
     newer.write_text("newest\n", encoding="utf-8")
     newest_mtime = world.prompt.stat().st_mtime + 1
     os.utime(newer, (newest_mtime, newest_mtime))
     prompt = chain.resolve_token("task_prompt", context)
     assert prompt == newer
-    assert prompt.parent.parent.parent == world.worktree
-    assert (world.control / "docs" / "task-prompts" / f"{BRANCH}-prompt.md").is_file()
+    assert prompt.parent.parent.parent.parent == world.worktree
+    assert (world.control / RESULTS_DIR / BRANCH / f"{BRANCH}-prompt.md").is_file()
 
 
 def test_pr_number_reads_the_newest_recorded_implement_run(
@@ -489,6 +496,7 @@ def test_a_malformed_branch_pattern_is_exit_4_not_a_load_error(world: World) -> 
         workspace=world.workspace,
         inputs=MappingProxyType({"phase": PHASE, "task": TASK}),
         dry_run=False,
+        implementation_results_dir=RESULTS_DIR,
     )
 
     for token in BUILTINS:
@@ -935,7 +943,7 @@ def test_precondition_property(
     """
     _no_gh(monkeypatch)
     branch_worktree = worktree_repo.add_task(BRANCH)
-    prompt = branch_worktree / "docs" / "task-prompts" / f"{BRANCH}-prompt.md"
+    prompt = branch_worktree / RESULTS_DIR / BRANCH / f"{BRANCH}-prompt.md"
     prompt.parent.mkdir(parents=True, exist_ok=True)
     prompt.write_text("body\n", encoding="utf-8")
     target = TargetRepo.resolve(worktree_repo.control)

@@ -164,7 +164,8 @@ preflight (control worktree on the base branch, clean tree; predecessor check;
 
 - **`P1` task-prompt** — reads the roadmap entry and the spec sections it cites, checks
   feasibility, reads the entry's committed `preflight-report.md` (when `require_preflight` is
-  true), and writes `<task_prompts_dir>/<phase>-<task>-prompt.md`. When authoring cannot
+  true), and writes `<implementation_results_dir>/<branch>/<branch>-prompt.md` — the same
+  directory, created by AIDT before the stage. When authoring cannot
   proceed it reports `blocked: <reason>` as its first line and changes nothing; the stage itself
   still `succeeded` (it exited 0 with a valid report) and the **run** is blocked. AIDT measures
   the result against the conciseness budget (80–120 lines, <15 KB) and warns, refusing under

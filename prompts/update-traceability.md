@@ -58,7 +58,7 @@ the roadmap as a traceability artefact.
    git log --oneline main..HEAD
    git diff --stat main...HEAD
    ```
-3. Read the task prompt (`paths.task_prompts_dir`/`<branch>-prompt.md`) and the implementation's
+3. Read the task prompt (`<implementation_results_dir>/<branch>/<branch>-prompt.md`) and the implementation's
    final response and diff to learn the exact symbols, actions and tests the task added. Every
    reference you record must resolve to something that exists — a real file, a real symbol, a real
    test name. Never record a reference you did not verify.

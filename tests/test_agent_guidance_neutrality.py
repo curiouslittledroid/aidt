@@ -391,7 +391,6 @@ def test_the_matcher_separates_config_keys_from_product_paths() -> None:
         "paths.build_results_template",
         "paths.implementation_results_dir",
         "paths.roadmap_dir",
-        "paths.task_prompts_dir",
         "paths.architecture_dir",
         "docs/task_prompts_dir",  # a path, but not one of the forbidden literals
     )

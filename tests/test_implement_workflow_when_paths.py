@@ -252,7 +252,7 @@ def test_a_change_set_touching_a_declared_prefix_runs_i3(
     """Done-when: one touched prefix — here a directory prefix of a committed change — runs it."""
     control, worktree, prompt = _located_layout(tmp_path)
     _write_config(
-        control, _declared_implement_stages_with_when_paths(["docs/task-prompts"])
+        control, _declared_implement_stages_with_when_paths(["docs/implementation-results"])
     )
     _patch(monkeypatch)
     recorder = _GateEvidenceStages()
