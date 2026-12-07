@@ -80,12 +80,17 @@ Two citation traps, worth stating once:
   `docs/specs/06-configuration.md` §14, `docs/specs/07-quality.md` §15/§16 and
   `docs/specs/08-decisions.md` §17. The spec document `run-observability.md` carries its own
   `## N` headings, which are not the `§N` citation form; cite that document by filename.
+- **A `§N` binds to the `.md` token before it.** Both preflight and the evidence bundle
+  read a citation's section from the text between it and the next `.md` token, so
+  `` `run-observability.md` … §17 `` claims a `## 17` in *that* file. A section belonging to
+  another document must follow that document's own path token, never trail behind it.
 
 ## Epic OB0: Design of record
 
 - [x] **OB0.1. Accept the run-observability spec and link it into the design** (docs/specs/08-decisions.md §17)
-  - Done when: `docs/specs/run-observability.md` is marked Planned/Agreed; §17 Z84 records
-    the decision; `docs/specs/index.md` and `docs/specs/07-quality.md` §16 cite it;
+  - Done when: `docs/specs/run-observability.md` is marked Planned/Agreed; the decision row
+    `docs/specs/08-decisions.md` §17 Z84 records it; `docs/specs/index.md` and
+    `docs/specs/07-quality.md` §16 cite it;
     `tests/test_specs_layout.py`'s moved-contracts list includes it; the parser guard and
     `uv run aidw tasks --validate` are green and the doc-guard tests (`test_specs_layout`,
     `test_design_doc`, `test_specs`) are green.
