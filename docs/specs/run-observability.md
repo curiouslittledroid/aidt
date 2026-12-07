@@ -31,6 +31,14 @@ the predicate column could not both be literal: the stops record a denied
 loop writes for itself, so the stops land on `unknown` as the row says. The decision row is §17
 **Z86**.
 
+**Amended (10-OB1.2 preflight).** The phase's one user-visible presentation change is fixed
+here as three literal rules rather than left to the task that ships it: the `(reason)`
+parenthetical is printed exactly when `reason` is not `None` (§3.3), `runs list`/`show` read
+`lock_held` from a new read-only `aidw.lock.is_held` probe (§3.3, §8), and "the workflows'
+final status line" is one **new** `status: <outcome> (<reason>)` line per `state.json`-writing
+workflow, never an amended `… complete` line and never the chain engine (§3.3). The decision
+row is §17 **Z88**; the implementation task is OB1.2 in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -200,15 +208,74 @@ matching rank wins, in exactly this order (decision 1 of the OB1.1 preflight,
 The same classifier drives three surfaces so they cannot drift:
 
 1. the presentation layer's `summary`/`failures` views;
-2. `aidw runs list` and `aidw runs show`, which replace the bare `status` word with
-   `outcome (reason)` for non-successes;
-3. the workflows' final status line, which names the same `reason` on a failure/block.
+2. `aidw runs list` and `aidw runs show`, which print §3's rendering in place of the bare
+   `status` word (below);
+3. the workflows' final status line — one new terminal line on every `state.json`-writing
+   workflow (below).
+
+**The rendering is one form, `outcome (reason)`, and the parenthetical is unconditional.** It
+is printed whenever `Outcome.reason` is not `None` and never otherwise, so the two outcomes
+that carry no reason print bare and the two equal-word reasons print redundantly:
+
+| `Outcome` | printed |
+|---|---|
+| `succeeded` | `succeeded` |
+| `running` | `running` |
+| `failed` | `failed (<reason>)` |
+| `blocked` | `blocked (<reason>)` |
+| `aborted` | `aborted (aborted)` |
+| `interrupted` | `interrupted (interrupted)` |
+
+There is no "the reason differs from the outcome" exception: §3.2 assigns `aborted` and
+`interrupted` their own word as the reason, so suppressing the parenthetical for them would
+hide a value the closed vocabulary deliberately carries and leave `aborted (aborted)` a
+reader's guess rather than the contract. One formatter, `aidw/report.py:outcome_line`,
+produces this string for every surface that prints an `Outcome` (decision 1 of the OB1.2
+preflight, `docs/specs/08-decisions.md` §17 Z88).
+
+**`runs list`/`show` supply `lock_held` from a read-only probe.** §3.1's `running` versus
+`interrupted` split cannot come from the record: both are `status == running` in `state.json`,
+and only the worktree lock says whether the process is alive (§8). The read path is lock-free
+— `list_runs` and `find_run` perform no lock I/O — so the two commands read the fact
+themselves through a new **read-only** `aidw/lock.py:is_held(state_root, worktree)` probe that
+tests the flock **without taking it**: it never calls `acquire`, never creates or truncates a
+lock file, and answers `False` for a worktree whose lock file is absent or unheld. It is
+called once per `running` record; every other record is classified with `lock_held=False`,
+which no reason predicate reads. A live run therefore prints `running` and a dead one
+`interrupted (interrupted)` — the same answer the index-backed views give — rather than every
+`running` record being mislabelled in one direction (decision 2 of the OB1.2 preflight,
+`docs/specs/08-decisions.md` §17 Z88).
+
+**The final status line is one new line, printed on every terminal exit.** There is no single
+terminal line to amend: each `state.json`-writing workflow already prints its own `… complete`
+success line and its own stderr failure and block lines, and `docs/specs/05-run-state.md` §9.3
+records the run statuses and the per-stage blocks, not the workflow's terminal wording. So
+`aidw/report.py:final_status_line` produces one line from `classify_run(state,
+lock_held=False)` — a workflow's terminal write means its own run is no longer live — and
+**each** such workflow prints it on **every** terminal exit, success included:
+
+```text
+status: succeeded
+status: failed (stage-error)
+status: blocked (review-blocked)
+```
+
+The form is the same `outcome (reason)` rendering as the other two surfaces, bare when
+`reason` is `None`. The line is **additive**: the existing `… complete` success lines and the
+`stage <name> failed: <error>` / `blocked: <reason>` / `gate <GATE> denied …` stderr lines
+stay exactly as they are, so no wording an operator or a script already parses moves. The
+scope is the six workflows that write a `RunState` — `prompt`, `implement`, `review`, `fix`,
+`approve` and `preflight`. The chain engine is **out of scope**: it writes `chain.json`
+(`ChainRecord`), not `state.json`; `classify_run` accepts only a `RunState`; and its output
+rows are pinned by Z67 (decision 3 of the OB1.2 preflight, `docs/specs/08-decisions.md`
+§17 Z88).
 
 This is a *presentation* change to existing output, not a state change: the strings on
 stdout change, the bytes of `state.json` do not. Existing tests that pin the old printed
-status lines are re-baselined exactly like any other prompt-fixed wording change, and the
-taxonomy lives in one module (a new `aidw/outcome.py`, or a sibling of `aidw/report.py`)
-so the three surfaces call one function.
+status lines are re-baselined exactly like any other prompt-fixed wording change. The
+taxonomy lives in one module (`aidw/outcome.py`) so the three surfaces classify through one
+function, and the two renderers live beside the other report helpers in `aidw/report.py`, so
+a surface prints a string it does not itself format.
 
 ## 4. Storage: a derived index, not a new write path
 
@@ -380,6 +447,11 @@ locks to `running` records by the resolved worktree path. A `running` record tha
 be joined is `interrupted`. There is no separate stale-run view, matching the operator's
 request; interrupted runs appear in the failures view with reason `interrupted`.
 
+The single-record form of that fact is the read-only `aidw/lock.py:is_held(state_root,
+worktree)` probe `aidw runs list`/`show` call (§3.3): it tests the flock without taking it, so
+printing a run never changes the lock state it reports, and a per-run view cannot disagree
+with the index about whether a lock is live.
+
 ## 9. Failure behavior and lifecycle
 
 - **Missing DB:** query commands rebuild it (`sync`) and proceed; there is no state where
@@ -422,7 +494,7 @@ request; interrupted runs appear in the failures view with reason `interrupted`.
 - `AC-3`: `aidw runs failures` groups non-success runs by taxonomy `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
 - `AC-4`: a `running` record with its worktree lock held is listed under "active"; the same record with the lock absent is classified `interrupted` and appears in failures, never under active.
 - `AC-5`: deleting `<state root>/observability.db` and re-running any query reproduces identical results; no `state.json` byte is ever modified by any command in this design.
-- `AC-6`: `aidw runs list`/`show` and the workflow final status line name the same `outcome (reason)` the summary views do, for the same run.
+- `AC-6`: `aidw runs list`/`show` and the workflow final status line name the same `outcome (reason)` the summary views do, for the same run: `list`/`show` print it in place of the bare `status` word using §3.3's literal rendering (the parenthetical exactly when `reason` is not `None`, so `succeeded`/`running` are bare and `aborted`/`interrupted` print `aborted (aborted)`/`interrupted (interrupted)`), a `running` record's `lock_held` comes from the read-only `is_held` probe, and each `state.json`-writing workflow prints one new `status: <outcome> (<reason>)` line on every terminal exit with its existing success and stderr lines unchanged.
 - `AC-7`: `aidw dashboard serve` binds 127.0.0.1 by default, serves the JSON API and page, and refuses to bind `0.0.0.0` unless `--host 0.0.0.0` is given; all endpoints are read-only.
 - `AC-8`: no new hard dependency is added to the core package; `textual` is the only new optional dependency.
 
@@ -444,7 +516,14 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   unchanged, corrupt-DB rebuild, and one-damaged-run-does-not-block. `tests/test_observability.py`.
 - The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
   `summary`/`stats`/`failures`/`sync` text and `--json` shapes, and the `runs list`/`show`
-  taxonomy wording.
+  taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
+  `aborted (aborted)`/`interrupted (interrupted)` ones) and the live/dead `running` split,
+  driven by the probe over a worktree whose lock is and is not held (`tests/test_lock.py` pins
+  that probing takes nothing).
+- The workflow final status line: `tests/test_report.py` pins `final_status_line`'s rendering
+  for each terminal outcome, and each workflow's existing fake-stage seam asserts its own new
+  `status:` line on the success, failure and block exits, with the `… complete` lines still
+  pinned unchanged beside it. No real Pi model is involved.
 - The HTTP view: start the stdlib server on an ephemeral loopback port, assert the JSON
   endpoints are read-only and that non-loopback binding is refused without the flag.
   `tests/test_dashboard.py`.

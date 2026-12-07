@@ -130,16 +130,36 @@ Two citation traps, worth stating once:
     those two classification mechanisms — classifies `unknown`, not `human-denied` (Z86).
 
 - [ ] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
-  - Done when: `aidw runs list` and `aidw runs show` print `outcome (reason)` for
-    non-`succeeded` runs in place of the bare `status` word, and the workflows' final status
-    line names the same `reason`; the bytes of `state.json` are unchanged; and the
-    pinned-string tests are re-baselined.
-  - Tests: `tests/test_cli.py` (runs list/show wording), the workflow tests that pin the
-    final status line, `tests/test_report.py`.
-  - Deliverable: `aidw/report.py` (or the `aidw/outcome.py` consumer), `aidw/cli.py`,
-    `aidw/workflows/*.py` final-status call sites.
+  - Done when: `aidw runs list` and `aidw runs show` print the taxonomy in place of the bare
+    `status` word — `outcome (reason)` whenever `Outcome.reason` is not `None`, and the bare
+    `outcome` for `succeeded`/`running`, so an `aborted` run reads `aborted (aborted)` and an
+    `interrupted` one `interrupted (interrupted)` — taking each `running` record's `lock_held`
+    from a new read-only `aidw.lock.is_held(state_root, worktree)` probe that tests the flock
+    without taking it, so a live run prints `running` and a dead one
+    `interrupted (interrupted)`; each `state.json`-writing workflow (`prompt`/`implement`/
+    `review`/`fix`/`approve`, and `preflight`) prints one new terminal line
+    `status: <outcome> (<reason>)`, bare for `succeeded`, computed from
+    `classify_run(state, lock_held=False)` on every terminal exit, with the existing
+    `… complete` and stderr lines left in place and the chain engine out of scope; the bytes
+    of `state.json` are unchanged; and the pinned-string tests are re-baselined.
+  - Tests: `tests/test_cli.py` (runs list/show wording: the bare `succeeded`/`running` form,
+    the `aborted (aborted)`/`interrupted (interrupted)` form, and the live/dead `running`
+    split through the probe), `tests/test_lock.py` (the probe is read-only: it reports a held
+    lock without taking it and creates nothing), the workflow tests that pin each workflow's
+    own terminal lines (`prompt`/`implement`/`review`/`fix`/`approve`/`preflight`), and
+    `tests/test_report.py` (`outcome_line` and `final_status_line` rendering).
+  - Deliverable: `aidw/report.py` (`outcome_line`, `final_status_line`), `aidw/cli.py`
+    (`runs list`/`show` and their probe call), `aidw/lock.py` (`is_held`), and the
+    `aidw/workflows/{prompt,implement,review,fix,approve,preflight}.py` call sites.
   - Notes: this is the one user-visible presentation change in the phase; it is wording-only,
-    never a state change.
+    never a state change. The three readings this entry left open are fixed by its preflight
+    (10-OB1.2) and recorded in `docs/specs/08-decisions.md` §17 Z88: the parenthetical is
+    printed exactly when `reason` is not `None` (so `aborted (aborted)`/
+    `interrupted (interrupted)` are literal and `succeeded`/`running` stay bare); `lock_held`
+    comes from the read-only `aidw.lock.is_held` probe, never `acquire`; and the final status
+    line is one new additive `status: <outcome> (<reason>)` line per `state.json`-writing
+    workflow, never an amended `… complete` line and never the chain engine (`chain.json`,
+    not `state.json`). Implement them; do not re-decide one locally.
 
 ## Epic OB2: The derived index
 

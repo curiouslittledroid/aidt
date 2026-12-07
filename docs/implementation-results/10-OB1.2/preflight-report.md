@@ -151,11 +151,48 @@ carried by the entry's own wording plus the uncited design-of-record and the shi
 - decision 2 :: A — §8 fixes interrupted as running-with-no-lock and AC-6 requires list/show to name it, so a read-only lock probe is the only way both a live and a dead running record read correctly
 - decision 3 :: A — one shared `classify_run`-derived terminal line satisfies AC-6's "name the same outcome (reason)" without per-workflow formats drifting
 
+## Applied
+
+Applied the three answers in `## Decision` (all recommended defaults: 1A, 2A, 3A) on
+2026-12-08, and nothing else.
+
+- **Decision 1 (A).** `docs/specs/run-observability.md` §3.3 now carries the rendering as a
+  table over the six outcomes — the parenthetical printed exactly when `Outcome.reason` is not
+  `None`, so `succeeded`/`running` stay bare and `aborted (aborted)`/`interrupted (interrupted)`
+  are the literal form — with no redundancy exception, produced by
+  `aidw/report.py:outcome_line`. AC-6 restates the same rule.
+- **Decision 2 (A).** §3.3 and §8 record the read-only `aidw/lock.py:is_held(state_root,
+  worktree)` probe that `aidw runs list`/`show` call once per `running` record: it tests the
+  flock without taking it (never `acquire`, never creating or truncating a lock file), so a
+  live run reads `running` and a dead one `interrupted (interrupted)`, while every other record
+  classifies with `lock_held=False`.
+- **Decision 3 (A).** §3.3 replaces the bare "the workflows' final status line" with one new
+  additive `status: <outcome> (<reason>)` line from `aidw/report.py:final_status_line`, printed
+  on every terminal exit of the six `RunState` writers (`prompt`/`implement`/`review`/`fix`/
+  `approve`/`preflight`) with the existing `… complete` and stderr lines left in place and the
+  chain engine out of scope; AC-6 and §12's test approach match, and the report's own scope
+  question about `preflight` is closed by that list.
+- **Decision log.** `docs/specs/08-decisions.md` §17 gains **Z88** — the next free id, appended,
+  nothing renumbered — recording the three choices, their rejected alternatives and the gate
+  impact.
+- **Roadmap.** `docs/tasks/10 - Run observability.md` OB1.2's `Done when` now states the three
+  literal rules instead of an undefined "final status line"; its `Tests`, `Deliverable` and
+  `Notes` name the pins and the files they imply (`tests/test_lock.py`, `aidw/lock.py`, the two
+  `aidw/report.py` renderers, the six workflow modules, Z88). The `## Coverage` fragments below
+  were re-synced to the new block and verified with the repo's own checker
+  (`aidw.workflows.citations._preflight_report_gaps`), not by eye.
+
 ## Coverage
 
-- decision 1 ::   - Done when: `aidw runs list` and `aidw runs show` print `outcome (reason)` for⏎
-- decision 2 ::     non-`succeeded` runs in place of the bare `status` word,
-- decision 3 ::  and the workflows' final status⏎
-- decision 3 ::     line names the same `reason`;
-- entry ::  the bytes of `state.json` are unchanged; and the⏎
-- entry ::     pinned-string tests are re-baselined.
+- decision 1 ::   - Done when: `aidw runs list` and `aidw runs show` print the taxonomy in place of the bare⏎
+- decision 1 ::     `status` word — `outcome (reason)` whenever `Outcome.reason` is not `None`, and the bare⏎
+- decision 1 ::     `outcome` for `succeeded`/`running`, so an `aborted` run reads `aborted (aborted)` and an⏎
+- decision 2 ::     `interrupted` one `interrupted (interrupted)` — taking each `running` record's `lock_held`⏎
+- decision 2 ::     from a new read-only `aidw.lock.is_held(state_root, worktree)` probe that tests the flock⏎
+- decision 2 ::     without taking it, so a live run prints `running` and a dead one⏎
+- decision 3 ::     `interrupted (interrupted)`; each `state.json`-writing workflow (`prompt`/`implement`/⏎
+- decision 3 ::     `review`/`fix`/`approve`, and `preflight`) prints one new terminal line⏎
+- decision 3 ::     `status: <outcome> (<reason>)`, bare for `succeeded`, computed from⏎
+- decision 3 ::     `classify_run(state, lock_held=False)` on every terminal exit, with the existing⏎
+- decision 3 ::     `… complete` and stderr lines left in place and the chain engine out of scope; the bytes⏎
+- entry ::     of `state.json` are unchanged; and the pinned-string tests are re-baselined.
