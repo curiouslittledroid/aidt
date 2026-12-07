@@ -1001,11 +1001,19 @@ def _report_decisions(
     form (rather than a list item) keeps the numbering out of the way of the coverage
     dispositions that reference it, and a duplicate number is a defect because
     ``decision <n>`` would then be ambiguous.
+
+    A field's value is markdown prose, so it may wrap: an **indented** continuation line
+    belongs to the field above it and is folded in with one space, exactly as a reader sees
+    it. Without that, a wrapped ``Options:`` whose `` | `` fell on the second line would be
+    refused as "one option", which is a false defect in a well-formed report (the C8.4
+    producer wraps at ~90 columns). A blank line, a heading or an unindented line ends the
+    value, so the fold can never leak into a following section.
     """
     decisions: dict[int, dict[str, str]] = {}
     defects: list[str] = []
     current: dict[str, str] | None = None
     current_number: int | None = None
+    current_field: str | None = None
     for number, line in enumerate(lines, 1):
         heading = _DECISION_HEADING_RE.match(line)
         if heading is not None:
@@ -1015,19 +1023,31 @@ def _report_decisions(
             current = {}
             current_number = index
             decisions[index] = current
+            current_field = None
             continue
         field = _DECISION_FIELD_RE.match(line)
-        if field is None:
+        if field is not None:
+            name = field.group("field")
+            if current is None:
+                defects.append(
+                    f"line {number}: `{name}:` appears outside any decision heading"
+                )
+                current_field = None
+                continue
+            if name in current:
+                defects.append(f"decision {current_number} repeats its `{name}:` field")
+            current[name] = field.group("value").strip()
+            current_field = name
             continue
-        name = field.group("field")
-        if current is None:
-            defects.append(
-                f"line {number}: `{name}:` appears outside any decision heading"
-            )
+        if (
+            current is not None
+            and current_field is not None
+            and line[:1].isspace()
+            and line.strip()
+        ):
+            current[current_field] = f"{current[current_field]} {line.strip()}".strip()
             continue
-        if name in current:
-            defects.append(f"decision {current_number} repeats its `{name}:` field")
-        current[name] = field.group("value").strip()
+        current_field = None
     return decisions, defects
 
 
