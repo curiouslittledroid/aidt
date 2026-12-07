@@ -166,7 +166,6 @@ REPO_FIELDS = ("base_branch", "branch_pattern")
 PATH_FIELDS = (
     "roadmap_dir",
     "roadmap_glob",
-    "task_prompts_dir",
     "implementation_results_dir",
     "build_results_template",
     "architecture_dir",
@@ -569,7 +568,10 @@ class RepoConfig:
 class PathsConfig:
     roadmap_dir: str | None = None
     roadmap_glob: str | None = None
-    task_prompts_dir: str | None = None
+    #: Where the record stage writes ``<branch>/build-results.md`` **and** where the prompt
+    #: workflow writes ``<branch>/<branch>-prompt.md``: the task prompt has no directory of
+    #: its own (04-X4.1, docs/specs/08-decisions.md §17 Z83), so its path is derived from this
+    #: leaf plus the branch rather than configured.
     implementation_results_dir: str | None = None
     build_results_template: str | None = None
     architecture_dir: str | None = None
@@ -1468,7 +1470,6 @@ class ConfigDefaults:
         default_factory=lambda: PathsConfig(
             roadmap_dir="docs/tasks",
             roadmap_glob="[0-9]* - *.md",
-            task_prompts_dir="docs/task-prompts",
             implementation_results_dir="docs/implementation-results",
             build_results_template="docs/implementation-results/TEMPLATE.md",
             architecture_dir="docs/architecture",
@@ -2033,16 +2034,19 @@ def resolve_workflow_config(
 #: §3.4 lists three of these; E3.7's roadmap entry adds ``implementation_results_dir``,
 #: and E4.6 adds ``agent_configs_dir`` — a directory of agent configs the workflow reads
 #: whenever a repo names it (it has no default, so an unset leaf is skipped, not stat'd).
+#: 04-X4.1 removes ``task_prompts_dir`` (docs/specs/08-decisions.md §17 Z83): the task prompt
+#: lives inside ``implementation_results_dir`` now, so the set is four fields and the
+#: derived per-run directory is a write-target the prompt workflow creates, never a
+#: read-path to validate.
 #: Deliberately not merged with §3.4's *other* use of "write-target" (the gate-scope
-#: declaration: R18's ``implementation_results_dir``/``architecture_dir``/``roadmap_dir``/
-#: ``task_prompts_dir``), which asks a different question — what a gate cannot read —
-#: about a partly overlapping set. G1.3's ``specs_dir`` is deliberately **not** here: it
+#: declaration: R18's ``implementation_results_dir``/``architecture_dir``/``roadmap_dir``),
+#: which asks a different question — what a gate cannot read — about a partly overlapping
+#: set. G1.3's ``specs_dir`` is deliberately **not** here: it
 #: is optional and legitimately absent, so its absence is an advisory ``aidw doctor`` WARN
 #: (``_check_specs_dir``), never a read-path FAIL.
 READ_PATHS = (
     "build_results_template",
     "roadmap_dir",
-    "task_prompts_dir",
     "implementation_results_dir",
     "agent_configs_dir",
 )

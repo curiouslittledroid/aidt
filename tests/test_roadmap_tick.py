@@ -569,14 +569,17 @@ def test_the_condition_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(outcomes) == 2
 
 
-def test_the_scope_is_the_four_resolved_document_write_targets(tmp_path: Path) -> None:
-    """Req 3: the four resolved dirs, canonicalised the way ``--ignore`` is."""
+def test_the_scope_is_the_three_resolved_document_write_targets(tmp_path: Path) -> None:
+    """Req 3: the three resolved dirs, canonicalised the way ``--ignore`` is.
+
+    04-X4.1 dropped ``task_prompts_dir`` from the scope: the prompt lives inside
+    ``implementation_results_dir`` now, so the prompt's edits are still never evidence.
+    """
     resolved = resolve_config(load_target_config(tmp_path / "aidw" / "config.yaml"))
 
     assert implement_workflow.tick_evidence_ignore(resolved, tmp_path) == (
         "docs/architecture",
         "docs/implementation-results",
-        "docs/task-prompts",
         "docs/tasks",
     )
 
@@ -615,7 +618,7 @@ def test_the_scope_drops_a_document_dir_outside_the_repo(tmp_path: Path) -> None
     scope = implement_workflow.tick_evidence_ignore(resolved, tmp_path)
 
     assert "docs/implementation-results" not in scope
-    assert scope == ("docs/architecture", "docs/task-prompts", "docs/tasks")
+    assert scope == ("docs/architecture", "docs/tasks")
 
 
 def test_the_tree_is_recomputed_with_the_gates_own_default_base(

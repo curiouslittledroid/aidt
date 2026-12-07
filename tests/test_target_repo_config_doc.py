@@ -185,7 +185,6 @@ MINIMAL_PATHS = frozenset(
         "repo.branch_pattern",
         "paths.roadmap_dir",
         "paths.roadmap_glob",
-        "paths.task_prompts_dir",
         "paths.implementation_results_dir",
         "paths.build_results_template",
         "paths.architecture_dir",
@@ -208,7 +207,6 @@ FULL_PATHS = frozenset(
         "repo.branch_pattern",
         "paths.roadmap_dir",
         "paths.roadmap_glob",
-        "paths.task_prompts_dir",
         "paths.implementation_results_dir",
         "paths.build_results_template",
         "paths.architecture_dir",
@@ -463,7 +461,6 @@ def test_doc_states_the_read_path_contract_and_the_write_target_exemption():
     for field in (
         "paths.build_results_template",
         "paths.roadmap_dir",
-        "paths.task_prompts_dir",
         "paths.implementation_results_dir",
         "paths.agent_configs_dir",
     ):
@@ -886,7 +883,6 @@ def test_minimal_resolves_to_the_mythical_forge_layout(tmp_path: Path):
         "repo.branch_pattern": "{phase}-{task}",
         "paths.roadmap_dir": "docs/tasks",
         "paths.roadmap_glob": "[0-9]* - *.md",
-        "paths.task_prompts_dir": "docs/task-prompts",
         "paths.implementation_results_dir": "docs/implementation-results",
         "paths.build_results_template": "docs/implementation-results/TEMPLATE.md",
         "paths.architecture_dir": "docs/architecture",

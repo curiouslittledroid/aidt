@@ -281,3 +281,68 @@ consecutive runs blocked on the same verdict.
     form of `implement`); `tests/test_stage_registry.py` or `tests/test_prompts.py` (the dry-run
     status label); a `tests/test_runs.py` case asserting `--resume` reports its selection when two
     runs exist for one branch and prefers the same workflow.
+
+## Epic X4: One artefact directory per task
+
+The task prompt is the only artefact of a task run that does not live in that task's own
+implementation-results directory. `aidw prompt` writes `docs/task-prompts/<phase>-<task>-prompt.md`
+while `preflight-report.md`, `build-results.md`, `summary.md` and `integration-test-guide.md`
+all sit in `<implementation_results_dir>/<branch>/`. The split costs a `paths.*` key
+(`task_prompts_dir`), a directory every repo must create and every gate must ignore, a second
+reader in every stage that needs the prompt, and a chain built-in that guesses the directory
+instead of deriving it. Epic X2 collapses the run's whole documentary output into one folder.
+
+- [x] **X4.1. Derive the task prompt's path from `implementation_results_dir` and delete `task_prompts_dir`**
+  Move the authored prompt to `<implementation_results_dir>/<branch>/<branch>-prompt.md` — the
+  same directory as the preflight report and the record stage's artefacts, keyed on the same
+  `<branch>` the branch pattern derives — and delete the `paths.task_prompts_dir` config key.
+  The location is derived, never configured: `aidw/workflows/prompt.py` gains one pure
+  helper that turns the resolved config plus the branch into the repo-relative prompt path,
+  and every reader uses it — the author's `default_rel`, the `--from-prompt` copy
+  destination, the blocked-run leftover report, `aidw implement`'s `{phase} {epic} {task}` id
+  form, and the chain's `task_prompt` built-in. Because the directory is per-run and derived,
+  nothing in the shared ladder creates it: a repo with `require_preflight: false` has no
+  `preflight-report.md` directory either, so the `prompt` workflow creates it in the task
+  worktree before the author stage and refuses (exit 4, naming the path) when it cannot. The
+  directory removal also drops `task_prompts_dir` from the gate-scope ignore list
+  (`TICK_EVIDENCE_IGNORE_PATHS` shrinks to three fields: the prompt now rides
+  `implementation_results_dir`, which every gate already ignores). The chain built-in needs
+  the resolved `implementation_results_dir`, which the chain engine does not have today: it
+  rides on `ChainContext`, built by `run_chain` from the value the CLI resolves once per run.
+  The decision is recorded as `Z83`.
+  - Deliverable: `aidw/workflows/prompt.py` (the derived-path helper, its four callers, the
+    new create-the-directory phase, the module docstring); `aidw/discovery.py`
+    (`find_task_prompt`/`task_prompt` take the results directory, exit 4 names the derived
+    path); `aidw/workflows/chain.py` (`ChainContext.implementation_results_dir`, the
+    `task_prompt` resolver); `aidw/cli.py` (`run_chain` resolves the config once;
+    `task_prompt_argument` takes the resolved config for the id form; help text);
+    `aidw/target_config.py` (`PATH_FIELDS`, `PathsConfig`, `TOOLKIT_DEFAULTS`, `READ_PATHS` lose
+    `task_prompts_dir`); `aidw/workflows/implement.py` (`TICK_EVIDENCE_IGNORE_PATHS`); the
+    prompts and agent guidance that name `paths.task_prompts_dir` or the four-flag `--ignore`
+    scope; `docs/specs/` (§3.4, §6.1, §8.1, §8.2, §8.6, §12.1, §17 row `Z83`,
+    `target-repo-config.md`, `aidw-config.schema.json`, `chain-contract.md` §5.4,
+    `workflow-stages.md`); `docs/faq/`; this repo's own 134 prompts (`git mv` into their
+    task directories); and the tests below.
+  - Done when: `uv run --frozen pytest`, `uv run aidw doctor`, `uv run aidw agents validate
+    --strict` and `uv run aidw prompts check` are green; `aidw implement 04 X2 X2.1 --dry-run`
+    resolves the id form to `docs/implementation-results/04-X4.1/04-X4.1-prompt.md`; a repo
+    whose config still declares `task_prompts_dir:` is refused (exit 2, unknown key) rather
+    than silently ignored; `aidw config show` lists no `paths.task_prompts_dir` leaf; and the
+    chain `task_to_pr`-style composition resolves `task_prompt` to the prompt inside
+    `<implementation_results_dir>/<branch>/` in the task worktree.
+  - Tests: `tests/test_target_config.py` (`PATH_FIELDS`, `READ_PATHS`,
+    `DEFAULTED_READ_PATHS`, `MISSING_READ_PATH_VALUES`, `_make_read_paths_exist`),
+    `tests/test_target_repo_config_doc.py`, `tests/test_workflow_stages_doc.py`,
+    `tests/test_prompt_neutrality.py`, `tests/test_agent_guidance_neutrality.py`,
+    `tests/test_cli.py` (the id-form property and the chain run's config refusal),
+    `tests/test_doctor.py`, `tests/test_design_doc.py`, `tests/test_chain_tokens.py` (the
+    `task_prompt` built-in inside the task directory, and its absence), `tests/test_chain_*.py`
+    (`ChainContext` construction), `tests/test_discovery.py` if present, the
+    `test_prompt_workflow_*` family and both harnesses (the prompt's fixture path and the
+    created directory).
+  - Notes: the prompt's filename stays `<phase>-<task>-prompt.md`, so
+    `implement.parse_task_id`'s filename parse is untouched — only its directory moves. The
+    prompt lands inside an already-ignored write-target, so no gate re-runs for a prompt-only
+    edit and `I7`'s evidence is unchanged; `verification.normalise_ignore` dedupes the
+    repeated path exactly as before. Removing the key is fail-closed on purpose: a config
+    that still declares it is refused as an unknown key, never silently ignored.

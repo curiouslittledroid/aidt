@@ -272,6 +272,15 @@ class ChainContext:
     workspace: WorkspacePaths
     inputs: Mapping[str, Any]
     dry_run: bool = False
+    #: The target's resolved ``paths.implementation_results_dir`` (04-X4.1,
+    #: docs/specs/08-decisions.md §17 Z83). The ``task_prompt`` built-in derives the prompt's
+    #: directory from it — the prompt has no directory of its own, so the value is *config*,
+    #: and the engine cannot read it from ``repo``: ``repo`` carries the git-derived roots and
+    #: the branch pattern, never the config file. The CLI resolves it once per run
+    #: (:func:`aidw.cli._resolved_target_config`) and hands it in, so a broken config is that
+    #: layer's exit 2 rather than a token's exit 4 (docs/specs/chain-contract.md §10), and the
+    #: engine stays a dispatcher with no config I/O of its own.
+    implementation_results_dir: str = discovery.IMPLEMENTATION_RESULTS_DEFAULT
     #: The artifacts **recorded so far** by this run, keyed by step id: ``{step: {name: path}}``.
     #: The ``step`` resolver reads this map rather than re-deriving ``cwd`` or re-running
     #: ``gh`` (docs/specs/08-decisions.md §17 Z58, prompt-fixed): ``pr_worktree`` already cost its one
@@ -328,7 +337,10 @@ BUILTIN_RESOLVERS: Mapping[str, BuiltinResolver] = MappingProxyType(
             context.repo, context.workspace, context.inputs
         ),
         "task_prompt": lambda context: discovery.task_prompt(
-            context.repo, context.workspace, context.inputs
+            context.repo,
+            context.workspace,
+            context.inputs,
+            context.implementation_results_dir,
         ),
         "review_followups": lambda context: discovery.review_followups(
             context.repo, context.workspace, context.inputs
@@ -1266,6 +1278,7 @@ def run_chain(
     repo: TargetRepo,
     aidt: ToolkitPaths,
     workspace: WorkspacePaths,
+    implementation_results_dir: str = discovery.IMPLEMENTATION_RESULTS_DEFAULT,
     dry_run: bool = False,
     stream: bool = False,
     workflows: Mapping[str, Any] | None = None,
@@ -1340,9 +1353,13 @@ def run_chain(
     :func:`aidw.gates.decide`, so a test can capture the exact authority arguments and the
     outcome it returns — the "authority is the workflow defaults" claim of Z55 (a) is
     otherwise unprovable), and ``inputs`` is the chain's complete typed input set from
-    :func:`aidw.cli._resolve_chain_inputs`. None is mutated, and the frozen
-    :class:`ChainContext` handed to every resolver is built from them rather than replacing
-    them, so a token can never write back what a later step reads.
+    :func:`aidw.cli._resolve_chain_inputs`. ``implementation_results_dir`` is the target's
+    resolved ``paths.implementation_results_dir``, which only the ``task_prompt`` built-in
+    needs (04-X4.1, docs/specs/08-decisions.md §17 Z83): the prompt has no directory of its
+    own, so its location is config-derived, and the caller that already resolved the config
+    hands the leaf in rather than making this engine read the file. None is mutated, and the
+    frozen :class:`ChainContext` handed to every resolver is built from them rather than
+    replacing them, so a token can never write back what a later step reads.
     """
     gate_decider = gates.decide if decide is None else decide
     modules = WORKFLOWS if workflows is None else workflows
@@ -1370,9 +1387,15 @@ def run_chain(
         start_index = named
 
     # One frozen context for the whole chain: the roots and inputs a built-in resolves
-    # against, plus the mode (§5.4). Resolving a token reads it, never writes it.
+    # against, the resolved results directory the ``task_prompt`` token needs (04-X4.1), plus
+    # the mode (§5.4). Resolving a token reads it, never writes it.
     context = ChainContext(
-        repo=repo, aidt=aidt, workspace=workspace, inputs=inputs, dry_run=dry_run
+        repo=repo,
+        aidt=aidt,
+        workspace=workspace,
+        inputs=inputs,
+        dry_run=dry_run,
+        implementation_results_dir=implementation_results_dir,
     )
 
     if dry_run:

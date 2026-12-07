@@ -68,9 +68,9 @@ If an instruction conflicts with the repo (a gate that would go red, a validator
   records the outcome against the tree it gated and a later stage cites it instead of re-running
   it:
   ```bash
-  # The four configured write-targets of the other stages: read each resolved value from
+  # The three configured write-targets of the other stages: read each resolved value from
   # `aidw config show` and pass it as one --ignore prefix.
-  SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir> --ignore <task_prompts_dir>"
+  SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir>"
   aidw gate run smoke $SCOPE -- <the repo's package-scoped test command>
   ```
   The scope declares what the command cannot read (the documents the other stages write); never

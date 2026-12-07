@@ -191,7 +191,7 @@ Run each command through `aidw gate run <key> $SCOPE -- <command>`, so its outco
 ```bash
 # what these gates' commands cannot read: the documents the *other* stages write — read
 # each resolved value from `aidw config show` and pass it as one --ignore prefix
-SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir> --ignore <task_prompts_dir>"
+SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir>"
 aidw gate run build $SCOPE -- <the repo's package-scoped build command>
 aidw gate run lint  $SCOPE -- <the repo's package-scoped lint command>
 aidw gate run smoke $SCOPE -- <the repo's package-scoped test command>
@@ -199,7 +199,7 @@ aidw gate run smoke $SCOPE -- <the repo's package-scoped test command>
 
 Keys name gates the way `pr.md` names them: `suite` for the full test gate, `lint`, `build`, and `smoke` for a package-scoped check (as `test.md` uses). The same command from every stage must carry the same key.
 
-`--ignore` declares paths the gate’s command cannot read. The four above are the other stages' configured write-targets — `implementation_results_dir`, `architecture_dir`, `roadmap_dir`, `task_prompts_dir` — resolved for this repo by `aidw config show` and never retyped from another repo's defaults: a document those stages wrote cannot change a build, lint or test result. If a stage of this workflow writes anywhere else, add that too — the list is every path a stage *writes* and no path a gate *reads*. **Never ignore anything else**: source, tests, config and lockfiles must always re-run the gate.
+`--ignore` declares paths the gate’s command cannot read. The three above are the other stages' configured write-targets — `implementation_results_dir`, `architecture_dir`, `roadmap_dir` — resolved for this repo by `aidw config show` and never retyped from another repo's defaults: a document those stages wrote cannot change a build, lint or test result. If a stage of this workflow writes anywhere else, add that too — the list is every path a stage *writes* and no path a gate *reads*. **Never ignore anything else**: source, tests, config and lockfiles must always re-run the gate.
 
 Every stage of a run that asks for a gate must pass the same key, command and `--ignore` scope, or the outcomes cannot line up and the gate re-runs instead of being cited.
 

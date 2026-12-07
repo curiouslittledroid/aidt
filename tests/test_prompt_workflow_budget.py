@@ -477,7 +477,7 @@ def test_l43_nonpositive_budget_is_a_usage_error_before_any_run(
     assert called == []
     # No run directory was created and nothing was authored.
     assert not _runs_root(tmp_path).exists()
-    assert not (tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md").exists()
+    assert not (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +513,7 @@ L51_FORBIDDEN_TOKENS = (
     "@mythical-forge",
 )
 L51_FORBIDDEN_PATHS = (
-    "docs/task-prompts",
+    "docs/implementation-results/03-E4.1",
     "docs/specs/",
     "infra/",
     "apps/",
@@ -826,12 +826,12 @@ def _run_l53_case(
 ):
     """Run the prompt workflow with a fake author that writes ``body`` and review 1 approving.
 
-    ``sibling_prompts`` seeds extra files under ``docs/task-prompts/`` before the run, so a
+    ``sibling_prompts`` seeds extra files under ``docs/implementation-results/03-E4.1/`` before the run, so a
     test can prove the check reads only the generated path and never scans the directory.
     """
     _patch_prompt_repo(tmp_path, monkeypatch)
     if sibling_prompts:
-        prompts_dir = tmp_path / "docs" / "task-prompts"
+        prompts_dir = tmp_path / "docs" / "implementation-results" / "03-E4.1"
         prompts_dir.mkdir(parents=True, exist_ok=True)
         for name, text in sibling_prompts.items():
             (prompts_dir / name).write_text(text, encoding="utf-8")
@@ -872,7 +872,7 @@ def test_l53_over_byte_budget_warns_by_requirement_and_still_approves(
     assert "task-review-1" in [name for name, _, _ in seen]
     # The count line prints for every produced prompt regardless of the outcome.
     assert L53_BUDGET_LINE_RE.search(captured.out), captured.out
-    assert captured.out.index("prompt: docs/task-prompts/03-E4.1-prompt.md") < captured.out.index(
+    assert captured.out.index("prompt: docs/implementation-results/03-E4.1/03-E4.1-prompt.md") < captured.out.index(
         "budget:"
     )
     # The warning names the offending requirement and its word count, not only the total.
@@ -913,7 +913,7 @@ def test_l53_strict_over_budget_refuses_before_review(
     assert latest.resume == {"next_stage": "task-prompt"}
     # The one-line refusal goes to stderr and names the over-budget prompt and requirement.
     assert "refusing (--strict)" in captured.err
-    assert "docs/task-prompts/03-E4.1-prompt.md" in captured.err
+    assert "docs/implementation-results/03-E4.1/03-E4.1-prompt.md" in captured.err
     assert (
         f"requirement 1 ({1 + L53_OVER_BYTES_PAD_WORDS} words)" in captured.err
     ), captured.err
@@ -921,7 +921,7 @@ def test_l53_strict_over_budget_refuses_before_review(
     assert [name for name, _, _ in seen] == ["task-prompt"]
     # The author output remains in place after refusal; strict mode does not undo its
     # committed/agent-owned prompt (docs/specs/06-configuration.md §13, L5.3 trap).
-    generated = _task_worktree(tmp_path) / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    generated = _task_worktree(tmp_path) / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     assert generated.read_text(encoding="utf-8") == L53_OVER_BYTES_PROMPT
     # A verdict-less exit records no gate and no new gate-decision vocabulary (L4.2).
     assert latest.gates == []
@@ -964,7 +964,7 @@ def test_l53_unparseable_requirements_degrades_to_totals_only(
 def test_l53_check_reads_only_the_generated_prompt(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """L5.3 Req 1 trap: an over-budget sibling under docs/task-prompts/ must not trip it."""
+    """L5.3 Req 1 trap: an over-budget sibling under docs/implementation-results/03-E4.1/ must not trip it."""
     code, _seen, latest = _run_l53_case(
         tmp_path,
         monkeypatch,
@@ -988,7 +988,7 @@ def test_l53_unreadable_prompt_warns_and_never_fails_the_check(
     path.write_bytes(b"\xff\xfe not utf-8")
 
     reason = prompt_workflow._check_conciseness(
-        path, "docs/task-prompts/00-bad-prompt.md"
+        path, "docs/implementation-results/03-E4.1/00-bad-prompt.md"
     )
     captured = capsys.readouterr()
 

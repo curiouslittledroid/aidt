@@ -107,9 +107,15 @@ def _task_from_prompt_name(name: str) -> str:
     return parsed[1]
 
 
-def _write_prompt(control: Path, name: str = "03-E4.1-prompt.md") -> Path:
-    """Write the task prompt into the control worktree **uncommitted** (the real layout)."""
-    prompt = control / "docs" / "task-prompts" / name
+def _write_prompt(
+    control: Path, name: str = "03-E4.1-prompt.md", branch: str = "03-E4.1"
+) -> Path:
+    """Write the task prompt into the control worktree **uncommitted** (the real layout).
+
+    The prompt's home is the task's own implementation-results directory (04-X4.1), keyed on
+    the branch ``repo.branch_pattern`` derives.
+    """
+    prompt = control / "docs" / "implementation-results" / branch / name
     prompt.parent.mkdir(parents=True, exist_ok=True)
     prompt.write_text("# Implement E4.1\n", encoding="utf-8")
     _write_roadmap(control, _task_from_prompt_name(name))
@@ -131,11 +137,13 @@ def _make_task_worktree(
     """Pre-create the task worktree and commit the prompt inside it (the E2.5 layout).
 
     This is what ``aidw prompt`` leaves behind: the branch's worktree is created, the
-    task prompt is committed there, and the control root stays on the base branch.
+    task prompt is committed there — in the task's own implementation-results directory,
+    beside the preflight report and the record stage's artefacts (04-X4.1) — and the
+    control root stays on the base branch.
     """
     worktree = git.add_worktree(control, branch, base_branch=base_branch)
     assert worktree is not None
-    prompt = worktree / "docs" / "task-prompts" / name
+    prompt = worktree / "docs" / "implementation-results" / branch / name
     prompt.parent.mkdir(parents=True, exist_ok=True)
     prompt.write_text("# Implement E4.1\n", encoding="utf-8")
     # The roadmap is committed with the prompt: a real ``aidw prompt`` run commits the
@@ -299,15 +307,15 @@ def _declare_i4_unconditional(control: Path) -> None:
     _write_config(control, _declared_implement_stages())
 
 
-#: The four resolved document write-targets, hand-written from H3.2 req 3's prompt-fixed
+#: The three resolved document write-targets, hand-written from H3.2 req 3's prompt-fixed
 #: scope rather than read from the workflow: the fake evidence has to carry the *canonical*
 #: scope, so a workflow that resolved a different one matches nothing and the test fails
-#: instead of agreeing with itself.
+#: instead of agreeing with itself. 04-X4.1 dropped ``docs/task-prompts``: the task prompt
+#: lives inside ``docs/implementation-results`` now, which the scope already ignores.
 EVIDENCE_IGNORE = (
     "docs/implementation-results",
     "docs/architecture",
     "docs/tasks",
-    "docs/task-prompts",
 )
 
 

@@ -31,7 +31,7 @@ build-results document itself.
    single source of truth for every fact this summary states: what was built, what was
    deliberately left out, and every verification outcome. If it does not exist, **stop and
    report it**: a summary without recorded build results would be invention, not summary.
-2. The task prompt at `paths.task_prompts_dir`/`<branch>-prompt.md` — for the problem the
+2. The task prompt at `<implementation_results_dir>/<branch>/<branch>-prompt.md` — for the problem the
    task solved, its scope, and its explicit non-goals.
 3. The spec headings that task prompt cites — read them for purpose, scope and non-goals only,
    so the narrative is accurate about what the change is for. The build results remain the

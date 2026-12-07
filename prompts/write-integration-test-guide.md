@@ -32,7 +32,7 @@ build-results document, or the summary written beside it.
    recorded evidence for what changed and what was already verified, including every
    `unverified` row and the reason it could not be checked. If it does not exist, **stop and
    report it**: a guide built without it would describe work nobody recorded.
-2. The task prompt at `paths.task_prompts_dir`/`<branch>-prompt.md` — for the problem the
+2. The task prompt at `<implementation_results_dir>/<branch>/<branch>-prompt.md` — for the problem the
    task solved, the surfaces it names, its acceptance criteria and its explicit non-goals.
    It is the authority on what a human should confirm by hand.
 3. The branch's changed files — read-only `git` (`git diff --name-only`, `git status`) and

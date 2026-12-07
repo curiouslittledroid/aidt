@@ -63,7 +63,7 @@ Three rules the design does own, because every consumer depends on them:
   `SUPPORTED_SCHEMA_VERSION` or an unsatisfied `requires_toolkit`. All of these are exit 2 before
   any run state, never a silent fallback to defaults.
 - **Configured read-paths must exist.** `build_results_template`, `roadmap_dir`,
-  `task_prompts_dir`, `implementation_results_dir` and `agent_configs_dir` are read-paths: a
+  `implementation_results_dir` and `agent_configs_dir` are read-paths: a
   resolved path that does not exist is an error naming the field, the path and its provenance
   (`source: default` included). Write-targets (`architecture_dir` today) are the opposite: they
   may legitimately be absent, no read-path check applies, and `ensure_write_targets` is the

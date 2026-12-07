@@ -439,7 +439,6 @@ def test_the_tick_uses_the_configured_roadmap_directory_and_glob(
                 "docs/implementation-results",
                 "docs/architecture",
                 "planning/roadmaps",
-                "docs/task-prompts",
             ),
         )
     )
@@ -598,8 +597,10 @@ def test_green_evidence_still_withholds_the_tick_against_a_recorded_unmet_verdic
     """
     control, worktree, prompt = _located_layout(tmp_path)
     tree = _evidence_tree(worktree, exclude=(_runs_root(control).parent,))
+    # The prompt already created this directory (04-X4.1: the prompt lives in it), so the
+    # fixture writes into it rather than claiming it.
     results = worktree / "docs" / "implementation-results" / "03-E4.1"
-    results.mkdir(parents=True)
+    results.mkdir(parents=True, exist_ok=True)
     (results / "build-results.md").write_text(
         '# Build Results\n\nConsequently the task\'s "Done when" is **not** met on this '
         "tree: the fixture's contract suite does not pass.\n",

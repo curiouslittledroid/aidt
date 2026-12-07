@@ -42,7 +42,7 @@ Kind: spec-gap
 What I found: The prompt requires a field the cited spec never defines.
 Why it matters: The implementer would have to invent a schema decision.
 Trigger and effect: Any implementation follows the invented field.
-Where: docs/task-prompts/03-E4.1-prompt.md, requirement 4; the cited spec section.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, requirement 4; the cited spec section.
 Suggested fix: Add the field to the spec first; the prompt cannot settle it.
 ```
 
@@ -61,7 +61,7 @@ def _finding_block(*, priority: str, kind: str | None, what: str) -> str:
         f"What I found: {what}",
         "Why it matters: It matters.",
         "Trigger and effect: Always.",
-        "Where: docs/task-prompts/03-E4.1-prompt.md.",
+        "Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md.",
         "Suggested fix: Fix it.",
         "```",
     ]
@@ -110,7 +110,7 @@ def test_g11_spec_gap_review_stops_before_any_fix(
     # No approve path ran, so the prompt stays uncommitted for a human.
     assert (
         git.status_short(
-            _task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]
+            _task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
         )
         != ""
     )
@@ -147,7 +147,7 @@ def test_g11_unclassified_review_fails_closed(
     assert "What I found: The prompt requires a field the cited spec never defines." in err
     assert (
         git.status_short(
-            _task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]
+            _task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
         )
         != ""
     )
@@ -326,7 +326,7 @@ def test_g11_rendered_reviewer_prompt_requires_kind_and_a_full_re_read() -> None
     """G1.1 req 1/7: the prompt is the contract the reviewer and parser share."""
     rendered = render_prompt_file(
         toolkit_root() / "prompts" / "task-review.md",
-        ["docs/task-prompts/03-E4.1-prompt.md"],
+        ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"],
     )
 
     format_block = rendered.split("```text", 1)[1].split("```", 1)[0]

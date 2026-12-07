@@ -168,8 +168,7 @@ existence validation is a separate pass (`aidw.target_config.validate_paths` /
 |---|---|---|---|
 | `roadmap_dir` | string | `docs/tasks` | Directory the roadmap parser reads phase files from (`aidw.roadmap.load_tasks`, used by `aidw roadmap` and by `aidw prompt`'s prerequisite check). A read-path. |
 | `roadmap_glob` | string | `[0-9]* - *.md` | Filename pattern selecting phase files inside `roadmap_dir` (D15). Literal space-dash-space: the real names are `00 - Extraction.md` and `03.1 - Target-repo config.md`; a `[0-9]*-*.md` typo matches nothing. Today `load_tasks` applies the equivalent built-in rule (`^(\d{2}(?:\.\d+)?)\s*-\s*(.*)\.md$`), so a value that does not select `NN - Title.md` files finds no roadmap at all. |
-| `task_prompts_dir` | string | `docs/task-prompts` | Where the `task-author` stage writes `<phase>-<task>-prompt.md`, and where `aidw prompt`/`aidw run` look for the newest one. A read-path. |
-| `implementation_results_dir` | string | `docs/implementation-results` | Where the record stage writes `<branch>/build-results.md`. A read-path. |
+| `implementation_results_dir` | string | `docs/implementation-results` | Where the record stage writes `<branch>/build-results.md` **and** where the prompt workflow writes `<branch>/<branch>-prompt.md`. The task prompt has no directory of its own (04-X4.1, §17 Z83): its path is derived from this leaf plus the branch, never configured. A read-path. |
 | `build_results_template` | string | `docs/implementation-results/TEMPLATE.md` | The template the record stage fills in to produce the results document. When it is missing the record stage stops and reports it instead of inventing a structure. A read-path. |
 | `architecture_dir` | string | `docs/architecture` | Where the `update-architecture` stage reads and writes the architecture documents. A **write-target**: it may legitimately be absent and is created on demand. |
 | `agent_configs_dir` | string | unset | A target-repo directory of agent configs (`*.yaml`) that **shadow the toolkit's `agent-configs/` by `id`** for every workflow of that repo (D12 "override agent config globally", E4.6). A **read-path** when named, so the directory must exist. Un-overridden toolkit ids still load, a brand-new id loads as an additional agent (a legal `agent:` target), and an empty directory equals the toolkit defaults. When unset the toolkit's own `agent-configs/` is used — except when an `aidw.config.yaml` pointer is present, which makes `<aidw_dir>/agent-configs/` this leaf's **default** (source `default`); a declared value still wins. |
@@ -317,7 +316,7 @@ complete list.
 ## Toolkit defaults
 
 A value the config file does not declare resolves from `TOOLKIT_DEFAULTS` (§3.4, D17). The seeded
-set is docs/specs/06-configuration.md §12's revision budget, the eight `repo:`/`paths:` leaves and the frozen D5 GitHub
+set is docs/specs/06-configuration.md §12's revision budget, the seven `repo:`/`paths:` leaves and the frozen D5 GitHub
 strings — nothing else:
 
 - `max_revisions` = `3` (`aidw.target_config.DEFAULT_MAX_REVISIONS`).
@@ -327,7 +326,6 @@ strings — nothing else:
 - `repo.branch_pattern` = `{phase}-{task}`.
 - `paths.roadmap_dir` = `docs/tasks`.
 - `paths.roadmap_glob` = `[0-9]* - *.md`.
-- `paths.task_prompts_dir` = `docs/task-prompts`.
 - `paths.implementation_results_dir` = `docs/implementation-results`.
 - `paths.build_results_template` = `docs/implementation-results/TEMPLATE.md`.
 - `paths.architecture_dir` = `docs/architecture`.
@@ -420,11 +418,12 @@ have Mythical Forge's files must supply them or override the field, and the fail
 legible when it does not.
 
 - **Read-paths** must exist when a config or a default names them:
-  `paths.build_results_template`, `paths.roadmap_dir`, `paths.task_prompts_dir`,
-  `paths.implementation_results_dir` and, when named, `paths.agent_configs_dir`. A missing one
+  `paths.build_results_template`, `paths.roadmap_dir`, `paths.implementation_results_dir` and,
+  when named, `paths.agent_configs_dir`. A missing one
   is an error naming the field **and** the path, reported by `aidw doctor` and by the preflight
   of the stage that first needs it. (§3.4's own paragraph lists three of these; E3.7's roadmap
-  entry makes `implementation_results_dir` the fourth and E4.6 adds `agent_configs_dir`, which
+  entry makes `implementation_results_dir` the fourth, 04-X4.1 removes `task_prompts_dir`, and
+  E4.6 adds `agent_configs_dir`, which
   is unset by default so it is only checked when a repo names it — or when an
   `aidw.config.yaml` pointer gives it the `<aidw_dir>/agent-configs/` default.)
 - **Write-targets** are outputs of a stage and may legitimately be absent: `paths.architecture_dir`
@@ -518,7 +517,6 @@ repo:
 paths:
   roadmap_dir: docs/tasks
   roadmap_glob: "[0-9]* - *.md"
-  task_prompts_dir: docs/task-prompts
   implementation_results_dir: docs/implementation-results
   build_results_template: docs/implementation-results/TEMPLATE.md
   architecture_dir: docs/architecture

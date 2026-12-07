@@ -149,7 +149,7 @@ def test_it_reads_the_build_results_as_its_single_source_of_truth() -> None:
     assert "<implementation_results_dir>/<branch>/build-results.md" in rendered
     assert "single source of truth" in _flat(rendered)
     # The task prompt is the second, scoped input (purpose/scope/non-goals only).
-    assert "paths.task_prompts_dir" in rendered
+    assert "<implementation_results_dir>/<branch>/<branch>-prompt.md" in rendered
     assert "non-goals" in _flat(rendered).lower()
 
 

@@ -43,7 +43,7 @@ stage's artifacts, specs, the roadmap, or architecture docs.
    ```
    Note that earlier stages may have left work **uncommitted**; the change set is the working tree
    relative to `main`, not only the commits.
-3. Read the task prompt (`paths.task_prompts_dir`/`<branch>-prompt.md`) and the implementation's final
+3. Read the task prompt (`<implementation_results_dir>/<branch>/<branch>-prompt.md`) and the implementation's final
    response for the task id, purpose, scope, deviations, and non-goals.
 4. Run the **full verification gate** and capture the real output of each command. The commands are
    the **repo's own**. When this prompt carries a **resolved gate commands** block, that block is the
@@ -62,9 +62,9 @@ stage's artifacts, specs, the roadmap, or architecture docs.
    Run each command through `aidw gate run <key> -- <command>`, with the gates named as `pr.md`
    names them and the same `--ignore` scope `pr.md` declares:
    ```bash
-   # The four configured write-targets of the stages of this workflow: read each resolved
+   # The three configured write-targets of the stages of this workflow: read each resolved
    # value from `aidw config show` and pass it as one --ignore prefix.
-   SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir> --ignore <task_prompts_dir>"
+   SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir>"
    aidw gate run lint  $SCOPE -- <the repo's full lint command>
    aidw gate run build $SCOPE -- <the repo's full build command>
    aidw gate run suite $SCOPE -- <the repo's full test command>

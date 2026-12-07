@@ -24,7 +24,7 @@ Prove the behaviour that matters. A passing build or a source-code reading can s
 
 ## Process
 
-1. Read the task prompt (`paths.task_prompts_dir`/`<branch>-prompt.md`), its cited spec sections, the changed code, existing tests, the repo's root `AGENTS.md` and its `aidw/conventions.md`, and any cited conventions. Acceptance criteria come from the task prompt's `Done when` and `Tests` sections and from the cited `AC-n`/`INV-n` IDs. Preserve their wording — never rewrite criteria to match the code.
+1. Read the task prompt (`<implementation_results_dir>/<branch>/<branch>-prompt.md`), its cited spec sections, the changed code, existing tests, the repo's root `AGENTS.md` and its `aidw/conventions.md`, and any cited conventions. Acceptance criteria come from the task prompt's `Done when` and `Tests` sections and from the cited `AC-n`/`INV-n` IDs. Preserve their wording — never rewrite criteria to match the code.
 2. Map every acceptance criterion, cited invariant, and affected failure path to proof by ID. Test changed behaviour and behaviour a refactor must preserve.
 3. If automated tests cannot exercise the affected behaviour, explain why and give other evidence.
 4. **Add or update focused tests where proof is missing.** Put them where the repo's conventions say they belong (its `aidw/conventions.md`, its root `AGENTS.md`, or the layout its existing tests already use). Assertions must fail when the changed behaviour breaks. For a module the repo's property-test policy covers, keep the hand-calculated spec example and the pinned-`seed` property/metamorphic test the implementation stage wrote; add edge and fail-closed cases here rather than duplicating the example.
@@ -34,9 +34,9 @@ Prove the behaviour that matters. A passing build or a source-code reading can s
    `pr.md` names them and the same `--ignore` scope `pr.md` declares, so this run records the
    outcome against the tree it gated:
    ```bash
-   # The four configured write-targets of the other stages: read each resolved value from
+   # The three configured write-targets of the other stages: read each resolved value from
    # `aidw config show` and pass it as one --ignore prefix.
-   SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir> --ignore <task_prompts_dir>"
+   SCOPE="--ignore <implementation_results_dir> --ignore <architecture_dir> --ignore <roadmap_dir>"
    aidw gate run smoke $SCOPE -- <the repo's package-scoped test command>
    ```
    The scope declares what the command cannot read (the documents the other stages write); never

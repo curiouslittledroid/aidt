@@ -44,7 +44,7 @@ Kind: prompt-gap
 What I found: The survey function name is wrong.
 Why it matters: Callers cannot compile.
 Trigger and effect: Any implementation.
-Where: docs/task-prompts/03-E4.1-prompt.md, requirement 2.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, requirement 2.
 Suggested fix: Use the real exported name.
 ```
 
@@ -55,7 +55,7 @@ Kind: prompt-gap
 What I found: The prose is repetitive.
 Why it matters: Slightly harder to read.
 Trigger and effect: None.
-Where: docs/task-prompts/03-E4.1-prompt.md, Context.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Context.
 Suggested fix: Tighten the paragraph.
 ```
 
@@ -66,7 +66,7 @@ Kind: prompt-gap
 What I found: The example path is stale.
 Why it matters: Minor confusion.
 Trigger and effect: None.
-Where: docs/task-prompts/03-E4.1-prompt.md, Examples.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Examples.
 Suggested fix: Point at the current directory.
 ```
 
@@ -159,7 +159,7 @@ def test_review_fix_loop_fixes_blocking_individually_and_batches_could_fix(
         "task-review-2",
     ]
     fixes = [item for item in seen if item[0].startswith("task-review-fixes")]
-    assert all(vars_ == ["docs/task-prompts/03-E4.1-prompt.md"] for _, vars_, _ in fixes)
+    assert all(vars_ == ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"] for _, vars_, _ in fixes)
     assert "Review finding 1 of 3 to address" in fixes[0][2]
     assert "Review finding 2 of 3 to address" in fixes[1][2]
     assert "Suggested fix: Add one line recording the out-of-scope decision." in fixes[1][2]
@@ -360,7 +360,7 @@ Kind: prompt-gap
 What I found: A material ambiguity the prompt cannot settle.
 Why it matters: An implementer would have to guess a schema decision.
 Trigger and effect: Always.
-Where: docs/task-prompts/03-E4.1-prompt.md.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md.
 Suggested fix: The owner must decide it.
 ```
 
@@ -456,12 +456,12 @@ def test_third_review_is_terminal_and_residual_request_changes_fails_closed(
     # Fixes from rounds 1 and 2 remain as uncommitted human-review material, but no
     # round-3 fix was applied before the fail-closed return (docs/specs/04-workflows.md §8.1, G2).
     worktree = _task_worktree(tmp_path)
-    prompt_path = worktree / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    prompt_path = worktree / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     prompt = prompt_path.read_text(encoding="utf-8")
     assert "<!-- fix round 1 -->" in prompt
     assert "<!-- fix round 2 -->" in prompt
     assert "<!-- fix round 3 -->" not in prompt
-    assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) != ""
 
 
 def test_approve_on_the_terminal_review_succeeds(
@@ -551,7 +551,7 @@ def test_approve_with_blocking_findings_fails_closed(
     assert "unparsed_resolutions=2" in _run_log(tmp_path, latest.run_id)
     # An unsettled review must not leave the prompt committed.
     worktree = _task_worktree(tmp_path)
-    assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) != ""
 
 
 # ── X2.1: the resolution-verdict label and M2's diagnosis (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25) ──────
@@ -575,7 +575,7 @@ Kind: prompt-gap
 What I found: The deliverable leaves a stale path reference.
 Why it matters: A reviewer lands on a missing file.
 Trigger and effect: After the rename the pointer is dead.
-Where: docs/task-prompts/03-E4.1-prompt.md, Deliverables.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, Deliverables.
 Suggested fix: Add the path update to the deliverables.
 {first}
 
@@ -585,7 +585,7 @@ Kind: prompt-gap
 What I found: The prompt is silent on matrix coverage.
 Why it matters: A convention-mandated check is skipped silently.
 Trigger and effect: The implementer omits the matrix review.
-Where: docs/task-prompts/03-E4.1-prompt.md, requirement 7.
+Where: docs/implementation-results/03-E4.1/03-E4.1-prompt.md, requirement 7.
 Suggested fix: Add one line recording the out-of-scope decision.
 {second}
 
@@ -674,7 +674,7 @@ def test_x21_resolution_verdict_alias_continues_the_loop(
     assert "approved but reported" not in capsys.readouterr().err
     # M2's stop is not what ended the run, so the prompt was committed, not stranded.
     worktree = _task_worktree(tmp_path)
-    assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1-prompt.md"]) == ""
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) == ""
 
 
 def test_x21_rendered_reviewer_prompt_names_the_verdict_label_for_later_rounds() -> None:
@@ -687,7 +687,7 @@ def test_x21_rendered_reviewer_prompt_names_the_verdict_label_for_later_rounds()
     """
     rendered = render_prompt_file(
         toolkit_root() / "prompts" / "task-review.md",
-        ["docs/task-prompts/03-E4.1-prompt.md"],
+        ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"],
     )
     plain = " ".join(rendered.split("Keep the labels plain", 1)[1].split("\n\n", 1)[0].split())
 
@@ -821,7 +821,7 @@ def test_first_review_round_is_unprimed(tmp_path: Path, monkeypatch) -> None:
     assert code == 0
     assert [name for name, _, _ in seen] == ["task-prompt", "task-review-1"]
     _, variables, extra = next(item for item in seen if item[0] == "task-review-1")
-    assert variables == ["docs/task-prompts/03-E4.1-prompt.md"]
+    assert variables == ["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
     # No prior-findings priming on the first round.
     assert "## Delta brief" not in extra
     assert "### Previous review" not in extra
@@ -1130,12 +1130,12 @@ def test_blocked_terminal_review_keeps_human_escalation_path(
     assert "task review did not approve within the revision budget" not in captured.err
     # The prompt a blocked run leaves *uncommitted for a human* lives in the task
     # worktree (where the author writes), never in the control tree. Reading the control
-    # root made this assertion pass for the wrong reason: with no ``docs/task-prompts/``
+    # root made this assertion pass for the wrong reason: with no ``docs/implementation-results/03-E4.1/``
     # there, git printed "warning: could not open directory ..." and the non-empty string
     # satisfied ``!= ""`` (found while E3.7 committed the read-path placeholders).
     assert (
         git.status_short(
-            _task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]
+            _task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]
         )
         != ""
     )
@@ -1162,7 +1162,7 @@ def test_blocked_dependency_verdict_short_circuits_before_any_fix(
     assert "the dependency branch is the authority" in capsys.readouterr().err
     # Fail closed at the git level too: the prompt is still uncommitted.
     assert (
-        git.status_short(_task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+        git.status_short(_task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) != ""
     )
 
 
@@ -1185,7 +1185,7 @@ def test_blocked_verdict_overrides_approve_all(
     assert latest.status == state.BLOCKED
     assert "the dependency branch is the authority" in capsys.readouterr().err
     assert (
-        git.status_short(_task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+        git.status_short(_task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) != ""
     )
 
 
@@ -1207,7 +1207,7 @@ def test_blocked_without_findings_does_not_run_fallback_fix(
     assert latest.status == state.BLOCKED
     assert "requires an owner decision" in capsys.readouterr().err
     assert (
-        git.status_short(_task_worktree(tmp_path), paths=["docs/task-prompts/03-E4.1-prompt.md"]) != ""
+        git.status_short(_task_worktree(tmp_path), paths=["docs/implementation-results/03-E4.1/03-E4.1-prompt.md"]) != ""
     )
 
 def test_commit_reviewed_prompt_commits_changes(tmp_path: Path) -> None:
@@ -1218,14 +1218,14 @@ def test_commit_reviewed_prompt_commits_changes(tmp_path: Path) -> None:
     repo, not a task-worktree path that never exists here (#55).
     """
     _init_repo(tmp_path)
-    rel = "docs/task-prompts/03-E4.1-prompt.md"
+    rel = "docs/implementation-results/03-E4.1/03-E4.1-prompt.md"
     # Both status assertions read this one target: retargeting the cleanliness check to a
     # nonexistent path made `status_short` swallow the git failure and return "" (issue
     # #55), so the check passed whether the tree was clean or dirty. The guard below
     # fails first if the target cannot observe the dirty prompt, keeping the final
     # assertion non-vacuous.
     status_target = tmp_path
-    prompt = tmp_path / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    prompt = tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
     prompt.parent.mkdir(parents=True)
     prompt.write_text("initial\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
@@ -1242,7 +1242,7 @@ def test_commit_reviewed_prompt_commits_changes(tmp_path: Path) -> None:
 def test_commit_reviewed_prompt_noop_when_clean(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     assert prompt_workflow._commit_reviewed_prompt(
-        tmp_path, "docs/task-prompts/03-E4.1-prompt.md", "03", "E4.1"
+        tmp_path, "docs/implementation-results/03-E4.1/03-E4.1-prompt.md", "03", "E4.1"
     )
 
 
@@ -1265,11 +1265,11 @@ def test_review_uses_resolved_path_and_commits(tmp_path: Path, monkeypatch) -> N
 
         if spec.name == "task-prompt":
             # Author creates a non-canonical filename; workflow must trust the report.
-            created = repo / "docs" / "task-prompts" / "03-E4.1.md"
+            created = repo / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1.md"
             created.parent.mkdir(parents=True, exist_ok=True)
             created.write_text("prompt body\n", encoding="utf-8")
             out = stages / "task-prompt.out.txt"
-            out.write_text("docs/task-prompts/03-E4.1.md\n", encoding="utf-8")
+            out.write_text("docs/implementation-results/03-E4.1/03-E4.1.md\n", encoding="utf-8")
         else:
             captured.append(list(spec.variables))
             out = stages / f"{spec.name}.out.txt"
@@ -1298,14 +1298,16 @@ def test_review_uses_resolved_path_and_commits(tmp_path: Path, monkeypatch) -> N
 
     assert code == 0
     worktree = _task_worktree(tmp_path)
-    assert captured == [["docs/task-prompts/03-E4.1.md"]]
+    assert captured == [["docs/implementation-results/03-E4.1/03-E4.1.md"]]
     # Every stage of the run happens in the AIDT-created task worktree (07-C8.3 removed the
     # one control-worktree stage, `P0`).
     assert all(root == worktree for root in repo_roots)
-    assert git.status_short(worktree, paths=["docs/task-prompts/03-E4.1.md"]) == ""
+    assert git.status_short(worktree, paths=["docs/implementation-results/03-E4.1/03-E4.1.md"]) == ""
     # The single commit carries the non-canonical prompt the author reported — and, since
     # 07-C8.3, nothing else: the preflight report is committed evidence from its own PR.
-    assert git.changed_files(worktree, "main") == ["docs/task-prompts/03-E4.1.md"]
+    assert git.changed_files(worktree, "main") == [
+        "docs/implementation-results/03-E4.1/03-E4.1.md"
+    ]
 
 # ---------------------------------------------------------------------------
 # L3.4 — reconcile after each fix batch (docs/specs/04-workflows.md §8.1)
@@ -1460,7 +1462,7 @@ def test_l34_render_reconcile_is_pure_and_degrades_when_unreadable(
         index=1,
         baseline=baseline,
         current=current,
-        rel="docs/task-prompts/03-E4.1-prompt.md",
+        rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
         verb="reconcile",
         brief_name="reconcile brief",
     )
@@ -1478,7 +1480,7 @@ def test_l34_render_reconcile_is_pure_and_degrades_when_unreadable(
             index=1,
             baseline=None,
             current=None,
-            rel="docs/task-prompts/03-E4.1-prompt.md",
+            rel="docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
             verb="reconcile",
             brief_name="reconcile brief",
         )
@@ -1640,7 +1642,7 @@ def test_l42_empty_review_exit_stays_gate_less(
         stages = directory / "stages"
         stages.mkdir(parents=True, exist_ok=True)
         if spec.name == "task-prompt":
-            created = repo / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+            created = repo / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
             created.parent.mkdir(parents=True, exist_ok=True)
             created.write_text("prompt body\n", encoding="utf-8")
         out = stages / f"{spec.name}.out.txt"

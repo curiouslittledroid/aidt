@@ -28,6 +28,7 @@ from aidw.cli import (
     task_prompt_argument,
 )
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths, toolkit_root
+from aidw.target_config import RepoConfig, TargetConfig, resolve_config
 from aidw.workflows import (
     approve as approve_workflow,
     chain as chain_workflow,
@@ -1685,7 +1686,6 @@ CONFIG_LEAF_PATHS = (
     "repo.branch_pattern",
     "paths.roadmap_dir",
     "paths.roadmap_glob",
-    "paths.task_prompts_dir",
     "paths.implementation_results_dir",
     "paths.build_results_template",
     "paths.architecture_dir",
@@ -1709,7 +1709,6 @@ CONFIG_DEFAULT_LEAVES = {
     "repo.branch_pattern": "{phase}-{task}",
     "paths.roadmap_dir": "docs/tasks",
     "paths.roadmap_glob": "[0-9]* - *.md",
-    "paths.task_prompts_dir": "docs/task-prompts",
     "paths.implementation_results_dir": "docs/implementation-results",
     "paths.build_results_template": "docs/implementation-results/TEMPLATE.md",
     "paths.architecture_dir": "docs/architecture",
@@ -3121,7 +3120,8 @@ def test_reproducer_implement_accepts_the_id_form_and_plans_the_same_stages(
     keeps (only `exec` renders `[planned]`, X3.2 req 4).
     """
     target = _init_repo_with_task(tmp_path / "target")
-    prompt = target / "docs" / "task-prompts" / "03-E4.1-prompt.md"
+    prompt = target / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md"
+    prompt.parent.mkdir(parents=True, exist_ok=True)
     prompt.write_text("# Implement E4.1\n", encoding="utf-8")
 
     by_id = runner.invoke(
@@ -3133,7 +3133,7 @@ def test_reproducer_implement_accepts_the_id_form_and_plans_the_same_stages(
             "--repo",
             str(target),
             "implement",
-            "docs/task-prompts/03-E4.1-prompt.md",
+            "docs/implementation-results/03-E4.1/03-E4.1-prompt.md",
             "--dry-run",
         ],
     )
@@ -3141,7 +3141,7 @@ def test_reproducer_implement_accepts_the_id_form_and_plans_the_same_stages(
     assert by_id.exit_code == 0, by_id.output
     assert by_id.exit_code == by_path.exit_code
     assert by_id.stdout == by_path.stdout
-    assert "docs/task-prompts/03-E4.1-prompt.md" in by_id.stdout
+    assert "docs/implementation-results/03-E4.1/03-E4.1-prompt.md" in by_id.stdout
     assert "[succeeded] (planned)" in by_id.stdout
     _assert_no_run_state(target)
 
@@ -3177,6 +3177,23 @@ def test_reproducer_exec_dry_run_renders_the_plan_label(tmp_path: Path) -> None:
     assert "[succeeded]" not in result.stdout
 
 
+def _default_config(branch_pattern: str | None = None):
+    """The toolkit's default resolved config, optionally with a different branch pattern.
+
+    ``task_prompt_argument`` derives the id form's path from it (04-X4.1): the prompt's
+    directory is ``paths.implementation_results_dir`` plus the branch, so the resolver needs
+    the resolved leaves rather than a literal.
+    """
+    import dataclasses
+
+    declared = TargetConfig(schema_version=1)
+    if branch_pattern is not None:
+        declared = dataclasses.replace(
+            declared, repo=RepoConfig(branch_pattern=branch_pattern)
+        )
+    return resolve_config(declared)
+
+
 #: Seeded sweep over the two pure argument rules X3.2 adds (req 1/req 2):
 #: `seed = ARGUMENT_RULE_PROPERTY_SEED`, `numRuns = ARGUMENT_RULE_PROPERTY_NUM_RUNS`
 #: (pinned, not random per run; no hypothesis dependency).
@@ -3189,9 +3206,12 @@ def test_property_the_implement_argument_rule_is_total_and_pure() -> None:
 
     The claim is two-sided: the one-positional form is returned **unchanged** (so every
     existing single-path invocation keeps its argument) and the three-positional form
-    always maps to the canonical `docs/task-prompts/<phase>-<task>-prompt.md`, while any
-    other count is refused. ``epic`` never reaches the path.
+    always maps to the canonical
+    `docs/implementation-results/<phase>-<task>/<phase>-<task>-prompt.md` (04-X4.1: the
+    prompt lives in the task's own results directory), while any other count is refused.
+    ``epic`` never reaches the path.
     """
+    config = _default_config()
     rng = random.Random(ARGUMENT_RULE_PROPERTY_SEED)
     tokens = ["03", "04", "E4", "X3", "E4.1", "X3.2", "docs/p.md", "a/b-c-prompt.md"]
 
@@ -3200,27 +3220,32 @@ def test_property_the_implement_argument_rule_is_total_and_pure() -> None:
         parts = [rng.choice(tokens) for _ in range(count)]
         snapshot = list(parts)
 
-        resolved = task_prompt_argument(parts)
+        resolved = task_prompt_argument(parts, config)
 
         assert parts == snapshot  # no input mutation
         if count == 1:
             assert resolved == Path(parts[0])
         elif count == 3:
             phase, _epic, task = parts
-            assert resolved == Path(f"docs/task-prompts/{phase}-{task}-prompt.md")
+            assert resolved == Path(
+                f"docs/implementation-results/{phase}-{task}/{phase}-{task}-prompt.md"
+            )
         else:
             assert resolved is None
 
     # The id form ignores `epic`, which is parity-only (X3.2 req 2).
-    assert task_prompt_argument(["04", "X3", "X3.2"]) == task_prompt_argument(
-        ["04", "zzz", "X3.2"]
+    assert task_prompt_argument(["04", "X3", "X3.2"], config) == task_prompt_argument(
+        ["04", "zzz", "X3.2"], config
     )
     # The three hand-calculated spec examples.
-    assert task_prompt_argument(["04", "X3", "X3.2"]) == Path(
-        "docs/task-prompts/04-X3.2-prompt.md"
+    assert task_prompt_argument(["04", "X3", "X3.2"], config) == Path(
+        "docs/implementation-results/04-X3.2/04-X3.2-prompt.md"
     )
-    assert task_prompt_argument(["docs/p.md"]) == Path("docs/p.md")
-    assert task_prompt_argument([]) is None
+    assert task_prompt_argument(["docs/p.md"], config) == Path("docs/p.md")
+    assert task_prompt_argument([], config) is None
+    # A malformed branch pattern cannot name the prompt: the id form refuses, and the
+    # workflow's own exit-2 refusal is the one that names the pattern.
+    assert task_prompt_argument(["04", "X3", "X3.2"], _default_config("{phase}")) is None
 
 
 def test_property_the_misplacement_rule_is_pure_and_leaves_good_argv_alone() -> None:

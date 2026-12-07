@@ -206,7 +206,6 @@ TICK_EVIDENCE_IGNORE_PATHS = (
     "paths.implementation_results_dir",
     "paths.architecture_dir",
     "paths.roadmap_dir",
-    "paths.task_prompts_dir",
 )
 
 #: Why a tick is withheld when the change set has no tree identity. ``tree_identity``

@@ -896,7 +896,7 @@ def test_dry_run_from_prompt_with_a_missing_file_is_a_usage_error(
 
 #: The canonical prompt path inside the task worktree (what the author writes, the route
 #: copies `--from-prompt` content onto, and `_commit_reviewed_prompt` commits).
-PROMPT_REL = "docs/task-prompts/03-E4.1-prompt.md"
+PROMPT_REL = "docs/implementation-results/03-E4.1/03-E4.1-prompt.md"
 
 def _blocked_prompt_path(tmp_path: Path) -> Path:
     return _task_worktree(tmp_path) / PROMPT_REL
