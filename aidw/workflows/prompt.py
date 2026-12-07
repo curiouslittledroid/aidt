@@ -108,7 +108,12 @@ could take, so ``--resume`` keeps H1.2's exit-3 refusal naming the recorded reas
 canonical prompt path under ``paths.implementation_results_dir`` (refusing exit 4 when the
 blocked run left uncommitted edits there, docs/specs/06-configuration.md §13), records its
 provenance in ``state.task["from_prompt"]``, and re-runs the review
-loop from ``task-review-1`` under the resolved ``max_revisions``. A blocked continuation whose
+loop from ``task-review-1`` under the resolved ``max_revisions``. The one shape whose
+``--from-prompt`` route can actually approve is a recorded ``spec-gap`` stop: the human
+settles the gap by changing the cited spec or roadmap, and the re-review's per-finding
+``resolved`` verdict is what clears it from then on (Z87, :func:`classification_stop`).
+Without that carve-out the route dead-ends — the delta brief re-presents the finding with its
+``Kind:``, so the stop re-fires on every continuation no matter how the source changed. A blocked continuation whose
 task worktree is gone refuses exit 4 naming the run, the missing worktree and the re-author
 command; it never re-authors silently.
 Before any of that — and regardless of ``--dry-run`` — the target repo's
@@ -180,6 +185,7 @@ from aidw.findings import (
     # block format, which is what ``_finding_text_block`` emits (``stage_registry`` reuses it
     # for the delta brief's shrink for the same reason: one re-emitter, no second format).
     _finding_text_block,
+    RESOLVED,
     SPEC_GAP,
     # X2.1: the M2 stop speaks the same label the delta brief asks for and the parser reads,
     # and reports how many blocking findings carry no parsed verdict (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z25).
@@ -1335,8 +1341,24 @@ def _record_review_outcome(
     return summary
 
 
+def _recorded_spec_gap_stop(state: RunState) -> bool:
+    """Whether this run's latest ``approve-task-prompt`` record is a spec-gap stop (Z87).
+
+    Read from the run's own gates, which is what makes the carve-out unreachable on the
+    round that raises the gap: :func:`classification_stop` runs *before*
+    :func:`_record_review_outcome` writes the denial, so a first-round ``resolved`` verdict
+    is still never trusted. A run that carries the record has already surfaced the gap to a
+    human, and the cited spec or roadmap is the only thing that can have changed since —
+    which is exactly what the re-review's per-finding verdict now reports.
+    """
+    for gate in reversed(state.gates):
+        if gate.name == GATE:
+            return gate.decision == "denied" and gate.mechanism == SPEC_GAP_MECHANISM
+    return False
+
+
 def classification_stop(
-    findings_: list[ParsedFinding],
+    findings_: list[ParsedFinding], *, allow_resolved_spec_gap: bool = False
 ) -> tuple[str, list[ParsedFinding]] | None:
     """The fail-closed classification stop this review triggers, or ``None`` (G1.1).
 
@@ -1348,14 +1370,25 @@ def classification_stop(
     close it — only the cited spec or roadmap can (docs/specs/04-workflows.md §8.1).
 
     ``kind`` is already normalised by :func:`aidw.findings.parse_review_findings`, so an
-    empty value covers missing, empty and unrecognised alike. A resolution verdict never clears a
-    spec-gap: the loop never fixes one, so a reviewer marking one resolved is a
-    self-contradiction and the conservative reading is the stop.
+    empty value covers missing, empty and unrecognised alike. A resolution verdict cannot
+    clear a spec-gap **on the round that raises it**: the loop never fixes one, so a reviewer
+    marking its own new finding resolved is a self-contradiction and the conservative reading
+    is the stop. ``allow_resolved_spec_gap`` is the one exception, set only when the run has
+    already recorded a ``spec-gap`` stop (:func:`_recorded_spec_gap_stop`, Z87): the human was
+    asked to settle the gap, a later round's ``resolved`` is the reviewer's verification that
+    the cited source now supports the prompt, and without it ``--from-prompt`` could never
+    approve a spec-gap block. An unresolved or newly-contradicted spec-gap still stops in
+    every round, and an unclassified finding is never cleared by any verdict.
     """
     unclassified = [finding for finding in findings_ if not finding.kind]
     if unclassified:
         return UNCLASSIFIED_MECHANISM, unclassified
-    spec_gaps = [finding for finding in findings_ if finding.kind == SPEC_GAP]
+    spec_gaps = [
+        finding
+        for finding in findings_
+        if finding.kind == SPEC_GAP
+        and not (allow_resolved_spec_gap and finding.resolution == RESOLVED)
+    ]
     if spec_gaps:
         return SPEC_GAP_MECHANISM, spec_gaps
     return None
@@ -3306,10 +3339,18 @@ def _phase_round_classify(
     uncommitted, and the gate records the classification as its ``mechanism`` — a
     non-``review-loop`` value, so W1's ``--resume`` refuses this block instead of offering a
     fix cycle it cannot satisfy.
+
+    One exception, and only one (Z87): a run whose latest record is already a ``spec-gap``
+    stop lets a later round's *resolved* spec-gap finding through — the human has settled the
+    cited source, and the re-review is the verification. Without it ``--from-prompt``
+    re-presents the same finding with its ``Kind:`` and the stop re-fires forever.
     """
     if reviewed.replay_only:
         return None
-    classification = classification_stop(reviewed.findings)
+    classification = classification_stop(
+        reviewed.findings,
+        allow_resolved_spec_gap=_recorded_spec_gap_stop(prompted.opened.state),
+    )
     if classification is None:
         return None
     opened = prompted.opened

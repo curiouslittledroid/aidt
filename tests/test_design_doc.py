@@ -2244,3 +2244,49 @@ def test_g14_decision_row_records_the_path_form() -> None:
     ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
     duplicates = sorted({identifier for identifier in ids if ids.count(identifier) > 1})
     assert duplicates == [], f"reused §17 decision ids: {duplicates}"
+
+
+def test_z87_section_81_states_the_recorded_spec_gap_carve_out() -> None:
+    """Z87: §8.1 scopes the spec-gap stop to its round and says how a recorded one clears.
+
+    Without it the document keeps the dead end Z87 removes: the pin below would pass while
+    the text said a spec-gap always wins, and an implementer would restore the re-firing
+    stop as "the design".
+    """
+    block = " ".join(_section_81_block(_design_md()).split())
+
+    assert "on the round that raises it" in block
+    assert "a later round may clear it (Z87)" in block
+    assert "the run's latest `approve-task-prompt` record is the `spec-gap` denial" in block
+    assert "can never clear it" in block
+    assert "unresolved or newly-contradicted gap still stops" in block
+    assert "never cleared by any verdict" in block
+    assert "`--from-prompt` dead-ends" in block
+    # The `--resume` rule the mechanisms key on is untouched.
+    assert "Both mechanisms are deliberately **not** `review-loop`" in block
+    assert "refuses" in block
+
+
+def test_z87_decision_row_records_the_carve_out() -> None:
+    """Z87: one §17 row records the dead end, the gate-recorded rule and the deferred fix.
+
+    Matched by the row's wording, never by its ``Z`` number (``aidw/conventions.md`` forbids
+    reusing or renumbering an id), so a future append cannot silently detach it.
+    """
+    decisions = _section(_design_md(), "## 17. Resolved decisions", "## 18. Risks")
+    rows = [
+        line
+        for line in decisions.splitlines()
+        if line.startswith("| Z")
+        and "a later round's `resolved` verdict" in line
+    ]
+    assert len(rows) == 1, f"expected exactly one Z87 row, found {len(rows)}"
+    row = rows[0]
+
+    assert "`_recorded_spec_gap_stop`" in row
+    assert "`test_g11_resolved_spec_gap_is_never_cleared_by_its_verdict`" in row
+    assert "test_z87_a_recorded_spec_gap_stop_lets_a_later_round_clear_it" in row
+    assert "Deliberately deferred" in row
+    assert "docs/specs/04-workflows.md" in row
+    ids = re.findall(r"^\| (Z\d+) \|", decisions, re.M)
+    assert len(ids) == len(set(ids)), f"reused §17 decision ids: {ids}"

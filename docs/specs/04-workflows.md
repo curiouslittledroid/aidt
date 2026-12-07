@@ -218,7 +218,8 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   verdict branch, so a review whose classification cannot be trusted is never acted on even
   in part. A `spec-gap` finding short-circuits the same way, with mechanism `spec-gap`, before
   any fix stage, reconcile or approve path, and it wins over an `Approve` or `Blocked`
-  verdict; a `prompt-gap` finding flows through the existing priority-keyed loop unchanged.
+  verdict **on the round that raises it**; a `prompt-gap` finding flows through the existing
+  priority-keyed loop unchanged.
   Both mechanisms are deliberately **not** `review-loop`, so §9.4's `--resume` refuses the
   block instead of offering a fix cycle: a spec-gap is settled by changing the spec or the
   roadmap, and an unclassifiable review has nothing a fixer may take. `Kind:` is parsed
@@ -226,6 +227,17 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   clean — and `_finding_text_block` re-emits it when present, so neither a fix stage nor the
   delta brief's shrink drops the classification. It is not part of the published findings
   manifest (`to_manifest_entry`), whose shape is unchanged.
+
+  **Once a `spec-gap` denial is recorded, a later round may clear it (Z87).** The block is
+  settled by changing the cited spec or roadmap, so the `--from-prompt` continuation's
+  re-review is the verification: a `Kind: spec-gap` finding that carries `Verdict on this
+  finding: resolved` is not a stop **when the run's latest `approve-task-prompt` record is
+  the `spec-gap` denial** — the round that raises a gap can never clear it, an unresolved or
+  newly-contradicted gap still stops in every round, and a finding with no usable `Kind:` is
+  never cleared by any verdict. This carve-out is required, not convenience: the delta brief
+  re-presents the previous finding in the reviewer's own block form with its `Kind:`, so
+  without it a compliant re-assessment re-fires the stop and `--from-prompt` dead-ends — the
+  operator can fix the spec and never get the run past exit 3.
 - `P2a` uses the `task-review-fixes` prompt; it receives `$1=<task-prompt-file>` and, per
   finding, that finding re-rendered in the reviewer's own block format. AIDW runs one fix stage
   per **blocking** (`must-fix`/`should-fix`) finding so progress is reported per change, and
@@ -264,7 +276,10 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   extended budget — a fix batch for the recorded round's findings, its reconcile, then a
   review that is again terminal — and `--from-prompt <path>` re-runs the loop from
   `task-review-1` over operator-supplied content. Neither re-authors, neither changes the
-  loop's shape, and neither is a larger default budget.
+  loop's shape, and neither is a larger default budget. For a recorded `spec-gap` stop,
+  `--from-prompt` is the only route (the mechanism is deliberately not `review-loop`, so
+  `--resume` refuses), and its re-review's per-finding `resolved` verdict is what clears the
+  recorded gap after the human has changed the cited source (Z87).
 - Every verdict-bearing exit records the `approve-task-prompt` gate with a per-round summary —
   rounds run, findings per round, fixes per round, final verdict, and whether any fix ran after
   the last review — in the gate `detail`, `run.log` and stdout (H7).
