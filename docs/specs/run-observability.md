@@ -23,6 +23,14 @@ order (§3.2), the per-reason `RunState` predicate for every reason (§3.2), the
 container's shape (§3). The decision row is §17 **Z85**; the implementation task is OB1.1 in
 `docs/tasks/10 - Run observability.md`.
 
+**Amended again (10-OB1.1 prompt review).** §3.2's `human-denied` predicate as Z85(c) wrote it
+also matched the records Z18's two classification stops write, so the `unknown` row's note and
+the predicate column could not both be literal: the stops record a denied
+`approve-task-prompt` gate whose mechanism is `spec-gap`/`unclassified`, which `mechanism !=
+"review-loop"` accepts at rank 6. The predicate now excludes all three mechanisms the prompt
+loop writes for itself, so the stops land on `unknown` as the row says. The decision row is §17
+**Z86**.
+
 ---
 
 ## 1. Purpose and scope
@@ -131,13 +139,29 @@ and a wrong predicate silently mislabels a run (decision 3 of the OB1.1 prefligh
 | `no-output` | a stage exited 0 with no final text (U1) | any stage with `exit_code == 0`, `status == "succeeded"` and `artifacts.get("out") is None` |
 | `stage-error` | a stage failed (`status == failed`) with no more specific reason | `status == "failed"` with a stage whose `status == "failed"`, and none of the three more specific signals above |
 | `test-failed` | `implement`'s in-scope tester `Fail` verdict (Z10) | `status == "blocked"` and `pr.get("test_verdict") == "Fail"` |
-| `human-denied` | a human gate decision recorded `denied` | a `gates` entry with `decision == "denied"` and `mechanism != "review-loop"` |
+| `human-denied` | a human gate decision recorded `denied` (not the prompt loop's own refusal) | a `gates` entry with `decision == "denied"` and `mechanism` not in `{"review-loop", "spec-gap", "unclassified"}` |
 | `review-blocked` | terminal review verdict `Request changes`/`Blocked`, or M2's approve-with-blocking-findings | a `gates` entry with `decision == "denied"` and `mechanism == "review-loop"` |
 | `author-blocked` | the task-prompt author reported `blocked:` (L1.3) | `workflow == "prompt"`, `status == "blocked"`, no denied `gates` entry and no `test_verdict` key |
 | `preflight-refused` | a preflight refusal (spec gap, base branch, missing PR, safety) | **none — reserved**, see below |
 | `interrupted` | derived as in §3.1 | `status == "running"` with no live lock; the reason equals the outcome |
 | `aborted` | `status == aborted` | `status == "aborted"`; the reason equals the outcome |
-| `unknown` | nothing above matched | the fallback, and also where Z18's `spec-gap`/`unclassified` gate blocks land under this literal vocabulary |
+| `unknown` | nothing above matched | the fallback, and also where Z18's `spec-gap`/`unclassified` gate blocks land — a denied `approve-task-prompt` gate with either mechanism is excluded from `human-denied` precisely so it reaches this row |
+
+**The prompt loop's own refusals are not human denials.** `human-denied` is the *residual*
+gate decision: a recorded denied gate whose mechanism is none of the three the `prompt` loop
+writes for itself — `review-loop` (terminal `Request changes`, `Blocked`, M2's
+approve-with-blocking-findings) and Z18's two classification stops `spec-gap` and
+`unclassified`. The stops record exactly such a denied gate:
+`_record_review_outcome(..., decision="denied", mechanism=mechanism)` at the
+classification-stop site, followed by `_mark_blocked` (`aidw/workflows/prompt.py`). Without
+the exclusion that record satisfies
+`human-denied` at rank 6 and never reaches `unknown`; with it the two stops fall through
+`test-failed`, `human-denied`, `review-blocked` and `author-blocked` (which requires *no*
+denied gate) to `unknown`. That three-way split is not new: `blocked_resume_reason` already
+distinguishes "denied by the review loop", "denied by the task review's finding
+classification" and "denied by a human decision" by exactly this mechanism set. An earlier
+wording of this row said only `mechanism != "review-loop"`, which contradicted the `unknown`
+row above; §17 **Z86** records the correction.
 
 **`preflight-refused` is reserved, not reachable.** Every preflight refusal — a cited-spec
 gap (Z19: it "refuses exit 3 before `load_all`, branch setup and `create_run`, so a refused
@@ -409,9 +433,12 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
 
 - The taxonomy (`INV`-level): unit tests over synthesized `RunState` fixtures for every
   `outcome`/`reason` cell and every precedence tie — eleven of the twelve reasons, because
-  `preflight-refused` is reserved and has no writer (§3.2), plus one assertion that the
-  reserved reason is unreachable from any fixture — asserting `classify_run` is
-  deterministic and that no fixture mutates the source dict. `tests/test_outcome.py`.
+  `preflight-refused` is reserved and has no writer (§3.2), plus one fixture per Z18
+  classification-stop mechanism (`spec-gap`, `unclassified`: a `blocked` run carrying the
+  denied `approve-task-prompt` gate the stop records) asserting `unknown`, not `human-denied`,
+  plus one assertion that the reserved reason is unreachable from any fixture — asserting
+  `classify_run` is deterministic and that no fixture mutates the source dict.
+  `tests/test_outcome.py`.
 - The index: `sync` over a temp state tree (reusing the suite's `GIT_IDENTITY` and
   temp-repo fixtures, `tests/conftest.py`), asserting rows, delete-on-rescan, skip-when-
   unchanged, corrupt-DB rebuild, and one-damaged-run-does-not-block. `tests/test_observability.py`.
