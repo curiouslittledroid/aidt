@@ -115,7 +115,9 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   last-one-wins: two contradictory declarations are a defect; (b) enumerates every seam the
   entry's `Done when` implies while the cited spec leaves it undefined, each as a numbered
   `### <n>.` decision carrying `Options:` (two or more, ` | `-separated), a
-  `Recommended default:`, the `path:Symbol` `Pin:` it changes and each option's `Costs:`;
+  `Recommended default:`, the `path:Symbol` `Pin:` it changes and each option's `Costs:` —
+  a field's value is prose, so an indented continuation line is folded into it and a wrapped
+  `Options:` still lists every alternative;
   and (c) ends with a `## Coverage` section reproducing the entry's `Done when` block
   fragment by fragment, in order, behind exactly one disposition — `decision <n>` (the
   decision must exist and be complete), `cited <label>` (one of the labels the shared

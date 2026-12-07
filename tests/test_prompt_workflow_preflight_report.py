@@ -217,6 +217,47 @@ def test_one_option_is_not_a_decision() -> None:
     assert any("names one option" in gap for gap in gaps)
 
 
+def test_a_wrapped_field_value_is_read_whole() -> None:
+    """A field is markdown prose: an indented continuation belongs to it.
+
+    The producer wraps at ~90 columns, so a long ``Options:`` puts the `` | `` on the second
+    physical line. Reading only the first line called that "one option" — a false defect in
+    a well-formed report — so the value is folded back together.
+    """
+    report = _report(
+        decisions=_decision(
+            Options=(
+                "the declared amount, because the spec names it | a fixed constant\n"
+                "  that the spec never names"
+            )
+        ),
+        coverage=_coverage(("decision 1", FIXTURE_BLOCK)),
+    )
+
+    assert _gaps(report) == []
+
+
+def test_a_wrapped_single_option_is_still_one_option() -> None:
+    """Folding must not turn one wrapped option into two: the `` | `` is still required."""
+    report = _report(
+        decisions=_decision(Options="the declared amount\n  and nothing else"),
+        coverage=_coverage(("decision 1", FIXTURE_BLOCK)),
+    )
+
+    gaps = _gaps(report)
+    assert any("names one option" in gap for gap in gaps), gaps
+
+
+def test_a_fold_does_not_leak_past_a_section_heading() -> None:
+    """A field's value ends at the next heading, so the fold cannot swallow coverage."""
+    report = _report(
+        decisions=_decision(Costs="A — one field to thread"),
+        coverage=_coverage(("decision 1", FIXTURE_BLOCK)),
+    )
+
+    assert _gaps(report) == []
+
+
 def test_an_unknown_decision_reference_is_a_defect() -> None:
     """A coverage line may only cite a decision the report actually carries."""
     report = _report(coverage=_coverage(("decision 2", FIXTURE_BLOCK)))
