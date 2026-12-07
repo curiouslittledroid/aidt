@@ -1,0 +1,217 @@
+# Phase 10: Run observability
+
+`aidw runs list` and `aidw runs show` answer one run at a time. Nothing answers the
+questions an operator actually asks between runs: what ran today, what did it cost, which
+model is costing the most, which runs failed this week and why, and what is running right
+now across every repo in the state root. The data is already recorded — every
+`<state root>/<repo-slug>/runs/<run-id>/state.json` carries the stages, models, usage,
+timestamps, statuses and gate outcomes. This phase builds the layer that reads and
+aggregates it.
+
+The design of record is [`run-observability.md`](../specs/run-observability.md); the decision
+row is §17 Z84. Read the document before the first task — this file orders the work, it
+does not restate the contract.
+
+Three properties shape every task below, and none may be re-decided inside one of them:
+
+- **Read-only over recorded state.** The layer reads `state.json` and the worktree locks;
+  it never adds a write path. `SCHEMA_VERSION` stays 1 and the H0.1 two-writer model is
+  untouched; the only new artifact is a delete-safe cache.
+- **Derived, not stored.** The failure taxonomy and the SQLite index are computed from
+  `state.json`; deleting the database is always safe, and nothing the workflows write
+  changes.
+- **One package, opt-in extras.** The core CLI adds no hard dependency, `textual` is the
+  only new optional dependency, and the HTTP view is the standard library.
+
+Ordering below is the suggested implementation order; the roadmap has no dependency graph,
+so prerequisites are named in each entry's `Notes`.
+
+```bash
+uv run aidw tasks --phase 10
+uv run aidw prompt 10 OB1 OB1.1     # then implement, test, review, PR
+```
+
+Parser guard (run after any edit to this file — a missing period after the task id silently
+collapses every id and breaks `aidw prompt`):
+
+```bash
+uv run python -c 'import pathlib; from aidw.roadmap import load_tasks; t=load_tasks(pathlib.Path("docs/tasks"), "[0-9]* - *.md"); assert t, "no tasks parsed"; bad=[x.task for x in t if "." not in x.task]; assert not bad, f"MISPARSE: {bad}"; print(f"{len(t)} tasks, none collapsed")'
+```
+
+Roadmap validator (format errors with file/line/rule):
+
+```bash
+uv run aidw tasks --validate
+```
+
+The gates every task must keep green (from the repo AGENTS.md, quoted not re-defined):
+
+```bash
+uv sync --frozen
+uv run --frozen pytest
+uv run aidw doctor
+uv run aidw agents validate --strict
+uv run aidw prompts check
+```
+
+### Vocabulary fixed before any task
+
+These names are settled by the contract document and every task below uses them verbatim.
+A task that needs to change one amends the contract in the same PR rather than inventing a
+synonym.
+
+| Name | Value | Introduced by |
+|---|---|---|
+| Classifier | `aidw/outcome.py::classify_run(state, *, lock_held)` | OB1.1 |
+| Outcome vocabulary | `succeeded` `failed` `blocked` `aborted` `running` `interrupted` | OB1.1 |
+| Reason vocabulary | `gate-red` `stage-error` `author-blocked` `review-blocked` `test-failed` `preflight-refused` `human-denied` `provider-error` `no-output` `interrupted` `aborted` `unknown` | OB1.1 |
+| Index module | `aidw/observability.py` (schema, `sync`, query functions) | OB2.1, OB2.2 |
+| Index file | `<state root>/observability.db` (one DB for the whole root) | OB2.1 |
+| Commands | `aidw runs summary|stats|failures|sync`; `aidw dashboard`; `aidw dashboard serve` | OB3.1, OB3.2, OB4.1, OB5.1 |
+| Optional dep group | `tui = ["textual"]` in `pyproject.toml` | OB4.1 |
+
+Two citation traps, worth stating once:
+
+- **A module this phase creates cannot be cited by name in a task line.** A bare `.md`
+  filename in the entry or its `Done when` must resolve *now*, so tasks that create
+  `aidw/outcome.py` or `aidw/observability.py` name them in prose and put the exact path in
+  `Deliverable`.
+- **Design section numbers must exist.** This phase cites `docs/specs/05-run-state.md` §9.1/§9.2,
+  `docs/specs/06-configuration.md` §14, `docs/specs/07-quality.md` §15/§16 and
+  `docs/specs/08-decisions.md` §17. The spec document `run-observability.md` carries its own
+  `## N` headings, which are not the `§N` citation form; cite that document by filename.
+
+## Epic OB0: Design of record
+
+- [x] **OB0.1. Accept the run-observability spec and link it into the design** (docs/specs/08-decisions.md §17)
+  - Done when: `docs/specs/run-observability.md` is marked Planned/Agreed; §17 Z84 records
+    the decision; `docs/specs/index.md` and `docs/specs/07-quality.md` §16 cite it;
+    `tests/test_specs_layout.py`'s moved-contracts list includes it; the parser guard and
+    `uv run aidw tasks --validate` are green and the doc-guard tests (`test_specs_layout`,
+    `test_design_doc`, `test_specs`) are green.
+  - Deliverable: `docs/specs/run-observability.md` (Agreed), `docs/specs/08-decisions.md` §17 Z84,
+    `docs/specs/index.md`, `docs/specs/07-quality.md` §16, `docs/tasks/10 - Run observability.md`,
+    `tests/test_specs_layout.py`.
+  - Notes: the spec is planned, not implemented, so it has no drift guard yet (the
+    `docs/specs/workflow-stages.md` precedent). This entry records the decision; it builds nothing.
+
+## Epic OB1: The failure taxonomy
+
+- [ ] **OB1.1. Implement `classify_run`: outcome and reason, derived and deterministic** (docs/specs/05-run-state.md §9.2, docs/specs/08-decisions.md §17)
+  - Done when: `aidw/outcome.py` exposes a pure `classify_run(state, *, lock_held)` returning
+    an `Outcome(outcome, reason)`; every outcome in `succeeded`/`failed`/`blocked`/`aborted`/
+    `running`/`interrupted` and every reason in the closed set is reachable from a synthesized
+    `RunState` fixture; the precedence table is deterministic and pinned; the classifier
+    mutates nothing and reads only `RunState` fields plus the `lock_held` argument; and the
+    new tests are green.
+  - Tests: `tests/test_outcome.py` — one case per outcome, one per reason, and one per
+    precedence tie; a property sweep asserting determinism and no mutation.
+  - Deliverable: `aidw/outcome.py` plus its tests.
+  - Notes: `interrupted` is `status == running` with `lock_held` false; `running` is
+    `status == running` with `lock_held` true. The classifier never reads a DB and never
+    writes anything.
+
+- [ ] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
+  - Done when: `aidw runs list` and `aidw runs show` print `outcome (reason)` for
+    non-`succeeded` runs in place of the bare `status` word, and the workflows' final status
+    line names the same `reason`; the bytes of `state.json` are unchanged; and the
+    pinned-string tests are re-baselined.
+  - Tests: `tests/test_cli.py` (runs list/show wording), the workflow tests that pin the
+    final status line, `tests/test_report.py`.
+  - Deliverable: `aidw/report.py` (or the `aidw/outcome.py` consumer), `aidw/cli.py`,
+    `aidw/workflows/*.py` final-status call sites.
+  - Notes: this is the one user-visible presentation change in the phase; it is wording-only,
+    never a state change.
+
+## Epic OB2: The derived index
+
+- [ ] **OB2.1. Build the SQLite index and `sync`** (docs/specs/05-run-state.md §9.1, docs/specs/08-decisions.md §17)
+  - Done when: `aidw/observability.py` opens `<state root>/observability.db` in WAL mode and
+    `sync` walks every `<repo-slug>/runs/*/state.json` under the state root, upserts
+    `runs`/`stages`/`gate_outcomes` rows, computes the derived `outcome`/`reason`/`is_active`
+    and the totals columns, skips a run directory whose `state.json` mtime is at or before
+    `last_sync_at` (unless `--full`), drops rows whose run directory is gone, and replaces a
+    corrupt DB by dropping and rebuilding it; a test proves no `state.json` is modified; and
+    the new tests are green.
+  - Tests: `tests/test_observability.py` — sync over a temp state tree, row shapes,
+    delete-on-rescan, mtime skip, `--full`, corrupt-DB rebuild, one unreadable run does not
+    block the rest.
+  - Deliverable: `aidw/observability.py` (schema + `sync`) plus its tests.
+  - Notes: the index is a cache; deleting it is always safe. No workflow reads or writes it;
+    `sync` is the only writer.
+
+- [ ] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
+  - Done when: `aidw/observability.py` exposes pure read functions — summary (today's outcome
+    counts, active runs, recent failures, today's cost), stats (group by model/day/workflow
+    over cost/tokens/duration, with `--since`/`--until` and repo filters), failures
+    (non-`succeeded` grouped by reason), and active (all `is_active` rows across repos) — each
+    returning a stable structure the CLI and the TUI/web share; and the new tests are green.
+  - Tests: `tests/test_observability.py` — aggregation correctness on a seeded index
+    (cost/token/duration sums, day bucketing, reason grouping, active set).
+  - Deliverable: `aidw/observability.py` query functions plus their tests.
+  - Notes: days are UTC from `runs.created_at`; `model` comes from `stages.model`
+    (`qualified_model`). No materialized tables.
+
+## Epic OB3: CLI views
+
+- [ ] **OB3.1. Ship `aidw runs summary` and `stats`** (docs/specs/06-configuration.md §14)
+  - Done when: `aidw runs summary` prints the summary and exits 0 (a stable "no runs" form on
+    an empty root); `aidw runs stats --by model|day|workflow --metric cost|tokens|duration|all
+    --since/--until --repo --json` prints the aggregates, with `--json` emitting the identical
+    numbers; and the new tests are green.
+  - Tests: `tests/test_cli.py` — summary/stats text and `--json` shapes against a seeded state
+    tree.
+  - Deliverable: `aidw/cli.py` (`runs summary`/`stats`) and `aidw/report.py` rendering.
+  - Notes: no new hard dependency. The views call `sync` lazily when the DB is missing or stale.
+
+- [ ] **OB3.2. Ship `aidw runs failures` and `sync`, and add `--json` to `list`/`show`** (docs/specs/06-configuration.md §14)
+  - Done when: `aidw runs failures [--reason <r>] [--since/--until] [--json]` groups
+    non-`succeeded` runs by taxonomy reason and names the failing stage or gate; `aidw runs
+    sync [--full]` rebuilds the index; `aidw runs list`/`show` gain `--json`; the lazy
+    sync-on-query runs before each view when stale; and the new tests are green.
+  - Tests: `tests/test_cli.py` — failures grouping/filter, sync, `--json` on list/show,
+    staleness-triggered sync.
+  - Deliverable: `aidw/cli.py` (`runs failures`/`sync`), `aidw/state.py` or `aidw/cli.py`
+    lazy-sync wiring.
+  - Notes: `--json` on `list`/`show` emits the same content as the text form (the
+    `aidw run --list --json` precedent, Z30).
+
+## Epic OB4: TUI
+
+- [ ] **OB4.1. Ship the `aidw dashboard` TUI as an opt-in extra** (docs/specs/07-quality.md §16)
+  - Done when: `pyproject.toml` gains a `tui = ["textual"]` optional group; `aidw dashboard`
+    opens an interactive view (summary header, filterable run table, cost-by-model and
+    cost-by-day panels, a key to open a run's details) over the OB2.2 query functions; the
+    command degrades with a clear message when `textual` is not installed; and the component
+    tests are green.
+  - Tests: `tests/test_dashboard.py` — the query/rendering layer (no terminal automation
+    required for v1) and the missing-`textual` message.
+  - Deliverable: `aidw/dashboard.py` (or `aidw/dashboard_tui.py`) plus the `tui` extra.
+  - Notes: the TUI reads the index through the same functions as the CLI, so there is one
+    rendering of the data.
+
+## Epic OB5: HTTP view
+
+- [ ] **OB5.1. Ship `aidw dashboard serve` over stdlib HTTP** (docs/specs/06-configuration.md §14, docs/specs/07-quality.md §16)
+  - Done when: `aidw dashboard serve [--host 127.0.0.1|0.0.0.0] [--port 8000]` serves a
+    read-only JSON API over the OB2.2 functions plus one static page; it binds 127.0.0.1 by
+    default and refuses `0.0.0.0` unless `--host 0.0.0.0` is given; every endpoint is
+    read-only; and the new tests are green.
+  - Tests: `tests/test_dashboard.py` — start on an ephemeral loopback port, assert the JSON
+    endpoints, assert the non-loopback refusal without the flag, assert no endpoint writes.
+  - Deliverable: `aidw/dashboard_serve.py` (stdlib `http.server`) and the static page.
+  - Notes: loopback by default, LAN on explicit opt-in; no auth and no TLS in v1 (documented).
+
+## Epic OB6: Interactive actions and later integrations
+
+- [ ] **OB6.1. Add read-only command actions and first-class views over Phase 08/09 artifacts** (docs/specs/07-quality.md §16)
+  - Done when: the surfaces offer read-only actions — "resume this run" renders and offers
+    `aidw <workflow> ... --resume`, "open the PR" renders the recorded `pr.url`/`pr.number` —
+    never executing or writing; the views gain first-class summaries over Phase 08
+    `assessments.jsonl` and Phase 09 eval results when those artifacts exist; and the new
+    tests are green.
+  - Tests: `tests/test_dashboard.py`/`tests/test_observability.py` — action rendering is
+    read-only (no write), and the Phase 08/09 views over fixture corpora.
+  - Deliverable: the action-rendering layer and the corpus views.
+  - Notes: this task is deliberately last and depends on the Phase 08/09 artifacts existing;
+    it invokes existing commands, never new write authority.

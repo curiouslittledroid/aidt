@@ -152,11 +152,13 @@ def test_the_moved_contracts_live_under_docs_specs() -> None:
         "roadmap-format.md",
         "merge-readiness.md",
         "model-evals.md",
+        "run-observability.md",
         "aidw-config.schema.json",
     ):
         assert (SPECS / name).is_file(), f"docs/specs/{name} is missing"
     # And they are gone from the old locations, so a stale link cannot keep working by accident.
     docs = toolkit_root() / "docs"
     for name in ("chain-contract.md", "target-repo-config.md", "workflow-stages.md",
-                 "roadmap-format.md", "merge-readiness.md", "model-evals.md"):
+                 "roadmap-format.md", "merge-readiness.md", "model-evals.md",
+                 "run-observability.md"):
         assert not (docs / name).exists(), f"docs/{name} still exists beside docs/specs/"

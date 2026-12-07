@@ -1,0 +1,430 @@
+# Run observability — a presentation and history layer for `aidw` runs
+
+**Status.** **Planned. Nothing in this document is implemented.** It is the design of
+record for the run-observability presentation layer, written before the code so the
+vocabulary, the storage rule and the surface split are settled once rather than
+negotiated per task. Implementation is Phase 10, tracked in
+`docs/tasks/10 - Run observability.md`. The decision row that records this document is
+§17 **Z84**; where this document and a task's implementation disagree, the implementation
+wins and this document is the bug.
+
+**Agreed (2026-12-07).** The document was reviewed and accepted before any task was
+authored. The choices it fixes are therefore decisions, not drafts: the derived failure
+taxonomy and its closed vocabulary (§3), the derived, delete-safe SQLite index (§4), the
+one-package / opt-in-extras surface split (§6), the active-means-lock-held rule (§8), and
+the read-only v1 boundary (§6.5). A task that needs one changed amends this document in
+the same PR and records the new decision in `docs/specs/08-decisions.md` §17 — it does not
+re-decide it locally.
+
+---
+
+## 1. Purpose and scope
+
+`aidw` already records everything needed to answer "what ran, what did it cost, what
+failed and why" — it is spread across `<state root>/<repo-slug>/runs/<run-id>/state.json`
+and the per-stage `.meta.json` files (§9.1). What does not exist is any *aggregate* view
+of that data: today the operator can `aidw runs list` and `aidw runs show <id>` one run at
+a time, and has no answer to "what did I spend today", "which model is costing me the
+most", "which runs failed this week and why", or "what is running right now across my
+repos".
+
+This design adds a read-oriented presentation layer over the recorded run state:
+
+- a small set of **CLI views** (`aidw runs summary`, `aidw runs stats`, `aidw runs
+  failures`) with `--json` output for scripting;
+- an **interactive TUI** and a **local-network HTTP view** as opt-in extras;
+- a **derived, delete-safe SQLite index** of the run state that makes the cross-repo,
+  cross-day aggregations cheap without ever becoming the source of truth;
+- a **closed failure taxonomy** used both by these views and by `aidw`'s own run output,
+  so a run is described with one vocabulary everywhere.
+
+**In scope:** one operator, one machine, two or more target repos sharing one state root.
+Aggregation across model, day and workflow; cost, token and duration metrics; trends over
+time; failure reasons; active runs. Read-only views first, interactive actions (resume,
+open PR) as a later, explicitly-scoped addition.
+
+**Out of scope (v1):** multi-machine or team aggregation (the state root is machine-local
+by design, §9.1), any authentication or authorization, and writing run data through the
+index (the index is read-only; `aidw` keeps writing `state.json` exactly as it does now).
+
+## 2. The data already exists
+
+The presentation layer is a *reader* of records the workflows already write. It adds no
+new data capture. The inputs are:
+
+- `RunState` from each `state.json` — run id, workflow, `created_at`, `status`,
+  `git.branch`/`base`, `task` coordinates, `pr.number`, `toolkit_version`, `config_hash`,
+  and the `stages`, `gates`, `gate_outcomes` lists (§9.2);
+- `StageRecord` per stage — `agent`, `model`, `status`, `exit_code`, `stop_reason`,
+  `attempts`, `duration_seconds`, `cost_usd`, `usage` (input/output/cache/reasoning/total
+  tokens and cost), `tool_seconds`, `generation_seconds`, `error` (§9.2);
+- the worktree lock files at `<state root>/<repo-slug>/locks/<path>.lock` (§9.1), the
+  source of truth for "is a run live right now".
+
+Nothing in this design changes what is *recorded*. `SCHEMA_VERSION` stays 1, the
+`state.json` writers (the workflow process and `aidw gate run` subprocesses, H0.1) are
+untouched, and a run written by an older toolkit loads and classifies exactly as it does
+today.
+
+## 3. The failure taxonomy
+
+The single most load-bearing choice in this design is a **closed, derived vocabulary** for
+describing how a run ended. Today that answer is spread across several fields —
+`status`, per-stage `stop_reason`/`exit_code`/`error`, the prompt author's `blocked:` line,
+the review-loop verdict, gate outcomes — and the human has to assemble it.
+
+The taxonomy is a pure function
+
+```text
+classify_run(state, *, lock_held) -> Outcome(outcome, reason)
+```
+
+computed at presentation time. It is **never written back into `state.json`**: the stored
+`status` values (`succeeded`/`failed`/`blocked`/`aborted`/`running`, §9.2) are unchanged,
+so the classification is reproducible from the record and there is no migration and no
+third writer. The index (§4) stores the *derived* `outcome`/`reason` columns as a cache,
+not as authority.
+
+### 3.1 Outcome vocabulary
+
+| Outcome | Derivation |
+|---|---|
+| `succeeded` | `status == succeeded` |
+| `failed` | `status == failed` |
+| `blocked` | `status == blocked` (needs a human; not a defect) |
+| `aborted` | `status == aborted` (operator aborted the run) |
+| `running` | `status == running` **and** the run's worktree lock is held |
+| `interrupted` | `status == running` **and** no live lock — the process died without a terminal write (the V1(e) "still running" case) |
+
+`interrupted` is deliberately a distinct outcome rather than a hidden state: the operator
+asked for no separate "stale runs" view, and an interrupted run is the honest answer to
+"what is not running and not finished". It surfaces under failures, not under "active".
+
+### 3.2 Reason vocabulary (for non-`succeeded` outcomes)
+
+| Reason | Meaning |
+|---|---|
+| `gate-red` | a recorded `gate_outcomes` row is not `passed` |
+| `stage-error` | a stage failed (`status == failed`) with no more specific reason |
+| `author-blocked` | the task-prompt author reported `blocked:` (L1.3) |
+| `review-blocked` | terminal review verdict `Request changes`/`Blocked`, or M2's approve-with-blocking-findings |
+| `test-failed` | `implement`'s in-scope tester `Fail` verdict (Z10) |
+| `preflight-refused` | a preflight refusal (spec gap, base branch, missing PR, safety) |
+| `human-denied` | a human gate decision recorded `denied` |
+| `provider-error` | a stage's `stop_reason == "error"` or `errorMessage` (402, network) |
+| `no-output` | a stage exited 0 with no final text (U1) |
+| `interrupted` | derived as in §3.1 |
+| `aborted` | `status == aborted` |
+| `unknown` | nothing above matched |
+
+A documented, deterministic precedence resolves ambiguity (for example a `failed` run
+whose stage both produced no output and recorded a red gate is `gate-red`, because the
+gate verdict is the more actionable fact). The precedence table is the one part of the
+taxonomy the implementation task fixes and pins with tests rather than leaves open; the
+vocabulary above is fixed here.
+
+### 3.3 One vocabulary everywhere
+
+The same classifier drives three surfaces so they cannot drift:
+
+1. the presentation layer's `summary`/`failures` views;
+2. `aidw runs list` and `aidw runs show`, which replace the bare `status` word with
+   `outcome (reason)` for non-successes;
+3. the workflows' final status line, which names the same `reason` on a failure/block.
+
+This is a *presentation* change to existing output, not a state change: the strings on
+stdout change, the bytes of `state.json` do not. Existing tests that pin the old printed
+status lines are re-baselined exactly like any other prompt-fixed wording change, and the
+taxonomy lives in one module (a new `aidw/outcome.py`, or a sibling of `aidw/report.py`)
+so the three surfaces call one function.
+
+## 4. Storage: a derived index, not a new write path
+
+The index is SQLite at `<state root>/observability.db` — one database for the whole state
+root, so the CLI never swaps databases between repos and aggregation across repos is one
+query. It is a **cache over `state.json`**, and three rules keep it that way:
+
+- **The JSON is the source of truth.** `state.json` remains what `load`, `find_run`,
+  `resume` and the gates read. The index is populated only by a `sync` step that walks
+  `<state root>/*/runs/*/state.json` and upserts rows.
+- **Deleting the DB is always safe.** `aidw runs sync` rebuilds it. No workflow ever
+  reads or writes the DB, so there is no loss if it is removed or corrupted; a corrupt DB
+  is dropped and rebuilt, never repaired in place.
+- **One writer, WAL, and a sync lock.** Only `sync` writes. It takes a short exclusive
+  lock (the `aidw/lock.py` flock pattern) so two concurrent queries do not both rebuild,
+  and the DB opens in WAL mode so readers proceed while a writer is active.
+
+This is the answer to the question "should we store metrics in SQLite": yes, but as a
+derived index, *not* as a second write path the workflows commit to. Making the workflows
+write the DB directly would add a third writer alongside the workflow process and the
+`aidw gate run` subprocess (H0.1) and would have to reproduce the `state.json.lock` +
+temp-file + `os.replace` discipline for no correctness gain. Rejected.
+
+### 4.1 Sync semantics
+
+`sync` is idempotent and incremental:
+
+- it walks every `<repo-slug>` under the state root, recording `repos` rows;
+- for each run directory it reads `state.json`, classifies it (§3), computes totals (the
+  same `RunState.totals()` rule), and upserts the `runs`/`stages`/`gate_outcomes` rows;
+- a run directory whose `state.json` `mtime` is at or before the stored `last_sync_at`
+  is skipped, so the common "only today changed" case is cheap; `--full` forces a rescan;
+- rows for run directories that no longer exist are deleted (the index mirrors the tree);
+- `last_sync_at` is stored in a `meta` table.
+
+At the intended scale (roughly 10 runs/day across two or three repos, a handful of stages
+each) a full rescan is a few milliseconds of JSON parsing, so the incremental path is an
+optimization, not a correctness requirement. Query commands (`summary`, `stats`,
+`failures`) run `sync` first if the DB is missing or its `last_sync_at` is older than the
+newest `state.json` mtime, so the views are fresh without a manual step; `aidw runs sync`
+exists for explicit control and for scripts.
+
+## 5. Data model
+
+The index normalizes the run record into three tables plus a meta table. Derived columns
+(`outcome`, `reason`, `is_active`, the `*_tokens`/`cost`/`duration` totals on `runs`) are
+computed by the classifier and `RunState.totals()` during sync, never read back from a
+stale row as if they were facts.
+
+```text
+meta(key TEXT PRIMARY KEY, value TEXT)          -- schema version, state root, last_sync_at
+
+repos(slug TEXT PRIMARY KEY, root TEXT)
+
+runs(
+  repo_slug TEXT, run_id TEXT, workflow TEXT, created_at TEXT,
+  status TEXT, outcome TEXT, reason TEXT, is_active INTEGER,
+  branch TEXT, base TEXT, task_phase TEXT, task_epic TEXT, task_task TEXT,
+  pr_number INTEGER, toolkit_version TEXT, config_hash TEXT,
+  cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
+  cache_read INTEGER, duration_seconds REAL, started_at TEXT, ended_at TEXT,
+  PRIMARY KEY (repo_slug, run_id))
+
+stages(
+  repo_slug TEXT, run_id TEXT, name TEXT, agent TEXT, model TEXT,
+  status TEXT, exit_code INTEGER, stop_reason TEXT, attempts INTEGER,
+  started_at TEXT, ended_at TEXT, duration_seconds REAL,
+  cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
+  cache_read INTEGER, cache_write INTEGER, reasoning INTEGER,
+  tool_seconds REAL, generation_seconds REAL, error TEXT,
+  PRIMARY KEY (repo_slug, run_id, name))
+
+gate_outcomes(
+  repo_slug TEXT, run_id TEXT, key TEXT, command TEXT, tree TEXT, status TEXT,
+  stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,
+  PRIMARY KEY (repo_slug, run_id, key, tree, at))
+```
+
+`stage.model` is the stage's recorded `qualified_model` (§9.2), so "usage by model" is a
+`GROUP BY model` over `stages`. Days are UTC, derived from `runs.created_at` (the same
+UTC stamp the `run_id` carries, §9.1). There is no materialized daily table: at this scale
+the aggregates are `GROUP BY` queries over `runs`/`stages`, which stay fast and cannot go
+stale.
+
+## 6. Surfaces and packaging
+
+### 6.1 Packaging — one package, opt-in extras
+
+Everything ships in the existing `aidt` package under the single `aidw` dispatcher
+(decision F2). The core statistics commands add **no new hard dependency**. The only new
+optional dependency in the whole feature is `textual`, in a new
+`[project.optional-dependencies]` group, for the interactive TUI; the HTTP view uses the
+Python standard library (`http.server`) so it costs nothing to ship.
+
+This resolves the open "one artifact or two" question: one artifact, because F2 already
+committed the toolkit to a single dispatcher and splitting the presentation layer into a
+second installable would double the release, install and `doctor` surface for no benefit.
+The opt-in groups are the mechanism that keeps the core install minimal (the F1
+"packaging + pyyaml + typer, rich optional" decision) while still offering the richer
+surfaces.
+
+### 6.2 CLI (core, no new deps)
+
+```
+aidw runs summary                 # today's runs across all repos: counts by outcome,
+                                  # active runs, recent failures, today's cost
+aidw runs stats --by model|day|workflow
+                  [--metric cost|tokens|duration|all]   # default all
+                  [--since <date>] [--until <date>] [--repo <slug>]
+                  [--json]
+aidw runs failures [--reason <r>] [--since <date>] [--json]
+aidw runs sync [--full]
+```
+
+`aidw runs list` and `aidw runs show` also gain `--json`, and both switch to the §3
+taxonomy for their human output. `--json` emits a stable object with the same content as
+the text form (the `aidw run --list --json` precedent, Z30); nothing in the text form is
+invented that the JSON lacks.
+
+### 6.3 TUI (opt-in `textual`)
+
+`aidw dashboard` opens an interactive terminal view: a header of today's summary, a run
+table filtered live by repo/workflow/outcome/model/day, a cost-by-model and cost-by-day
+panel, and a keyboard shortcut that opens a selected run's details. It reads the index
+through the same query functions as the CLI, so there is one rendering of the data.
+
+### 6.4 HTTP view (stdlib, zero new deps)
+
+`aidw dashboard serve [--host 127.0.0.1|0.0.0.0] [--port 8000]` serves a read-only JSON
+API over the same query functions plus a single static page that renders summary, stats
+and failures in a browser. It binds `127.0.0.1` by default; `--host 0.0.0.0` is the
+explicit opt-in for access from another machine on the local network (the operator said
+they reach the machine via SSH or a local port, so loopback-by-default and LAN-opt-in are
+both needed).
+
+### 6.5 Interactive actions (later, explicitly read-only to start)
+
+The user wants interactive actions eventually, and named Phase 08 merge readiness and
+Phase 09 model evals as the places it becomes most useful. For v1 the surfaces are
+read-only: every view only reads the index and the recorded state. Interactive actions in
+a later phase are **invocations of existing commands, not new write paths** — "resume this
+run" renders and offers `aidw <workflow> ... --resume`, "open the PR" renders the recorded
+`pr.url`/`pr.number`, never a new authority. The `READ_ONLY_AGENTS` precedent is the
+model: a viewer does not get write tools until it earns them.
+
+## 7. Aggregations and views
+
+- **By model:** `SELECT model, SUM(cost_usd), SUM(total_tokens), SUM(duration_seconds) FROM stages GROUP BY model`, optionally per workflow and per day.
+- **By day:** `GROUP BY date(created_at)` over `runs` (run-scoped: runs, cost, failures) and over `stages` (stage-scoped: cost/tokens by model).
+- **By workflow:** `GROUP BY workflow` — the actionable "implement vs fix vs prompt" split.
+- **Trends:** the same groups over a `--since/--until` window, so cost-per-day and failure-rate-per-day are one query each.
+- **Failures:** `runs` filtered to non-`succeeded` outcomes, grouped by `reason`, with the failing stage/gate named from `stages`/`gate_outcomes`.
+- **Active runs:** `runs` with `is_active`, across every repo in the state root.
+
+All three metrics (cost, tokens, duration) are always available; `--metric` just selects
+which to print.
+
+## 8. Active runs and interruptions
+
+"Active" is derived, not stored, and it is correct against the one fact that cannot lie:
+the worktree lock. A run is active when `status == running` **and** its worktree lock is
+held. The lock is released on every exit path (§9.1), so a `running` record with no held
+lock is a process that died mid-run, and it is classified `interrupted` (§3.1). This is
+the same fact the workflows already use for the still-running guard (V1(e)); the
+presentation layer reuses it rather than inventing a process scan.
+
+Detecting "active across all repos" walks each repo's `locks/` directory and joins held
+locks to `running` records by the resolved worktree path. A `running` record that cannot
+be joined is `interrupted`. There is no separate stale-run view, matching the operator's
+request; interrupted runs appear in the failures view with reason `interrupted`.
+
+## 9. Failure behavior and lifecycle
+
+- **Missing DB:** query commands rebuild it (`sync`) and proceed; there is no state where
+  a fresh install cannot show data.
+- **Corrupt DB:** dropped and rebuilt; the JSON is untouched, so nothing is lost.
+- **A run's `state.json` unreadable or a schema mismatch:** `list_runs` already skips
+  unreadable records (`aidw/state.py`); `sync` does the same, so one damaged run directory
+  never blocks the index, matching the existing `list_runs`/`list_chains` contract.
+- **A run deleted from the tree:** its rows are dropped on the next `sync`.
+- **Concurrent `sync`:** the flock + WAL pair means readers never block and two rebuilds
+  serialize instead of corrupting.
+- **New toolkit versions:** the classifier runs over `RunState`, whose fields are
+  additive at `SCHEMA_VERSION` 1; a future field the classifier does not know simply does
+  not affect the derivation, and a future `SCHEMA_VERSION` bump is refused by `load`
+  exactly as today, which `sync` surfaces as a skipped run rather than a crash.
+- **State root inside a working tree (single-checkout):** the DB sits beside `state.json`
+  in the already-machine-local, already-ignored state root; it adds no new
+  write-outside-the-repo surface beyond the state root `aidw` already owns.
+
+## 10. Security, privacy, and operations
+
+- **Trust boundary:** the machine is the operator's own. The state root holds cost,
+  token, prompt-path, repo-root and PR data, all of which are already readable by the
+  operator; the presentation layer reads no more than the operator could already read.
+- **HTTP:** loopback by default, LAN only on explicit `--host 0.0.0.0`; no auth in v1
+  (documented), no TLS, read-only endpoints only. A later phase that adds actions must add
+  a listen-address guard before it adds any write surface.
+- **Sensitive data:** nothing is copied out of the state root; the index contains derived
+  numbers and the same strings `state.json` already carries. No secret is stored in the
+  DB that is not already in the state root.
+- **Limits:** at the stated scale the DB is small (a few hundred KB to low MB) and sync is
+  milliseconds; the one bounded resource is the sync walk, which is bounded by the number
+  of run directories and is skipped when the tree is unchanged. No rate limit, connection
+  budget or memory budget beyond that applies to a single-operator, single-machine tool.
+
+## 11. Acceptance criteria
+
+- `AC-1`: `aidw runs summary` on an empty state root prints a stable "no runs" form and exits 0; with runs present it prints today's outcome counts, active runs, recent failures and today's cost.
+- `AC-2`: `aidw runs stats --by model --metric cost` aggregates cost per model across every repo in the state root; `--by day` and `--by workflow` aggregate the same; `--json` emits the identical numbers.
+- `AC-3`: `aidw runs failures` groups non-success runs by taxonomy `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
+- `AC-4`: a `running` record with its worktree lock held is listed under "active"; the same record with the lock absent is classified `interrupted` and appears in failures, never under active.
+- `AC-5`: deleting `<state root>/observability.db` and re-running any query reproduces identical results; no `state.json` byte is ever modified by any command in this design.
+- `AC-6`: `aidw runs list`/`show` and the workflow final status line name the same `outcome (reason)` the summary views do, for the same run.
+- `AC-7`: `aidw dashboard serve` binds 127.0.0.1 by default, serves the JSON API and page, and refuses to bind `0.0.0.0` unless `--host 0.0.0.0` is given; all endpoints are read-only.
+- `AC-8`: no new hard dependency is added to the core package; `textual` is the only new optional dependency.
+
+## 12. Test approach
+
+All of this is provable without a real Pi model, per §15: the classifier is a pure
+function over `RunState`, and `sync` is a pure function over a fixture state tree.
+
+- The taxonomy (`INV`-level): unit tests over synthesized `RunState` fixtures for every
+  `outcome`/`reason` cell and every precedence tie, asserting `classify_run` is
+  deterministic and that no fixture mutates the source dict. `tests/test_outcome.py`.
+- The index: `sync` over a temp state tree (reusing the suite's `GIT_IDENTITY` and
+  temp-repo fixtures, `tests/conftest.py`), asserting rows, delete-on-rescan, skip-when-
+  unchanged, corrupt-DB rebuild, and one-damaged-run-does-not-block. `tests/test_observability.py`.
+- The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
+  `summary`/`stats`/`failures`/`sync` text and `--json` shapes, and the `runs list`/`show`
+  taxonomy wording.
+- The HTTP view: start the stdlib server on an ephemeral loopback port, assert the JSON
+  endpoints are read-only and that non-loopback binding is refused without the flag.
+  `tests/test_dashboard.py`.
+- The TUI: component-level tests over its query functions and rendering (no terminal
+  automation required for v1).
+- Doc drift: once agreed, the decision row and the `index.md`/`07-quality.md` citations
+  are pinned by the existing `tests/test_design_doc.py` / `tests/test_specs_layout.py`
+  conventions, exactly as Phase 08/09 do.
+
+## 13. Risks and tradeoffs
+
+- **A derived taxonomy can disagree with a field the operator reads raw.** Mitigation: the
+  views show `outcome (reason)` *and* the raw `status`, and the precedence is pinned by
+  tests, so the derivation is a named, auditable rule, never a guess.
+- **A cache can go stale.** Mitigation: staleness is detected by `mtime` and the DB is
+  delete-safe and rebuildable, so the worst case is a slow query, never a wrong answer
+  that cannot be corrected.
+- **A second storage format is a second thing to keep consistent.** Mitigation: the index
+  has one writer, mirrors the tree, and is never read by the workflows, so the blast
+  radius of a bug is the presentation layer alone.
+- **The taxonomy rewords existing output.** This is the one user-visible behavior change;
+  it is contained to printed strings and re-baselined tests, and it is the point of the
+  feature (one vocabulary everywhere).
+- **Textual and the web view are more surface to maintain.** Mitigation: both are opt-in,
+  both call the same query functions as the CLI, and the web view is stdlib-only.
+
+## 14. Open questions
+
+- **Web framework:** stdlib `http.server` + a static page is recommended (zero deps). If
+  richer interactivity or a realtime push is wanted later, FastAPI/uvicorn becomes a
+  second optional group. Does not block starting the CLI and index work.
+- **Interactive actions scope:** resume/open-PR are agreed as "later"; whether they are
+  "render the command and let the operator run it" (recommended) or "execute on a
+  keypress" is a decision for that later phase. Does not block v1.
+- **Precedence table exact ordering** (§3.2): fixed by the implementation task and pinned
+  by tests; the vocabulary is fixed here. Does not block the spec review.
+
+## 15. Out of scope
+
+- Multi-machine or team aggregation, and any sync of the state root or index between
+  machines.
+- Writing run data through the index; the workflows keep writing `state.json` only.
+- Authentication, authorization, TLS, or any internet-exposed serving.
+- Materialized/rollup tables, and any query planner work beyond plain `GROUP BY`.
+- Changes to `aidw`'s record schema (`SCHEMA_VERSION` stays 1) or to the `state.json`
+  writers.
+
+## 16. Phase breakdown
+
+Suggested epic order; each epic is a task or small set of tasks when this is scheduled.
+
+| Epic | Owner | Content |
+|---|---|---|
+| OB0 | This doc | Spec review, decision row, `index.md`/`07-quality.md` citations |
+| OB1 | `aidw/outcome.py` | The `classify_run` taxonomy and its tests |
+| OB2 | `aidw/observability.py` | The SQLite index, `sync`, and its tests |
+| OB3 | `aidw/cli.py`, `aidw/report.py` | `runs summary`/`stats`/`failures`/`sync`, `--json`, taxonomy in `list`/`show`/final status |
+| OB4 | optional `textual` | The `aidw dashboard` TUI |
+| OB5 | stdlib | `aidw dashboard serve` HTTP API + static page |
+| OB6 | later | Interactive actions, and first-class views over Phase 08 `assessments.jsonl` and Phase 09 eval results |

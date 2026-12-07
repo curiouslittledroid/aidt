@@ -59,6 +59,7 @@ so "the specs" is one place:
 | [`roadmap-format.md`](./roadmap-format.md) | The format contract `aidw/roadmap.py` accepts. |
 | [`merge-readiness.md`](./merge-readiness.md) | The **planned** merge-readiness assessment contract (§8.7, phase 08). |
 | [`model-evals.md`](./model-evals.md) | The **planned** model-effectiveness eval harness (§15.1, phase 09). |
+| [`run-observability.md`](./run-observability.md) | The **planned** run-observability presentation layer (phase 10, §17 Z84). |
 
 Everything else in `docs/` is process rather than specification: `migration/EXTRACTION.md` (the
 extraction plan of record and the source of the D/R decisions cited throughout),
