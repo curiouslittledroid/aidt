@@ -16,6 +16,13 @@ the read-only v1 boundary (§6.5). A task that needs one changed amends this doc
 the same PR and records the new decision in `docs/specs/08-decisions.md` §17 — it does not
 re-decide it locally.
 
+**Amended (10-OB1.1 preflight).** The four choices §3 deliberately left to the implementation
+task are now settled and written down here rather than re-decided in the code: the precedence
+order (§3.2), the per-reason `RunState` predicate for every reason (§3.2), the reservation of
+`preflight-refused` as a reason no `RunState` can currently carry (§3.2), and the `Outcome`
+container's shape (§3). The decision row is §17 **Z85**; the implementation task is OB1.1 in
+`docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -76,10 +83,16 @@ the review-loop verdict, gate outcomes — and the human has to assemble it.
 The taxonomy is a pure function
 
 ```text
-classify_run(state, *, lock_held) -> Outcome(outcome, reason)
+classify_run(state: RunState, *, lock_held: bool) -> Outcome
 ```
 
-computed at presentation time. It is **never written back into `state.json`**: the stored
+computed at presentation time. `Outcome` is a frozen dataclass of exactly two fields —
+`outcome: str` and `reason: str | None` — and `reason` is `None` for the `succeeded` and
+`running` outcomes, which carry no failure reason. Frozen rather than a `NamedTuple` or a
+`TypedDict` so the determinism/no-mutation property sweep can assert a returned value cannot
+be edited in place, and `None` rather than a `""` sentinel so "no failure reason" needs no
+special case in any reader (decision 4 of the OB1.1 preflight, `docs/specs/08-decisions.md`
+§17 Z85). It is **never written back into `state.json`**: the stored
 `status` values (`succeeded`/`failed`/`blocked`/`aborted`/`running`, §9.2) are unchanged,
 so the classification is reproducible from the record and there is no migration and no
 third writer. The index (§4) stores the *derived* `outcome`/`reason` columns as a cache,
@@ -102,26 +115,61 @@ asked for no separate "stale runs" view, and an interrupted run is the honest an
 
 ### 3.2 Reason vocabulary (for non-`succeeded` outcomes)
 
-| Reason | Meaning |
-|---|---|
-| `gate-red` | a recorded `gate_outcomes` row is not `passed` |
-| `stage-error` | a stage failed (`status == failed`) with no more specific reason |
-| `author-blocked` | the task-prompt author reported `blocked:` (L1.3) |
-| `review-blocked` | terminal review verdict `Request changes`/`Blocked`, or M2's approve-with-blocking-findings |
-| `test-failed` | `implement`'s in-scope tester `Fail` verdict (Z10) |
-| `preflight-refused` | a preflight refusal (spec gap, base branch, missing PR, safety) |
-| `human-denied` | a human gate decision recorded `denied` |
-| `provider-error` | a stage's `stop_reason == "error"` or `errorMessage` (402, network) |
-| `no-output` | a stage exited 0 with no final text (U1) |
-| `interrupted` | derived as in §3.1 |
-| `aborted` | `status == aborted` |
-| `unknown` | nothing above matched |
+`reason` is `None` exactly for the `succeeded` and `running` outcomes; every other outcome
+carries one reason from this closed set. The third column is the predicate over `RunState`,
+written down because three of the mappings are not the obvious reading of the "Meaning"
+column — `author-blocked` records no gate and leaves the author stage `succeeded`,
+`no-output` leaves its own stage `succeeded` while the run becomes `failed`, and
+`provider-error`'s wording used to name an `errorMessage` field `StageRecord` does not have —
+and a wrong predicate silently mislabels a run (decision 3 of the OB1.1 preflight,
+`docs/specs/08-decisions.md` §17 Z85).
 
-A documented, deterministic precedence resolves ambiguity (for example a `failed` run
-whose stage both produced no output and recorded a red gate is `gate-red`, because the
-gate verdict is the more actionable fact). The precedence table is the one part of the
-taxonomy the implementation task fixes and pins with tests rather than leaves open; the
-vocabulary above is fixed here.
+| Reason | Meaning | Predicate over `RunState` |
+|---|---|---|
+| `gate-red` | a recorded `gate_outcomes` row is not `passed` | any `gate_outcomes` row with `status != "passed"` |
+| `provider-error` | the provider failed the call (402, network, provider error) | any stage with `stop_reason == "error"`, or an `error` beginning `provider error:` — the runner folds the provider's `errorMessage` there, so no `errorMessage` field is read |
+| `no-output` | a stage exited 0 with no final text (U1) | any stage with `exit_code == 0`, `status == "succeeded"` and `artifacts.get("out") is None` |
+| `stage-error` | a stage failed (`status == failed`) with no more specific reason | `status == "failed"` with a stage whose `status == "failed"`, and none of the three more specific signals above |
+| `test-failed` | `implement`'s in-scope tester `Fail` verdict (Z10) | `status == "blocked"` and `pr.get("test_verdict") == "Fail"` |
+| `human-denied` | a human gate decision recorded `denied` | a `gates` entry with `decision == "denied"` and `mechanism != "review-loop"` |
+| `review-blocked` | terminal review verdict `Request changes`/`Blocked`, or M2's approve-with-blocking-findings | a `gates` entry with `decision == "denied"` and `mechanism == "review-loop"` |
+| `author-blocked` | the task-prompt author reported `blocked:` (L1.3) | `workflow == "prompt"`, `status == "blocked"`, no denied `gates` entry and no `test_verdict` key |
+| `preflight-refused` | a preflight refusal (spec gap, base branch, missing PR, safety) | **none — reserved**, see below |
+| `interrupted` | derived as in §3.1 | `status == "running"` with no live lock; the reason equals the outcome |
+| `aborted` | `status == aborted` | `status == "aborted"`; the reason equals the outcome |
+| `unknown` | nothing above matched | the fallback, and also where Z18's `spec-gap`/`unclassified` gate blocks land under this literal vocabulary |
+
+**`preflight-refused` is reserved, not reachable.** Every preflight refusal — a cited-spec
+gap (Z19: it "refuses exit 3 before `load_all`, branch setup and `create_run`, so a refused
+run leaves no run directory"), a stale base branch, a missing PR or worktree, and the safety
+refusals — happens before `create_run`, so no `state.json` and therefore no `RunState` exists
+for one; the shared ladder prints and exits without recording anything. `RunState` has no
+field a refusal could key on, and inventing one (a denied `gates` entry with a `preflight`
+mechanism, say) would be a representation no writer produces. The word stays in the closed
+vocabulary because the refusal is real to the operator and the eventual fix is to record
+refusals, not to drop the reason; until then `classify_run` never returns it, and the
+reachability test asserts exactly that rather than inventing a fixture no writer could make
+(decision 2 of the OB1.1 preflight, `docs/specs/08-decisions.md` §17 Z85).
+
+**Precedence.** The status-keyed reasons short-circuit first: `status == "aborted"` is
+`aborted`, and `status == "running"` is `running` with the lock held or `interrupted` without
+it, before any predicate is consulted. Otherwise a deterministic precedence resolves the
+ambiguity — for example a `failed` run whose stage both produced no output and recorded a red
+gate is `gate-red`, because the gate verdict is the more actionable fact — and the first
+matching rank wins, in exactly this order (decision 1 of the OB1.1 preflight,
+`docs/specs/08-decisions.md` §17 Z85):
+
+| Rank | Reason | Why here |
+|---|---|---|
+| 1 | `gate-red` | the gate verdict is the more actionable fact (the worked example above) |
+| 2 | `provider-error` | the most specific stage-level failure: the model never answered |
+| 3 | `no-output` | the stage "succeeded" and produced nothing (U1) |
+| 4 | `stage-error` | the failed branch's fallback, and its last rank |
+| 5 | `test-failed` | the blocked branch starts here: a recorded `Fail` verdict |
+| 6 | `human-denied` | a person's explicit refusal |
+| 7 | `review-blocked` | the review loop refused the work |
+| 8 | `author-blocked` | the author reported the blocker itself |
+| 9 | `unknown` | nothing matched |
 
 ### 3.3 One vocabulary everywhere
 
@@ -360,7 +408,9 @@ All of this is provable without a real Pi model, per §15: the classifier is a p
 function over `RunState`, and `sync` is a pure function over a fixture state tree.
 
 - The taxonomy (`INV`-level): unit tests over synthesized `RunState` fixtures for every
-  `outcome`/`reason` cell and every precedence tie, asserting `classify_run` is
+  `outcome`/`reason` cell and every precedence tie — eleven of the twelve reasons, because
+  `preflight-refused` is reserved and has no writer (§3.2), plus one assertion that the
+  reserved reason is unreachable from any fixture — asserting `classify_run` is
   deterministic and that no fixture mutates the source dict. `tests/test_outcome.py`.
 - The index: `sync` over a temp state tree (reusing the suite's `GIT_IDENTITY` and
   temp-repo fixtures, `tests/conftest.py`), asserting rows, delete-on-rescan, skip-when-
@@ -402,8 +452,9 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
 - **Interactive actions scope:** resume/open-PR are agreed as "later"; whether they are
   "render the command and let the operator run it" (recommended) or "execute on a
   keypress" is a decision for that later phase. Does not block v1.
-- **Precedence table exact ordering** (§3.2): fixed by the implementation task and pinned
-  by tests; the vocabulary is fixed here. Does not block the spec review.
+
+The precedence table (§3.2) is no longer open: 10-OB1.1's preflight fixed its exact ordering
+and the per-reason predicates, and `docs/specs/08-decisions.md` §17 Z85 records it.
 
 ## 15. Out of scope
 
