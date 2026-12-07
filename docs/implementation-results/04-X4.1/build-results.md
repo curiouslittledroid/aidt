@@ -3,7 +3,7 @@
 **Branch:** `04-X4.1`
 **Date:** 2026-12-07
 **Spec:** docs/specs/04-workflows.md §8.1, docs/specs/06-configuration.md §12.1, docs/specs/target-repo-config.md, docs/specs/chain-contract.md §5.4, docs/specs/workflow-stages.md, docs/specs/08-decisions.md §17 Z83
-**Pull request:** not opened (no `gh` push in this session)
+**Pull request:** [#267](https://github.com/curiouslittledroid/aidt/pull/267)
 
 ## Summary
 
