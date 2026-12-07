@@ -3,7 +3,7 @@
 **Branch:** `10-OB1.1`
 **Date:** 2026-12-07
 **Spec:** `docs/specs/run-observability.md` §3 (§3.1, §3.2), §12, §14; `docs/specs/05-run-state.md` §9.2; `docs/specs/08-decisions.md` §17 (Z84, Z85, Z86, Z87)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #271 — https://github.com/curiouslittledroid/aidt/pull/271
 
 ## Summary
 
