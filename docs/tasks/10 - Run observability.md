@@ -63,8 +63,9 @@ synonym.
 | Name | Value | Introduced by |
 |---|---|---|
 | Classifier | `aidw/outcome.py::classify_run(state, *, lock_held)` | OB1.1 |
+| Classifier result | `Outcome` — a frozen dataclass of `outcome` and `reason`, `reason` `None` for `succeeded`/`running` | OB1.1 |
 | Outcome vocabulary | `succeeded` `failed` `blocked` `aborted` `running` `interrupted` | OB1.1 |
-| Reason vocabulary | `gate-red` `stage-error` `author-blocked` `review-blocked` `test-failed` `preflight-refused` `human-denied` `provider-error` `no-output` `interrupted` `aborted` `unknown` | OB1.1 |
+| Reason vocabulary | `gate-red` `stage-error` `author-blocked` `review-blocked` `test-failed` `preflight-refused` (reserved: no writer records it, so no `RunState` carries it) `human-denied` `provider-error` `no-output` `interrupted` `aborted` `unknown` | OB1.1 |
 | Index module | `aidw/observability.py` (schema, `sync`, query functions) | OB2.1, OB2.2 |
 | Index file | `<state root>/observability.db` (one DB for the whole root) | OB2.1 |
 | Commands | `aidw runs summary|stats|failures|sync`; `aidw dashboard`; `aidw dashboard serve` | OB3.1, OB3.2, OB4.1, OB5.1 |
@@ -104,17 +105,24 @@ Two citation traps, worth stating once:
 
 - [ ] **OB1.1. Implement `classify_run`: outcome and reason, derived and deterministic** (docs/specs/05-run-state.md §9.2, docs/specs/08-decisions.md §17)
   - Done when: `aidw/outcome.py` exposes a pure `classify_run(state, *, lock_held)` returning
-    an `Outcome(outcome, reason)`; every outcome in `succeeded`/`failed`/`blocked`/`aborted`/
-    `running`/`interrupted` and every reason in the closed set is reachable from a synthesized
-    `RunState` fixture; the precedence table is deterministic and pinned; the classifier
-    mutates nothing and reads only `RunState` fields plus the `lock_held` argument; and the
-    new tests are green.
-  - Tests: `tests/test_outcome.py` — one case per outcome, one per reason, and one per
-    precedence tie; a property sweep asserting determinism and no mutation.
+    an `Outcome` — a frozen dataclass of `outcome` and `reason`, where `reason` is `None` for
+    `succeeded`/`running`; every outcome in `succeeded`/`failed`/`blocked`/`aborted`/
+    `running`/`interrupted` and every reason in the closed set except the reserved
+    `preflight-refused` is reachable from a synthesized `RunState` fixture, and
+    `preflight-refused` is asserted unreachable because no writer records it; the precedence
+    table and the per-reason predicates are the documented ones, deterministic and pinned;
+    the classifier mutates nothing and reads only `RunState` fields plus the `lock_held`
+    argument; and the new tests are green.
+  - Tests: `tests/test_outcome.py` — one case per outcome, one per reason (eleven; the
+    reserved `preflight-refused` gets an unreachability case instead), and one per precedence
+    tie; a property sweep asserting determinism and no mutation.
   - Deliverable: `aidw/outcome.py` plus its tests.
   - Notes: `interrupted` is `status == running` with `lock_held` false; `running` is
     `status == running` with `lock_held` true. The classifier never reads a DB and never
-    writes anything.
+    writes anything. The precedence order, the per-reason predicates and the reserved reason
+    are fixed in `run-observability.md`'s *Reason vocabulary* section and in
+    `docs/specs/08-decisions.md` §17 Z85 (this task's own preflight settled them): implement
+    them, never re-decide one locally.
 
 - [ ] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
   - Done when: `aidw runs list` and `aidw runs show` print `outcome (reason)` for

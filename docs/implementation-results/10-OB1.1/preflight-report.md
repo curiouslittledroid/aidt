@@ -144,18 +144,24 @@ Predicate table recommended under A:
 - decision 3 :: A — pins the non-obvious author-blocked/no-output/provider-error mappings so every other reason is reachable
 - decision 4 :: A — a frozen dataclass is immutable for the property sweep and None marks "no failure reason" unambiguously
 
+## Applied
+
+The four decisions are written into the design of record and the roadmap entry, not left in
+this report: `docs/specs/run-observability.md` §3 (the `Outcome` container), §3.2 (the reason
+predicates and the precedence order, and `preflight-refused` reserved), §12 (the reachability
+test covers eleven of the twelve reasons) and §14 (the precedence question is closed); the
+OB1.1 entry's `Done when`, `Tests` and `Notes` in `docs/tasks/10 - Run observability.md`; and
+one row, `docs/specs/08-decisions.md` §17 Z85, recording all four.
+
 ## Coverage
 
 - entry ::   - Done when: `aidw/outcome.py` exposes a pure `classify_run(state, *, lock_held)` returning⏎
-- decision 4 ::     an `Outcome(outcome, reason)`;
-- cited 08-decisions.md ::  every outcome in `succeeded`/`failed`/`blocked`/`aborted`/⏎
-- cited 08-decisions.md ::     `running`/`interrupted`
-- cited 08-decisions.md ::  and every reason in the closed set
-- decision 2 ::  is reachable from a synthesized⏎
-- decision 3 ::     `RunState` fixture;
-- decision 1 ::  the precedence table is deterministic and pinned;
-- entry ::  the classifier⏎
-- entry ::     mutates nothing
-- cited 05-run-state.md ::  and reads only `RunState` fields
-- cited 08-decisions.md ::  plus the `lock_held` argument; and the⏎
-- entry ::     new tests are green.
+- decision 4 ::     an `Outcome` — a frozen dataclass of `outcome` and `reason`, where `reason` is `None` for⏎
+- cited 08-decisions.md ::     `succeeded`/`running`; every outcome in `succeeded`/`failed`/`blocked`/`aborted`/⏎
+- cited 08-decisions.md ::     `running`/`interrupted` and every reason in the closed set except the reserved⏎
+- decision 2 ::     `preflight-refused` is reachable from a synthesized `RunState` fixture, and⏎
+- decision 2 ::     `preflight-refused` is asserted unreachable because no writer records it; the precedence⏎
+- decision 1 ::     table and the
+- decision 3 ::  per-reason predicates are the documented ones, deterministic and pinned;⏎
+- cited 05-run-state.md ::     the classifier mutates nothing and reads only `RunState` fields plus the `lock_held`⏎
+- entry ::     argument; and the new tests are green.
