@@ -310,7 +310,9 @@ def test_dry_run_renders_a_repo_declared_prompt_override(
     assert recorder.specs[1].explicit_prompt is None
 
 
-def test_dry_run_leaves_the_runs_tree_unchanged(tmp_path: Path, monkeypatch) -> None:
+def test_dry_run_leaves_the_runs_tree_unchanged(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
     """W1.2: planning does not mint a run or any stage artifacts."""
     control, prompt = _layout(tmp_path)
     _patch(monkeypatch)
@@ -321,6 +323,9 @@ def test_dry_run_leaves_the_runs_tree_unchanged(tmp_path: Path, monkeypatch) -> 
     )
 
     assert code == 0
+    # 10-OB1.2: no run record exists, so the plan keeps its own line and gains no
+    # `status:` line (W1.2/Z14).
+    assert "status:" not in capsys.readouterr().out
     runs_root = _runs_root(control)
     assert not runs_root.exists() or list(runs_root.iterdir()) == []
     assert not (control / "aidt" / "runs").exists()

@@ -42,7 +42,7 @@ from aidw import __version__, git, github, lock
 from aidw.config import AgentConfig, load_all
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.report import print_stage
+from aidw.report import final_status_line, print_stage
 from aidw.roadmap import RoadmapTask, find_task, load_tasks
 from aidw.runner import StageSpec, plan_stages, run_stage
 from aidw.state import (
@@ -234,6 +234,10 @@ def run(
     locked = _phase_lock(request, located)
     if isinstance(locked, _Stop):
         return locked.code
+    # docs/specs/run-observability.md §3.3 (Z88(c)): the final status line prints from the
+    # ``finally`` — one call site for every terminal exit this pipeline can take, from the
+    # state the terminal ``save(...)`` wrote. A ``--dry-run`` creates no run (Z14).
+    opened: _Opened | _Stop | None = None
     try:
         opened = _phase_open(request, preflight, located)
         if isinstance(opened, _Stop):
@@ -248,6 +252,8 @@ def run(
         return _phase_publish(opened)
     finally:
         locked.run_lock.release()
+        if isinstance(opened, _Opened) and not request.dry_run:
+            print(final_status_line(opened.state))
 
 
 # --------------------------------------------------------------------------- #

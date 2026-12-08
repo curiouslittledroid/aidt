@@ -114,7 +114,7 @@ from aidw.config import ERROR, WARNING, AgentConfig, Issue, format_issues, load_
 from aidw.gates import decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.report import empty_final_message_error, print_stage
+from aidw.report import empty_final_message_error, final_status_line, print_stage
 from aidw.runner import StageSpec, plan_stages, record_skipped, run_stage
 from aidw.state import (
     BLOCKED,
@@ -1095,6 +1095,10 @@ def run(
     locked = _phase_lock(request, located)
     if isinstance(locked, _Stop):
         return locked.code
+    # docs/specs/run-observability.md §3.3 (Z88(c)): the final status line prints from the
+    # ``finally`` — one call site for every terminal exit the loop can take, from the state
+    # the terminal ``save(...)`` wrote. A ``--dry-run`` creates no run (W1.2/Z14).
+    opened: _Opened | _Stop | None = None
     try:
         opened = _phase_open(request, preflight, located)
         if request.dry_run:
@@ -1109,6 +1113,8 @@ def run(
         return _phase_post_loop(loop)
     finally:
         locked.run_lock.release()
+        if isinstance(opened, _Opened) and not request.dry_run:
+            print(final_status_line(opened.state))
 
 
 def _phase_preflight(request: _Request) -> _Preflight | _Stop:

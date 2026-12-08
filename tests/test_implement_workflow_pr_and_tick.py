@@ -57,7 +57,7 @@ from implement_workflow_harness import (
 # --------------------------------------------------------------------------- #
 
 
-def test_full_run_succeeds_and_records_pr(tmp_path: Path, monkeypatch) -> None:
+def test_full_run_succeeds_and_records_pr(tmp_path: Path, monkeypatch, capsys) -> None:
     control, worktree, prompt = _located_layout(tmp_path)
     _patch(monkeypatch)
     monkeypatch.setattr(implement_workflow, "run_stage", _Recorder())
@@ -69,6 +69,12 @@ def test_full_run_succeeds_and_records_pr(tmp_path: Path, monkeypatch) -> None:
     )
 
     assert code == 0
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): the additive final status
+    # line, bare for `succeeded` — the existing `implement workflow complete` line is
+    # unchanged and precedes it.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: succeeded"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     runs = list(_runs_root(control).iterdir())
     state = implement_workflow.list_runs(_runs_root(control))[-1]
     assert state.status == SUCCEEDED
@@ -156,6 +162,11 @@ def test_an_in_scope_fail_withholds_the_pr_and_records_the_criteria(
     )
 
     assert code == 3
+    captured = capsys.readouterr()
+    # docs/specs/run-observability.md §3.3 (Z88(c)): a blocked run whose recorded tester
+    # verdict is `Fail` is §3.2's `test-failed`, not the generic fallback.
+    assert captured.out.splitlines()[-1] == "status: blocked (test-failed)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     # I6 never runs, so no PR is opened — and the approve gate was never even offered.
     assert "pr" not in recorder.names
     # The roadmap scopes the stop to I6: the tick still ran (and stays uncommitted).
@@ -167,7 +178,7 @@ def test_an_in_scope_fail_withholds_the_pr_and_records_the_criteria(
     assert state.pr["test_failing_criteria"] == ["AC-1", "AC-3"]
     assert [gate.name for gate in state.gates] == []
 
-    err = capsys.readouterr().err
+    err = captured.err
     assert "AC-1, AC-3" in err
     assert "--from test" in err
     assert "--resume" in err
@@ -393,7 +404,11 @@ def test_a_tick_that_edits_any_other_line_fails_the_stage(
     assert "pr" not in [
         stage.name for stage in state.stages
     ], "I6 must not run after a failed tick"
-    assert "stage update-roadmap failed" in capsys.readouterr().err
+    failed = capsys.readouterr()
+    assert "stage update-roadmap failed" in failed.err
+    # docs/specs/run-observability.md §3.3 (Z88(c)): a failed stage on exit 1.
+    assert failed.out.splitlines()[-1] == "status: failed (stage-error)"
+    assert sum(line.startswith("status: ") for line in failed.out.splitlines()) == 1
 
 
 def test_zero_matching_roadmap_entries_refuses_before_the_stage(

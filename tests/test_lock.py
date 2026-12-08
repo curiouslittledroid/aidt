@@ -24,6 +24,7 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 from contextlib import contextmanager
@@ -375,3 +376,131 @@ def test_a_refusal_creates_no_run_state(tmp_path: Path) -> None:
     assert sorted(path.name for path in (state_root / "locks").iterdir()) == [
         lock.lock_filename(a)
     ]
+
+
+# ---------------------------------------------------------------------------
+# The read-only probe `aidw runs list`/`show` call (10-OB1.2, run-observability §3.3/§8)
+# ---------------------------------------------------------------------------
+
+#: Pinned property-test parameters for the probe (AGENTS.md: explicit seed and run count).
+IS_HELD_PROPERTY_SEED = 20_270_106
+IS_HELD_PROPERTY_RUNS = 48
+
+
+def test_is_held_is_false_for_an_absent_lock_and_creates_nothing(tmp_path: Path) -> None:
+    """§3.3/Z88(b): no lock file means no holder — and the probe must not make one.
+
+    ``acquire`` uses ``O_CREAT``, so a probe spelled that way would make ``runs list`` a
+    writer (docs/specs/run-observability.md §2, §6.5). The whole tree is snapshotted, so a
+    state root, a locks directory or a lock file appearing fails this test.
+    """
+    _bare, control = _make_bare_with_control(tmp_path)
+    a = _add_worktree(control, "task-a")
+    state_root = tmp_path / "state"
+    before = _snapshot(tmp_path)
+
+    assert lock.is_held(state_root, a) is False
+
+    assert _snapshot(tmp_path) == before
+    assert not state_root.exists()
+    assert not lock.lock_path(state_root, a).exists()
+
+
+def test_is_held_answers_false_for_an_existing_but_unheld_lock_file(
+    tmp_path: Path,
+) -> None:
+    """A leftover lock file is not a holder: ``flock`` is the only truth (E2.7, §3.10)."""
+    _bare, control = _make_bare_with_control(tmp_path)
+    a = _add_worktree(control, "task-a")
+    state_root = tmp_path / "state"
+
+    with lock.acquire(state_root, a):
+        pass
+    path = lock.lock_path(state_root, a)
+    written = path.read_bytes()
+    before = _snapshot(tmp_path)
+
+    assert path.exists()
+    assert lock.is_held(state_root, a) is False
+    # The probe neither truncates the file (which would drop the recorded pid) nor writes.
+    assert path.read_bytes() == written
+    assert _snapshot(tmp_path) == before
+
+
+def test_is_held_reports_a_lock_held_in_this_process_without_taking_it(
+    tmp_path: Path,
+) -> None:
+    """Held → ``True``, and the holder still holds it afterwards."""
+    _bare, control = _make_bare_with_control(tmp_path)
+    a = _add_worktree(control, "task-a")
+    state_root = tmp_path / "state"
+
+    guard = lock.acquire(state_root, a)
+    try:
+        held_bytes = guard.path.read_bytes()
+
+        assert lock.is_held(state_root, a) is True
+        assert lock.is_held(state_root, a) is True  # idempotent, still read-only
+
+        # The probe took nothing: the RunLock is still a holder and a second acquire is
+        # still refused (a probe that released the lock would let this succeed).
+        assert guard.held
+        assert guard.path.read_bytes() == held_bytes
+        with pytest.raises(lock.LockHeldError):
+            lock.acquire(state_root, a)
+    finally:
+        guard.release()
+
+    assert lock.is_held(state_root, a) is False
+
+
+def test_is_held_sees_a_holder_in_another_process(tmp_path: Path) -> None:
+    """The fact a record cannot hold: a live peer process, not a file on disk (§8)."""
+    _bare, control = _make_bare_with_control(tmp_path)
+    a = _add_worktree(control, "task-a")
+    state_root = tmp_path / "state"
+
+    with _holder(state_root, a):
+        assert lock.is_held(state_root, a) is True
+
+    # The holder's death released the lock with no stale marker to clean up.
+    assert lock.is_held(state_root, a) is False
+
+
+def test_is_held_property_is_a_read_only_probe() -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated worktree paths.
+
+    For every sample: the probe answers ``False`` with no lock file present, answers the
+    same twice, mutates nothing, and creates nothing anywhere — then, once a real
+    ``acquire`` holds it, answers ``True`` without taking the lock from its holder and
+    answers ``False`` again after the release. ``_snapshot`` of the worktree and of the
+    state root's parent is compared, so an ``O_CREAT`` probe or a truncation fails here.
+    """
+    rng = random.Random(IS_HELD_PROPERTY_SEED)
+    with tempfile.TemporaryDirectory() as root_text:
+        root = Path(root_text)
+        state_root = root / "state"
+        for case in range(IS_HELD_PROPERTY_RUNS):
+            # A generated name may start with a separator, which would make the path
+            # absolute; the alphabet's interior separators are the point, so only the
+            # leading/trailing ones are trimmed.
+            name = "".join(
+                rng.choice(_PROPERTY_ALPHABET) for _ in range(rng.randint(1, 24))
+            ).strip("/")
+            worktree = root / "worktrees" / (name or "worktree")
+            worktree.mkdir(parents=True, exist_ok=True)
+            before = _snapshot(root)
+
+            assert lock.is_held(state_root, worktree) is False, case
+            assert lock.is_held(state_root, worktree) is False, case
+            assert _snapshot(root) == before, case
+
+            guard = lock.acquire(state_root, worktree)
+            try:
+                assert lock.is_held(state_root, worktree) is True, case
+                assert guard.held, case
+            finally:
+                guard.release()
+            assert lock.is_held(state_root, worktree) is False, case
+            # Nothing was ever written into the worktree itself (§3.1).
+            assert _snapshot(worktree) == set(), case

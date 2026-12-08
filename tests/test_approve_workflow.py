@@ -254,7 +254,10 @@ def test_dry_run_without_gh_still_plans_and_warns_only_on_selection(
 
     assert code == 0
     assert stages.names == ["approve-review-followups"]
-    assert "child:  unknown (`gh` not found)" in capsys.readouterr().out
+    planned = capsys.readouterr().out
+    assert "child:  unknown (`gh` not found)" in planned
+    # 10-OB1.2: a plan creates no run record, so it gains no `status:` line (W1.2).
+    assert "status:" not in planned
     runs_root = _runs_root(tmp_path)
     assert not runs_root.exists() or list(runs_root.iterdir()) == []
 
@@ -289,6 +292,15 @@ def test_terminal_status_and_gate_are_saved_before_return(
 
     assert code == expected_code
     captured = capsys.readouterr()
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): one new `status:` line on
+    # every terminal exit, additive to the lines each shape already printed — which stay
+    # exactly as they were (`approve-followups complete` below).
+    assert captured.out.splitlines()[-1] == {
+        "success": "status: succeeded",
+        "stage-failure": "status: failed (stage-error)",
+        "gate-denied": "status: blocked (human-denied)",
+    }[scenario]
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     if scenario == "success":
         assert "run:    " in captured.out
         assert "pr:     #7" in captured.out

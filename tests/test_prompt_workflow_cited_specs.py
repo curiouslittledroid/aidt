@@ -516,6 +516,9 @@ def test_g12_dry_run_reports_the_gaps_and_still_plans(
     assert "branch-setup (planned): worktree add -b 03-E4.1" in out
     assert "stage:  task-prompt" in out
     assert "dry-run complete; Pi not invoked" in out
+    # 10-OB1.2: a plan creates no run record (W1.2/Z14), so it gains no `status:` line —
+    # there is no state to classify and nothing was written.
+    assert "status:" not in out
     assert not _runs_root(tmp_path).exists()
     assert not _task_worktree(tmp_path).exists()
     assert not (tmp_path / "docs" / "implementation-results" / "03-E4.1" / "03-E4.1-prompt.md").exists()

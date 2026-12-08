@@ -171,6 +171,8 @@ def test_missing_pr_head_worktree_dry_run_plans_the_command(
     )
     assert f"branch-setup (planned): {command}" in out
     assert "branch: 03-E4.1" in out
+    # 10-OB1.2: a plan creates no run record, so it gains no `status:` line (W1.2/Z14).
+    assert "status:" not in out
     # No worktree to plan in: the F-rounds fall back to the control root, still exit 0.
     assert stages.repo_roots and all(root == control for root in stages.repo_roots)
 

@@ -144,6 +144,47 @@ class RunLock:
         return f"RunLock({str(self.worktree)!r}, {state})"
 
 
+def is_held(state_root: Path, worktree: Path) -> bool:
+    """Whether ``worktree``'s run lock is **currently held** — a read-only probe.
+
+    ``aidw runs list``/``show`` need this one fact to tell a live ``running`` record from an
+    interrupted one (docs/specs/run-observability.md §3.3, §8; Z88(b)): both are
+    ``status == running`` in ``state.json`` and only the flock says whether the process is
+    alive. The read path must stay lock-free (``list_runs``/``find_run`` perform no lock
+    I/O), so this probe never calls :func:`acquire` — which would raise
+    :class:`LockHeldError` for a live run and *take* the lock for a dead one — and never
+    creates or truncates a lock file: it opens the existing file ``O_RDONLY`` and answers
+    ``False`` when there is no file to open.
+
+    ``flock`` has no portable "who holds this?" query, so observing it means attempting the
+    lock: a non-blocking exclusive attempt on a fresh descriptor answers ``BlockingIOError``
+    exactly when another description holds the lock, and is immediately released otherwise.
+    The window is the two syscalls below and no :class:`RunLock` is ever returned, so a probe
+    can never be mistaken for a holder; the lock file is left exactly as it was (a lock file
+    is never unlinked, §3.10).
+
+    Only ``succeeded``/``running``/``failed``/``blocked``/``aborted`` records are classified
+    with this answer and only ``running`` ones are probed at all, so the default for an
+    absent lock file (``False``) is the honest one either way.
+    """
+    try:
+        fd = os.open(lock_path(state_root, worktree), os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        # No lock file (or nothing readable at that path) means no live holder. A probe is a
+        # query, so an unreadable lock path must not fail `runs list`; and because it never
+        # creates the file, an absent one stays absent (§3.3's read-only contract).
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def acquire(state_root: Path, worktree: Path) -> RunLock:
     """Take the exclusive, non-blocking run lock for ``worktree``.
 

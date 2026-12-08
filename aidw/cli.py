@@ -25,6 +25,7 @@ from aidw import (
     __version__,
     git,
     inventory,
+    lock as lock_mod,
     pi as pi_mod,
     runner as runner_mod,
     state as state_mod,
@@ -46,6 +47,7 @@ from aidw.doctor import run_doctor
 from aidw.gates import GateDefault
 from aidw.layout import LayoutError, check_layout
 from aidw.log import NullLogger, RunLogger
+from aidw.outcome import Outcome, classify_run
 from aidw.paths import (
     PROVENANCE_ABSENT,
     RUN_ID_ENV_VAR,
@@ -65,6 +67,7 @@ from aidw.roadmap import (
     validate_tasks,
 )
 from aidw.report import (
+    outcome_line,
     rel_to,
     stage_lines,
     throughput,
@@ -1690,6 +1693,21 @@ def exec_stage(
         raise typer.Exit(EXIT_STAGE_FAILURE)
 
 
+def _run_outcome(record: state_mod.RunState, state_root: Path) -> Outcome:
+    """The record's §3.3 outcome, with ``lock_held`` read from the read-only probe.
+
+    Only a ``running`` record needs the lock fact — it is what separates §3.1's `running`
+    from `interrupted` — so only a ``running`` record is probed; every other record
+    classifies with ``lock_held=False``, which no reason predicate reads (Z88(b)). The probe
+    itself never takes the lock (``aidw.lock.is_held``), so ``runs list``/``show`` stay
+    read-only commands (docs/specs/run-observability.md §2, §6.5).
+    """
+    lock_held = record.status == state_mod.RUNNING and lock_mod.is_held(
+        state_root, Path(record.repo_root)
+    )
+    return classify_run(record, lock_held=lock_held)
+
+
 @_command()
 def runs(
     action: str = typer.Argument("list", help="list | show | resume"),
@@ -1713,9 +1731,10 @@ def runs(
             return
         for item in states:
             branch = item.git.get("branch") or "-"
-            typer.echo(
-                f"{item.run_id}  {item.workflow}  {item.status}  {branch}"
-            )
+            # §3.3: the taxonomy in place of the bare `status` word — one formatter, so
+            # `list`, `show` and the workflows' final line cannot drift (Z88(a)).
+            outcome = outcome_line(_run_outcome(item, workspace.state_root))
+            typer.echo(f"{item.run_id}  {item.workflow}  {outcome}  {branch}")
         return
 
     if action == "show":
@@ -1728,7 +1747,7 @@ def runs(
             raise typer.Exit(EXIT_USAGE)
         typer.echo(f"run:      {loaded.run_id}")
         typer.echo(f"workflow: {loaded.workflow}")
-        typer.echo(f"status:   {loaded.status}")
+        typer.echo(f"status:   {outcome_line(_run_outcome(loaded, workspace.state_root))}")
         typer.echo(f"branch:   {loaded.git.get('branch') or '-'}")
         run_directory = state_mod.run_dir(runs_root, loaded.run_id)
         for stage in loaded.stages:

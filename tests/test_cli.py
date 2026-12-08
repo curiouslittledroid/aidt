@@ -14,7 +14,7 @@ import pytest
 
 from typer.testing import CliRunner
 
-from aidw import __version__, github, inventory
+from aidw import __version__, github, inventory, lock
 from aidw.config import ERROR, Issue
 from aidw import state as state_mod
 from aidw.chain_registry import ChainDefinition, ChainFieldError, ChainInput
@@ -1273,6 +1273,134 @@ def test_runs_show_recovers_tool_time_from_an_old_stage_log(tmp_path: Path) -> N
     assert shown.exit_code == 0
     assert "timing: ai=50s tools=50s" in shown.stdout
     assert "tools:  read=42s bash=8s" in shown.stdout
+
+
+# --------------------------------------------------------------------------- #
+# `runs list`/`show` use the §3 taxonomy (10-OB1.2, run-observability §3.3, §11 AC-6, Z88)
+# --------------------------------------------------------------------------- #
+
+
+#: §3.3's literal rendering, §3.1/§3.2's outcome→reason mapping: what `runs list`/`show`
+#: must print for each recorded status. The two reason-less outcomes are bare and the two
+#: equal-word reasons keep their parenthetical (Z88(a)).
+TAXONOMY_CASES = (
+    (state_mod.SUCCEEDED, None, "succeeded"),
+    (state_mod.FAILED, "gate-red", "failed (gate-red)"),
+    (state_mod.ABORTED, "aborted", "aborted (aborted)"),
+    (state_mod.RUNNING, "interrupted", "interrupted (interrupted)"),
+)
+
+
+def _record_status(
+    runs_root: Path, repo: Path, workflow: str, *, status: str, red_gate: bool = False
+) -> state_mod.RunState:
+    """Create a run and record ``status`` (and, for one case, a red gate outcome)."""
+    created = state_mod.create_run(
+        runs_root, repo, workflow, label=f"10-OB1.2-{workflow}", branch="10-OB1.2"
+    )
+    if red_gate:
+        created.gate_outcomes.append(
+            state_mod.GateOutcome(
+                key="suite",
+                command=["uv", "run", "--frozen", "pytest"],
+                tree="tree-abc",
+                status=state_mod.GATE_FAILED,
+                stage="record",
+                at="2027-01-06T09:00:00Z",
+                exit_code=1,
+            )
+        )
+    created.status = status
+    state_mod.save(runs_root / created.run_id, created)
+    return created
+
+
+@pytest.mark.parametrize(("status", "reason", "rendered"), TAXONOMY_CASES)
+def test_runs_list_and_show_print_the_outcome_taxonomy(
+    tmp_path: Path, status: str, reason: str | None, rendered: str
+) -> None:
+    """AC-6: both commands print ``outcome (reason)`` in place of the bare status word.
+
+    ``reason`` is asserted through the rendering itself: a ``failed`` record with a red gate
+    outcome is ``gate-red`` by §3.2, ``aborted`` carries its own word as the reason, and a
+    ``running`` record with no live lock is the interruption (§3.1) — never a bare
+    ``running`` for a process that is gone.
+    """
+    _init_repo(tmp_path)
+    runs_root = _runs_root(tmp_path)
+    created = _record_status(
+        runs_root, tmp_path, "implement", status=status, red_gate=reason == "gate-red"
+    )
+
+    listed = runner.invoke(app, ["--repo", str(tmp_path), "runs", "list"])
+    assert listed.exit_code == 0, listed.output
+    # The rendering is one column value: `outcome (reason)` is the field, not two words.
+    assert f"{created.run_id}  implement  {rendered}  10-OB1.2" in listed.stdout
+    # Where the taxonomy differs from the stored word, the bare word is gone.
+    if rendered != status:
+        assert f"  {status}  " not in listed.stdout
+
+    shown = runner.invoke(app, ["--repo", str(tmp_path), "runs", "show", created.run_id])
+    assert shown.exit_code == 0, shown.output
+    assert f"status:   {rendered}" in shown.stdout
+
+
+def test_runs_list_and_show_tell_a_live_running_run_from_an_interrupted_one(
+    tmp_path: Path,
+) -> None:
+    """§3.3/Z88(b): ``lock_held`` comes from the read-only probe, so both halves read right.
+
+    A literal ``always False`` probe would mislabel the live run as ``interrupted`` and a
+    literal ``always True`` one would mislabel the dead run as ``running`` (§8); only the
+    real flock tells them apart.
+    """
+    _init_repo(tmp_path)
+    runs_root = _runs_root(tmp_path)
+    created = _record_status(runs_root, tmp_path, "implement", status=state_mod.RUNNING)
+    state_root = runs_root.parent
+
+    with lock.acquire(state_root, tmp_path):
+        live = runner.invoke(app, ["--repo", str(tmp_path), "runs", "list"])
+        assert live.exit_code == 0, live.output
+        assert f"{created.run_id}  implement  running" in live.stdout
+        live_show = runner.invoke(
+            app, ["--repo", str(tmp_path), "runs", "show", created.run_id]
+        )
+        assert "status:   running" in live_show.stdout
+
+    # The lock is released: the workflow that wrote this record is gone (§3.1).
+    dead = runner.invoke(app, ["--repo", str(tmp_path), "runs", "list"])
+    assert dead.exit_code == 0, dead.output
+    assert f"{created.run_id}  implement  interrupted (interrupted)" in dead.stdout
+    dead_show = runner.invoke(app, ["--repo", str(tmp_path), "runs", "show", created.run_id])
+    assert "status:   interrupted (interrupted)" in dead_show.stdout
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    """Every file's bytes under ``root`` — the write detector for a read-only command."""
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_runs_list_and_show_write_nothing(tmp_path: Path) -> None:
+    """§2/§6.5: naming a run is read-only — no ``state.json`` byte and no lock file moves."""
+    _init_repo(tmp_path)
+    runs_root = _runs_root(tmp_path)
+    live = _record_status(runs_root, tmp_path, "implement", status=state_mod.RUNNING)
+    _record_status(runs_root, tmp_path, "review", status=state_mod.FAILED, red_gate=True)
+    state_root = runs_root.parent
+    before = _tree_bytes(state_root)
+
+    assert runner.invoke(app, ["--repo", str(tmp_path), "runs", "list"]).exit_code == 0
+    shown = runner.invoke(app, ["--repo", str(tmp_path), "runs", "show", live.run_id])
+    assert shown.exit_code == 0
+
+    assert _tree_bytes(state_root) == before
+    # A probed record's lock file is never created by the probe (O_CREAT would be a write).
+    assert not lock.lock_path(state_root, tmp_path).exists()
 
 
 def test_exec_dry_run_creates_no_run_and_prints_no_rendered_path(tmp_path: Path) -> None:

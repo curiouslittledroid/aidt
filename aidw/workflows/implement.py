@@ -154,7 +154,7 @@ from aidw.config import ERROR, WARNING, AgentConfig, format_issues, load_all
 from aidw.gates import decide
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.report import print_stage
+from aidw.report import final_status_line, print_stage
 from aidw.runner import StageSpec, plan_stages, record_skipped, run_stage
 from aidw.state import (
     BLOCKED,
@@ -1277,6 +1277,11 @@ def run(
     locked = _phase_lock(request, located)
     if isinstance(locked, _Stop):
         return locked.code
+    # docs/specs/run-observability.md §3.3 (Z88(c)): one ``status: <outcome> (<reason>)`` line
+    # on every terminal exit, printed from the ``finally`` because the driver has several
+    # ``return`` paths. ``planned.state`` is the object the terminal ``save(...)`` wrote; it is
+    # a ``_Stop`` when a phase stopped before one, and a ``--dry-run`` creates no run (W1.2/Z14).
+    planned: _Planned | _Stop | None = None
     try:
         planned = _phase_plan(request, preflight, located)
         if isinstance(planned, _Stop):
@@ -1293,6 +1298,8 @@ def run(
         return _phase_record(planned)
     finally:
         locked.run_lock.release()
+        if isinstance(planned, _Planned) and not request.dry_run:
+            print(final_status_line(planned.state))
 
 
 def _phase_preflight(request: _Request) -> _Preflight | _Stop:

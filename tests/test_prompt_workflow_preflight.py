@@ -196,8 +196,13 @@ def test_preflight_equal_base_proceeds_silently(
     )
 
     assert code == 0
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert err == ""
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): the additive final status
+    # line, bare because a converged run's outcome carries no reason.
+    assert captured.out.splitlines()[-1] == "status: succeeded"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
 
 
 def test_preflight_behind_refuses_before_writing(
@@ -761,8 +766,14 @@ def test_l13_blocked_report_ends_the_run_without_authoring(
     assert author is not None and author.status == state.SUCCEEDED
 
     assert "Design 09 §5.2 is absent" in _run_log(tmp_path, latest.run_id)
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert "Design 09 §5.2 is absent" in err
+    # docs/specs/run-observability.md §3.3 (Z88(c)): the author reported the block itself,
+    # so §3.2 classifies it `author-blocked` (the run is blocked, the stage succeeded).
+    assert captured.out.splitlines()[-1] == "status: blocked (author-blocked)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
+
     worktree = _task_worktree(tmp_path)
     # The worktree Python created is reported unconditionally and kept; nothing was
     # committed or written under the author's directory.
@@ -1471,7 +1482,12 @@ def test_a_real_run_starts_at_task_prompt_with_a_pi_valid_session_id(
     )
 
     assert code == 1
-    assert "task-prompt stage failed" in capsys.readouterr().err
+    failed = capsys.readouterr()
+    assert "task-prompt stage failed" in failed.err
+    # docs/specs/run-observability.md §3.3 (Z88(c)): a failed stage on the author's exit 1,
+    # so §3.2's `stage-error` rank applies to the terminal state.
+    assert failed.out.splitlines()[-1] == "status: failed (stage-error)"
+    assert sum(line.startswith("status: ") for line in failed.out.splitlines()) == 1
     argv = captured["argv"]
     session = argv[argv.index("--session-id") + 1]
     # `session_id` is `aidw-<run id>-<agent>-<stage>`: this is the author, first.

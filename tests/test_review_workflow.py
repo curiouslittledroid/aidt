@@ -223,7 +223,10 @@ def test_review_driver_contract_and_phase_shape() -> None:
         "_phase_publish",
     )
     assert all(ast.get_docstring(functions[name]) for name in phases)
-    assert functions["run"].end_lineno - functions["run"].lineno + 1 <= 60
+    # Re-baselined 60 -> 65 by 10-OB1.2: docs/specs/run-observability.md §3.3 (Z88(c)) puts
+    # the run's final `status:` line at the driver's one exit edge, so this `finally` reports
+    # it for the success return and every phase `_Stop` alike.
+    assert functions["run"].end_lineno - functions["run"].lineno + 1 <= 65
     assert all(
         functions[name].end_lineno - functions[name].lineno + 1 <= 80
         for name in phases
@@ -447,12 +450,15 @@ def test_dry_run_plans_both_stages(worktree_repo, monkeypatch, capsys) -> None:
     planned_manifest = f"{PLANNED_RUN_DIR_TEXT}/artifacts/review-manifest.json"
     assert f"manifest: {planned_manifest}" in out
     assert "publisher argv: " in out and planned_manifest in out
+    # 10-OB1.2: no run record exists, so the dry run keeps its own line and gains no
+    # `status:` line (W1.2/Z14).
+    assert "status:" not in out
     _no_run_state(worktree_repo.control)
     # `<run dir>` is relative, so a stray write would land in the working tree, not `runs/`.
     assert not Path(PLANNED_RUN_DIR_TEXT).exists()
 
 
-def test_blocked_does_not_publish(worktree_repo, monkeypatch) -> None:
+def test_blocked_does_not_publish(worktree_repo, monkeypatch, capsys) -> None:
     _patch(monkeypatch)
     stages = _FakeStages(BLOCKED_REVIEW)
     monkeypatch.setattr(review_workflow, "run_stage", stages)
@@ -460,6 +466,12 @@ def test_blocked_does_not_publish(worktree_repo, monkeypatch) -> None:
     code = review_workflow.run(pr=7, **_roots(worktree_repo.control))
 
     assert code == 3
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): the additive final status
+    # line. A blocked review records no gate and no verdict reason §3.2 names, so the
+    # taxonomy's own fallback is the honest answer — never an invented reason.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: blocked (unknown)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     assert "review-findings-to-github" not in stages.names
     directory = next(_runs_root(worktree_repo.control).iterdir())
     recorded = json.loads(
@@ -485,7 +497,7 @@ def test_approved_without_findings_stops(worktree_repo, monkeypatch) -> None:
     assert recorded["pr"][review_workflow.PR_FOLLOWUPS] is False
 
 
-def test_request_changes_publishes_and_records(worktree_repo, monkeypatch) -> None:
+def test_request_changes_publishes_and_records(worktree_repo, monkeypatch, capsys) -> None:
     _patch(monkeypatch)
     stages = _FakeStages(FINDINGS_REVIEW)
     monkeypatch.setattr(review_workflow, "run_stage", stages)
@@ -493,6 +505,10 @@ def test_request_changes_publishes_and_records(worktree_repo, monkeypatch) -> No
     code = review_workflow.run(pr=7, **_roots(worktree_repo.control))
 
     assert code == 0
+    # docs/specs/run-observability.md §3.3 (Z88(c)): bare for `succeeded`.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: succeeded"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     assert stages.names == ["code-review", "review-findings-to-github"]
     directory = next(_runs_root(worktree_repo.control).iterdir())
     manifest = json.loads(
@@ -527,7 +543,7 @@ def test_the_publisher_is_told_an_absolute_manifest_path(
 
 
 def test_a_publisher_that_publishes_nothing_fails_the_review(
-    worktree_repo, monkeypatch
+    worktree_repo, monkeypatch, capsys
 ) -> None:
     """A silent non-publication must never be recorded as ``followups_published``.
 
@@ -550,6 +566,11 @@ def test_a_publisher_that_publishes_nothing_fails_the_review(
     code = review_workflow.run(pr=7, **_roots(worktree_repo.control))
 
     assert code == 1
+    # docs/specs/run-observability.md §3.3 (Z88(c)): R2's postcondition failing is a stage
+    # failure, so §3.2 ranks it `stage-error`.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: failed (stage-error)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     directory = next(_runs_root(worktree_repo.control).iterdir())
     recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
     assert recorded["status"] == FAILED

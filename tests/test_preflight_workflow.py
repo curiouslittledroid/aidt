@@ -460,6 +460,10 @@ def test_a_fresh_run_creates_the_preflight_branch_and_writes_only_the_report(
 
     assert _run(control) == 0
     out = capsys.readouterr().out
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): the additive final status
+    # line, beside the `preflight complete` pin below it.
+    assert out.splitlines()[-1] == "status: succeeded"
+    assert sum(line.startswith("status: ") for line in out.splitlines()) == 1
     worktree = _worktree(control)
     assert worktree.name == BRANCH
     assert (worktree / REPORT_REL).read_text(encoding="utf-8") == _report()
@@ -597,7 +601,12 @@ def test_an_unrelated_dirty_path_is_refused_exit_3_and_commits_nothing(
     _patch(monkeypatch, stage=stage)
 
     assert _run(control) == 3
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
+    # A non-READY/unowned-path exit records the run `blocked` and names no reason from
+    # §3.2's closed set, so the taxonomy's fallback is `unknown` — never an invented one.
+    assert captured.out.splitlines()[-1] == "status: blocked (unknown)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     assert "stray.txt" in err
     worktree = _worktree(control)
     # The run never commits: HEAD is the base commit, and the report stays uncommitted.
@@ -646,9 +655,12 @@ def test_a_git_status_failure_fails_the_run_instead_of_reading_as_clean(
     capsys.readouterr()
 
     assert _run(control) == 1
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert "git status failed" in err
     assert "fatal: unable to read the index" in err
+    assert captured.out.splitlines()[-1] == "status: failed (unknown)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     assert _latest(control).status == FAILED
     # Nothing committed, nothing pushed, no PR opened — a green-looking run that
     # published the wrong content is exactly what this refusal exists to stop.
@@ -729,8 +741,11 @@ def test_a_gh_failure_fails_the_run_with_the_commit_already_made(
     gh.failure = True
 
     assert _run(control) == 1
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert "opening the PR failed" in err
+    assert captured.out.splitlines()[-1] == "status: failed (unknown)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     worktree = _worktree(control)
     assert _commit_count(worktree) == 2
     assert _committed_paths(worktree) == [REPORT_REL]
@@ -755,6 +770,8 @@ def test_dry_run_plans_the_worktree_and_the_stage_and_writes_nothing(
     assert f"branch-setup (planned): worktree add -b {BRANCH}" in out
     assert "preflight [succeeded] (planned)" in out
     assert "gate" not in out
+    # 10-OB1.2: no run record exists, so the plan gains no `status:` line (Z14).
+    assert "status:" not in out
     assert git.worktree_for_branch(control, BRANCH) is None
     assert _runs(control) == []
     assert not (_roots(control)["workspace"].state_root / "runs").exists()
