@@ -171,6 +171,27 @@ two processes that both ran a command are two pieces of evidence (T1). An unread
 `state.json` is never overwritten — the write fails closed rather than deleting evidence nobody
 could parse.
 
+The same refusal is what the read side offers: :func:`load` raises ``ValueError`` for every
+malformed class — a document that is not a JSON object, a missing or non-string
+``run_id``/``workflow``/``created_at``/``repo_root``, a ``schema_version`` mismatch, and a list
+or mapping field of the wrong shape (``stages: {...}``, ``git: "main"``) — and never an
+``AttributeError``/``TypeError`` out of the field walk, because ``list_runs`` and
+``observability.sync`` skip exactly the ``ValueError``/``OSError``/``json.JSONDecodeError``
+classes and must skip a damaged run rather than abort over it
+(docs/specs/run-observability.md §9, docs/specs/08-decisions.md §17 Z94). Z95 extends the
+same refusal one level deeper, to the entries inside ``stages``/``gates``/``gate_outcomes``:
+an entry missing its required keys (``stages: [{}]``) or carrying a container of the wrong
+shape (``usage: "oops"``, a non-list ``command``) is the same ``ValueError``, for the same
+reason — ``StageRecord(**...)`` raises ``TypeError`` for the first and ``RunState.totals()``
+raises ``AttributeError`` for the second, and neither class is in any skip set. A field that is
+**absent** still takes its default: refusing a shape is not a stricter schema version, so
+``SCHEMA_VERSION`` does not move and an older record still loads. Z96 refuses the *scalar* the
+same way: ``json`` parses ``1e999`` as ``inf``, which ``float()`` takes, so
+:func:`RunState.totals` — which the index calls before its own derivations — converts every
+usage/cost scalar through one finite-checking helper and refuses a non-finite or
+un-convertible value as the same ``ValueError``, never the ``OverflowError`` bare
+``int(inf)`` raises.
+
 The per-stage throughput fields are stored, not aggregated: two stages of the same model in one
 run stay separate. `generation_seconds` is the time Pi spent generating assistant messages,
 measured from the monotonic instant AIDW read each event (Pi timestamps nothing itself); prompt

@@ -163,7 +163,7 @@ Two citation traps, worth stating once:
 
 ## Epic OB2: The derived index
 
-- [ ] **OB2.1. Build the SQLite index and `sync`** (docs/specs/run-observability.md §4, §5, docs/specs/05-run-state.md §9.1, docs/specs/08-decisions.md §17)
+- [x] **OB2.1. Build the SQLite index and `sync`** (docs/specs/run-observability.md §4, §5, docs/specs/05-run-state.md §9.1, docs/specs/08-decisions.md §17)
   - Done when: `aidw/observability.py` opens `<state root>/observability.db` in WAL mode and
     `sync` walks every `<repo-slug>/runs/*/state.json` under the state root, upserts
     `runs`/`stages`/`gate_outcomes` rows plus one `repos` row per walked slug and the `meta`

@@ -896,6 +896,16 @@ def test_load_chain_refuses_a_record_without_its_identity(tmp_path: Path) -> Non
         load_chain(directory)
 
 
+def test_load_chain_refuses_a_document_that_is_not_an_object(tmp_path: Path) -> None:
+    """A JSON array is not a chain record; ``ValueError`` is what ``list_chains`` skips (Z94)."""
+    directory = _chains_root(tmp_path) / "20260101T000000Z-legacy-chain"
+    directory.mkdir(parents=True)
+    chain_path(directory).write_text("[1, 2]", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        load_chain(directory)
+
+
 def test_load_chain_refuses_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
     """Fail closed on a malformed shape, not only on a malformed version or identity.
 
