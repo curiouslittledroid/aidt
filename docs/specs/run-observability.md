@@ -39,6 +39,14 @@ final status line" is one **new** `status: <outcome> (<reason>)` line per `state
 workflow, never an amended `… complete` line and never the chain engine (§3.3). The decision
 row is §17 **Z88**; the implementation task is OB1.2 in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB2.1 preflight).** The index's sync semantics are fixed here as literal rules
+rather than left to the task that builds them: the `runs` totals columns' derivation (§4.1) and
+all eight of them populated (§5), the meaning of the state-root argument (§4.1), `is_active`
+from the read-only probe (§8), the sync lock file (§4), `repos.root` (§5), whole-file
+corrupt-DB replacement (§4, §9), `last_sync_at`'s ISO-8601 start-time form (§4.1, §5), the
+repo-level delete scope (§4.1) and `gate_outcomes.command`'s JSON encoding (§5). The decision
+row is §17 **Z92**; the implementation task is OB2.1 in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -288,10 +296,18 @@ query. It is a **cache over `state.json`**, and three rules keep it that way:
   `<state root>/*/runs/*/state.json` and upserts rows.
 - **Deleting the DB is always safe.** `aidw runs sync` rebuilds it. No workflow ever
   reads or writes the DB, so there is no loss if it is removed or corrupted; a corrupt DB
-  is dropped and rebuilt, never repaired in place.
+  is **deleted as a whole file** and rebuilt, never repaired in place. Corruption is a
+  `sqlite3.DatabaseError` raised while opening the file or a failing `PRAGMA quick_check`;
+  the answer is to unlink the file and recreate the schema, because the JSON is the source
+  of truth and an in-place table-by-table rebuild can leave a half-schema when it fails
+  midway (Z92(f)).
 - **One writer, WAL, and a sync lock.** Only `sync` writes. It takes a short exclusive
-  lock (the `aidw/lock.py` flock pattern) so two concurrent queries do not both rebuild,
-  and the DB opens in WAL mode so readers proceed while a writer is active.
+  lock on `<state root>/observability.db.lock` — the `aidw/lock.py` pattern,
+  `fcntl.flock(LOCK_EX|LOCK_NB)` on a dedicated file opened beside the DB — so two
+  concurrent queries do not both rebuild, and the DB opens in WAL mode so readers proceed
+  while a writer is active. The sync lock is **not** a `<state root>/locks/<name>.lock`
+  worktree lock: sync is whole-root, and reusing a sentinel worktree key would leak a
+  global lock into the per-worktree namespace of `docs/specs/05-run-state.md` §9.1 (Z92(d)).
 
 This is the answer to the question "should we store metrics in SQLite": yes, but as a
 derived index, *not* as a second write path the workflows commit to. Making the workflows
@@ -303,13 +319,42 @@ temp-file + `os.replace` discipline for no correctness gain. Rejected.
 
 `sync` is idempotent and incremental:
 
-- it walks every `<repo-slug>` under the state root, recording `repos` rows;
-- for each run directory it reads `state.json`, classifies it (§3), computes totals (the
-  same `RunState.totals()` rule), and upserts the `runs`/`stages`/`gate_outcomes` rows;
+- **The state root is the whole-root base** — the directory that holds `observability.db`
+  and the `<repo-slug>/` children — which in the codebase is
+  `WorkspacePaths.state_root.parent`, whose own `state_root` is the per-repo
+  `<base>/<repo-slug>`. That base is the walk's argument, so a sync is never silently
+  scoped to one repo (Z92(b));
+- it walks every `<repo-slug>` under that state root, recording one `repos` row per slug
+  (§5);
+- for each run directory it reads `state.json`, classifies it (§3), derives every `runs`
+  totals column by the rules below, and upserts the `runs`/`stages`/`gate_outcomes` rows;
 - a run directory whose `state.json` `mtime` is at or before the stored `last_sync_at`
   is skipped, so the common "only today changed" case is cheap; `--full` forces a rescan;
-- rows for run directories that no longer exist are deleted (the index mirrors the tree);
-- `last_sync_at` is stored in a `meta` table.
+- rows for run directories that no longer exist are deleted (the index mirrors the tree),
+  and a removed whole `<repo-slug>` directory takes its `repos` row with it, so no orphan
+  repo row survives a removed repo (Z92(h));
+- `last_sync_at` is stored in the `meta` table as an **ISO-8601 UTC string**
+  (`aidw.state.utcnow_iso()`), stamped at sync **start**, so a `state.json` modified while
+  a sync runs has a later mtime than the stamp and is re-processed next time instead of
+  being skipped (Z92(g)).
+
+**The `runs` totals are derived in exactly one way (Z92(a)).** §5's DDL is the contract the
+§7 aggregations read, so all eight columns are populated rather than left NULL:
+
+| Column | Derivation |
+|---|---|
+| `cost_usd`, `input_tokens`, `output_tokens` | `RunState.totals()`'s three values, unchanged |
+| `total_tokens` | the sum of the run's stage `usage` counters named `total_tokens` |
+| `cache_read` | the sum of the run's stage `usage` counters named `cache_read` |
+| `started_at`, `ended_at` | the earliest stage `started_at` and the latest stage `ended_at` |
+| `duration_seconds` | the **sum** of the run's stage `duration_seconds`, never the `started_at`→`ended_at` span |
+
+`duration_seconds` is the sum and not the span because a stage's duration is measured work
+(G1's generation plus tool time) while the span between the first stage's start and the last
+stage's end also counts gate decisions, human approvals and idle time the run never spent
+working; the sum is what "time this run spent" means everywhere else in the toolkit. A run
+with no stages leaves the timestamps and the token sums exactly as empty as the record is —
+nothing here invents a value.
 
 At the intended scale (roughly 10 runs/day across two or three repos, a handful of stages
 each) a full rescan is a few milliseconds of JSON parsing, so the incremental path is an
@@ -320,13 +365,15 @@ exists for explicit control and for scripts.
 
 ## 5. Data model
 
-The index normalizes the run record into three tables plus a meta table. Derived columns
-(`outcome`, `reason`, `is_active`, the `*_tokens`/`cost`/`duration` totals on `runs`) are
-computed by the classifier and `RunState.totals()` during sync, never read back from a
-stale row as if they were facts.
+The index normalizes the run record into five tables — `meta`, `repos`, `runs`, `stages` and
+`gate_outcomes`. Derived columns (`outcome`, `reason`, `is_active`, the
+`*_tokens`/`cost`/`duration` totals on `runs`) are computed during sync — the classifier for
+the first three, §4.1's pinned derivations and `RunState.totals()` for the totals — never
+read back from a stale row as if they were facts.
 
 ```text
 meta(key TEXT PRIMARY KEY, value TEXT)          -- schema version, state root, last_sync_at
+                                               -- (ISO-8601 UTC, stamped at sync start)
 
 repos(slug TEXT PRIMARY KEY, root TEXT)
 
@@ -355,7 +402,13 @@ gate_outcomes(
 ```
 
 `stage.model` is the stage's recorded `qualified_model` (§9.2), so "usage by model" is a
-`GROUP BY model` over `stages`. Days are UTC, derived from `runs.created_at` (the same
+`GROUP BY model` over `stages`. `repos.root` is the repo's **state directory**
+`<state root>/<repo-slug>` — the directory the walk visited, one stable value per row —
+never a run's recorded `repo_root` worktree path, which can disagree between two runs of
+one repo and is not otherwise indexed (Z92(e)). `gate_outcomes.command` holds
+`GateOutcome.command` **JSON-encoded** into the one TEXT column, so a `list[str]` argument
+that contains a space (an `--ignore` path, say) round-trips instead of being lost to a
+space-join (Z92(i)). Days are UTC, derived from `runs.created_at` (the same
 UTC stamp the `run_id` carries, §9.1). There is no materialized daily table: at this scale
 the aggregates are `GROUP BY` queries over `runs`/`stages`, which stay fast and cannot go
 stale.
@@ -442,10 +495,18 @@ lock is a process that died mid-run, and it is classified `interrupted` (§3.1).
 the same fact the workflows already use for the still-running guard (V1(e)); the
 presentation layer reuses it rather than inventing a process scan.
 
-Detecting "active across all repos" walks each repo's `locks/` directory and joins held
-locks to `running` records by the resolved worktree path. A `running` record that cannot
-be joined is `interrupted`. There is no separate stale-run view, matching the operator's
-request; interrupted runs appear in the failures view with reason `interrupted`.
+Detecting "active across all repos" is the same read-only probe §3.3 names, called once per
+`running` record during `sync`: `aidw.lock.is_held(<state root>/<repo-slug>,
+Path(record.repo_root))` — the repo's state directory as the probe's `state_root`, the run's
+recorded worktree as its `worktree` — so the index and `runs list`/`show` read one fact
+through one function and cannot disagree. The number of `running` records is tiny, so the
+per-record probe is bounded and cheap, and because the probe takes nothing and creates no
+file, a sync never changes the lock state it records (Z92(c)). Rejected there: pre-walking
+each repo's `locks/` directory and joining held lock filenames to records, which duplicates
+`aidw.lock.lock_filename` in the index layer and gives the same fact a second, divergent
+reading. A `running` record whose lock is not held is `interrupted`. There is no separate
+stale-run view, matching the operator's request; interrupted runs appear in the failures
+view with reason `interrupted`.
 
 The single-record form of that fact is the read-only `aidw/lock.py:is_held(state_root,
 worktree)` probe `aidw runs list`/`show` call (§3.3): it tests the flock without taking it, so
@@ -456,7 +517,8 @@ with the index about whether a lock is live.
 
 - **Missing DB:** query commands rebuild it (`sync`) and proceed; there is no state where
   a fresh install cannot show data.
-- **Corrupt DB:** dropped and rebuilt; the JSON is untouched, so nothing is lost.
+- **Corrupt DB:** the whole file is deleted and the schema recreated (§4, Z92(f)); the JSON
+  is untouched, so nothing is lost but the time the rebuild takes.
 - **A run's `state.json` unreadable or a schema mismatch:** `list_runs` already skips
   unreadable records (`aidw/state.py`); `sync` does the same, so one damaged run directory
   never blocks the index, matching the existing `list_runs`/`list_chains` contract.
@@ -512,8 +574,11 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   `classify_run` is deterministic and that no fixture mutates the source dict.
   `tests/test_outcome.py`.
 - The index: `sync` over a temp state tree (reusing the suite's `GIT_IDENTITY` and
-  temp-repo fixtures, `tests/conftest.py`), asserting rows, delete-on-rescan, skip-when-
-  unchanged, corrupt-DB rebuild, and one-damaged-run-does-not-block. `tests/test_observability.py`.
+  temp-repo fixtures, `tests/conftest.py`), asserting the five tables' rows — including
+  §4.1's eight-column totals derivation, `repos.root` and the JSON-encoded
+  `gate_outcomes.command` — delete-on-rescan at run and repo level, skip-when-unchanged (and
+  the ISO-8601 `last_sync_at` start stamp it reads), corrupt-DB whole-file rebuild, and
+  one-damaged-run-does-not-block. `tests/test_observability.py`.
 - The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
   `summary`/`stats`/`failures`/`sync` text and `--json` shapes, and the `runs list`/`show`
   taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
