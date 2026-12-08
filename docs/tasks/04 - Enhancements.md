@@ -369,36 +369,51 @@ clear. Neither is loud — both runs exit 0 and print `succeeded`.
   either. Required behaviour: a finding's identity includes the review that produced it, so
   publishing a later review's finding never edits — or is hidden by — an earlier finding's
   closed issue, and the parent table and PR summary can carry one row per finding per review.
-  The design must also say what happens to the markers already on open PRs (#263, #252, #254
-  carry them): a legacy read path, or an explicit "earlier reviews are left as they are".
-  Open decision to settle in this task's preflight, the way Z92 settled 10-OB2.1's: whether the
-  marker gains the review run id (a), the manifest gains a review identity and the id is
-  scoped by it (b), or a repeated finding is a **reopen** of the closed child rather than a new
-  child (c). (a) and (b) create one child per review; (c) keeps one child per finding and must
-  define what "the same finding" means once the code it described has changed.
+  Settled in this task's preflight (`docs/implementation-results/04-X5.1/preflight-report.md`,
+  verdict READY) and recorded as `docs/specs/08-decisions.md` §17 Z98: **the manifest gains a
+  review identity and each published finding id is scoped by it** (`<run id>:iter<N>:F{n}` for a
+  `fix` re-review, `<run id>:F{n}` for a single `review`). The marker templates stay
+  byte-identical — only the value rendered into `finding={finding_id}` changes — so no marker
+  migration is owed. The markers already on open PRs (#263, #252, #254) get the **legacy read
+  path**: a scoped-id miss reconciles the *open* bare-`F{n}` child instead of duplicating it,
+  while a **closed** bare-`F{n}` child never matches. `docs/specs/04-workflows.md` §8.4 states
+  the rule once; the parent table and the PR summary are rebuilt from the parent's native
+  children, so they carry one row per finding per review.
   - Deliverable: `prompts/scripts/review-followup/publish_review_followups.py`
-    (`reconcile_child`, the parent table, the summary, the `preserved-closed` record),
-    `prompts/scripts/review-followup/gh.py` and `constants.py` (marker grammar),
-    `logic.py` (`Finding`/`parse_manifest` if the manifest gains a field), the prompts that
-    document the manifest keys, `docs/specs/03-gates-and-prompts.md` §7.2,
-    `docs/specs/04-workflows.md` §8.4, `docs/specs/target-repo-config.md` (the
-    `github:` marker inventory), `docs/specs/workflow-stages.md` (`F4`), a new row in
-    `docs/specs/08-decisions.md` §17, and the tests below.
+    (`reconcile_child`, the scoped and legacy matching passes, the child-derived parent table
+    and summary, the `preserved-closed` record), `prompts/scripts/review-followup/gh.py` and
+    `constants.py` (the value rendered into `finding={finding_id}`), `logic.py`
+    (`Finding`/`parse_manifest` accepting the manifest's review-identity field),
+    `aidw/findings.py` (`to_manifest_entry` writes the identity), `aidw/workflows/review.py`
+    and `aidw/workflows/fix.py` (its callers), `aidw/github.py` (`parse_publish_output` keys
+    `child_issues` on the scoped id), the prompts that document the manifest keys,
+    `docs/specs/04-workflows.md` §§8.3, 8.4, `docs/specs/workflow-stages.md` (`R1`, `F4`), the
+    implementation's own new row in `docs/specs/08-decisions.md` §17 (Z98 settles the
+    answers), and the tests below; **must stay byte-identical** because the mechanism changes
+    the substituted value and never the grammar: `docs/specs/03-gates-and-prompts.md` §7.2 and
+    `docs/specs/target-repo-config.md` (the `github:` marker inventory).
   - Done when: publishing a second review of one PR whose earlier `F1` child is closed
-    produces a distinct, selectable child (or reopens it, per the decision) and the parent
-    table shows both findings exactly once; the marker grammar and the
+    produces a distinct, selectable child, and a scoped-id miss still reconciles the open
+    legacy bare-`F{n}` child instead of duplicating it; the parent table and the PR summary
+    show both reviews' findings exactly once; the marker templates and the
     `AIDW_REVIEW_FOLLOWUP_CONFIG` handoff remain one contract, so
     `tests/test_target_repo_config_doc.py` and the script's config tests are green;
     `uv run aidw agents validate --strict` and `uv run aidw prompts check` are green; and
     `uv run --frozen pytest` is green.
   - Tests: `prompts/scripts/review-followup/tests/test_matching_semantics.py`,
     `test_publish_logic.py`, `test_github_config.py`, `test_close.py`, plus the
-    `tests/test_review_workflow*.py` family and `tests/test_target_repo_config_doc.py`.
+    `tests/test_review_workflow*.py` family, the `tests/test_fix_workflow_*.py` family (the
+    incident's F3→F4 re-review was a `fix` iteration, so the loop's own case is required),
+    `tests/test_findings.py` (the manifest's review identity), `tests/test_github.py`
+    (`child_issues` keyed by the scoped id) and `tests/test_target_repo_config_doc.py`.
   - Notes: the marker bodies are config-driven and documented in two places
-    (`docs/specs/target-repo-config.md`), so a grammar change moves the drift test and the
-    resolved-config handoff with it. Rejected in advance: matching on the finding *title* —
-    the re-review's titles legitimately differ for the same code, which is what made the
-    absorption invisible on PR #276.
+    (`docs/specs/target-repo-config.md`), so a grammar change would move the drift test, the
+    resolved-config handoff, the `baseline-verbatim` golden and the out-of-scope marker
+    migration with it — which is why the settled mechanism keeps all four untouched. Rejected
+    in advance: matching on the finding *title* — the re-review's titles legitimately differ
+    for the same code, which is what made the absorption invisible on PR #276 — and reopening
+    the closed child, which would reverse the "preserve decided children" contract the
+    publisher's prompt states.
 
 - [ ] **X5.2. A rejected fix iteration must not strand its child in `Status: in progress`**
   Iteration 1 of run `20261208T105852Z-pr-276-fix` fixed #278 and iteration 2 fixed #279; both
