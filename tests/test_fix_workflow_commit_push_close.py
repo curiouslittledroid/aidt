@@ -343,9 +343,14 @@ def test_a_failed_commit_stage_fails_the_run(
     code = fix_workflow.run(pr=7, **_roots(control), approve_all=True)
 
     assert code == 1
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert "#7" in err and "03-H3.3" in err
     assert "`failed`" in err
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): a failed stage, so §3.2's
+    # `stage-error` rank names the terminal state.
+    assert captured.out.splitlines()[-1] == "status: failed (stage-error)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     state = _state_of(control)
     assert PR_HEAD_SHA not in state.pr
     assert _commit_records(state)[0].status == FAILED
@@ -398,7 +403,7 @@ def test_a_pr_head_that_is_the_base_branch_is_refused_before_any_push(
 
 
 def test_a_stopped_loop_records_the_commit_skip_with_the_same_reason(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, capsys
 ) -> None:
     """D4: one ``stop()`` call site records both post-loop skips, with the same reason."""
     control, worktree = _fix_layout(tmp_path, branch="03-H3.3")
@@ -416,6 +421,11 @@ def test_a_stopped_loop_records_the_commit_skip_with_the_same_reason(
     )
 
     assert code == 3
+    # docs/specs/run-observability.md §3.3 (Z88(c)): the denied `--deny-gates` decision is
+    # a person's refusal (§3.2's residual `human-denied`), not the review loop's own.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: blocked (human-denied)"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     assert "commit-and-push" not in stages.names
     assert _head(worktree) == before_head
     state = _state_of(control)

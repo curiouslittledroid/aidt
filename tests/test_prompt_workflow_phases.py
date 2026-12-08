@@ -138,7 +138,11 @@ LOOP_CARRIER_FIELDS = (
 SELECTION_FIELDS = ("resume_position", "forced_position")
 
 #: ``run``'s line budget and each phase's (06-M1.9's Done-when: ~80 / ~100).
-DRIVER_LINE_BUDGET = 80
+#: Re-baselined 80 -> 85 by 10-OB1.2: docs/specs/run-observability.md §3.3 (Z88(c))
+#: puts the run's final `status:` line at the driver's one exit edge, so the `finally`
+#: reports it for the success return and every phase `_Stop` alike. The driver still only
+#: sequences phases plus that one reporting call; the budget was not narrowed.
+DRIVER_LINE_BUDGET = 85
 PHASE_LINE_BUDGET = 100
 
 #: Every module-global name the existing prompt tests patch or read (06-M1.9 req 7).

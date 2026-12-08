@@ -48,7 +48,7 @@ from aidw import git, github, lock
 from aidw.config import ERROR, WARNING, AgentConfig, Issue, format_issues, load_all
 from aidw.log import NullLogger, RunLogger
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
-from aidw.report import empty_final_message_error, print_stage
+from aidw.report import empty_final_message_error, final_status_line, print_stage
 from aidw.runner import StageSpec, plan_stages, run_stage
 from aidw.state import (
     BLOCKED,
@@ -241,7 +241,11 @@ def run(
     if isinstance(locked, _Stop):
         return locked.code
     # The ``finally`` wraps every post-lock phase, so a refusal or an early-exit marker
-    # from any of them still releases the lock (E2.7, EXTRACTION.md §3.2/§3.10).
+    # from any of them still releases the lock (E2.7, EXTRACTION.md §3.2/§3.10) and prints
+    # the run's final status line (docs/specs/run-observability.md §3.3, Z88(c)) — one call
+    # site for the success return and every ``_Stop``, from the state the terminal
+    # ``save(...)`` wrote. A ``--dry-run`` creates no run (W1.2), so it gains no status line.
+    planned: _Planned | _Stop | None = None
     try:
         planned = _phase_plan(
             pr=pr,
@@ -265,6 +269,8 @@ def run(
         )
     finally:
         locked.run_lock.release()
+        if isinstance(planned, _Planned) and not dry_run:
+            print(final_status_line(planned.state))
 
 
 def _phase_preflight(

@@ -19,6 +19,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from aidw import lock
 from aidw import state as state_mod
 from aidw.cli import app
 from aidw.paths import TargetRepo, ToolkitPaths, WorkspacePaths
@@ -167,3 +168,48 @@ def test_runs_list_names_the_workflow_of_each_run(tmp_path: Path, monkeypatch) -
         if line.strip() and line.split() and line.split()[0].startswith("20")
     }
     assert listed == {implement.run_id: "implement", stage.run_id: "stage"}
+
+
+# --------------------------------------------------------------------------- #
+# The §3 taxonomy in the list column (10-OB1.2, run-observability §3.3, §11 AC-6, Z88)
+# --------------------------------------------------------------------------- #
+
+
+def test_runs_list_names_the_outcome_taxonomy_and_the_live_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-6: the column is ``outcome (reason)``, and a ``running`` record is probed.
+
+    The record's stored word is only half the answer: §3.1 splits ``running`` into a live run
+    and an interruption by the worktree lock, which the read path never touches — so the
+    column must read ``running`` while this test holds the lock and
+    ``interrupted (interrupted)`` once it is released (Z88(b)). The other three outcomes are
+    the §3.3 renderings, including the two that print their reason redundantly.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    repo = _init_repo(tmp_path / "target")
+    runs_root = WorkspacePaths.resolve(TargetRepo.resolve(repo)).state_root / "runs"
+    live = state_mod.create_run(runs_root, repo, "implement", label=BRANCH, branch=BRANCH)
+    aborted = state_mod.create_run(runs_root, repo, "fix", label="pr-7", branch=BRANCH)
+    aborted.status = state_mod.ABORTED
+    state_mod.save(runs_root / aborted.run_id, aborted)
+    monkeypatch.setenv("AIDW_REPO", str(repo))
+    state_root = runs_root.parent
+
+    with lock.acquire(state_root, repo):
+        running = runner.invoke(app, ["runs", "list"])
+        assert running.exit_code == 0, running.output
+        assert f"{live.run_id}  implement  running  {BRANCH}" in running.stdout
+
+        show = runner.invoke(app, ["runs", "show", live.run_id])
+        assert show.exit_code == 0, show.output
+        assert "status:   running" in show.stdout
+
+    released = runner.invoke(app, ["runs", "list"])
+    assert released.exit_code == 0, released.output
+    assert (
+        f"{live.run_id}  implement  interrupted (interrupted)  {BRANCH}"
+        in released.stdout
+    )
+    assert f"{aborted.run_id}  fix  aborted (aborted)  {BRANCH}" in released.stdout
+    assert f"  {state_mod.ABORTED}  " not in released.stdout

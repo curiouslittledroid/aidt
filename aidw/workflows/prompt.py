@@ -208,7 +208,7 @@ from aidw.prompts import (
     gates_section as _gates_section,
     resolved_gate_block,
 )
-from aidw.report import empty_final_message_error, print_stage
+from aidw.report import empty_final_message_error, final_status_line, print_stage
 from aidw.roadmap import DONE_RE, TASK_RE, RoadmapTask, find_task, load_tasks
 from aidw.runner import StageSpec, plan_stages, run_stage
 # G1.3's filename rule lives in the non-workflow ``aidw.specs`` (docs/specs/02-architecture.md §4, docs/specs/08-decisions.md §17 Z23): the
@@ -2247,6 +2247,10 @@ def run(
     locked = _phase_lock(request, located)
     if isinstance(locked, _Stop):
         return locked.code
+    # docs/specs/run-observability.md §3.3 (Z88(c)): the final status line prints from the
+    # ``finally`` — one call site for the success return *and* every phase's ``_Stop``, from
+    # the state the terminal ``save(...)`` wrote. A ``--dry-run`` creates no run (W1.2/Z14).
+    opened: _Opened | _Stop | None = None
     try:
         opened = _phase_open(request, preflight, continuation, base, located)
         if isinstance(opened, _Stop):
@@ -2266,6 +2270,8 @@ def run(
         return _phase_post_loop(prompted, loop)
     finally:
         locked.run_lock.release()
+        if isinstance(opened, _Opened) and not request.dry_run:
+            print(final_status_line(opened.state))
 
 
 def _citation_preflight_inputs(

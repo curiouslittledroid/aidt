@@ -1,9 +1,14 @@
-"""Human-readable reporting for stages and agent invocations (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14).
+"""Human-readable reporting for stages, outcomes and agent invocations (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14, docs/specs/run-observability.md §3.3).
 
 Workflows print one *stage block* per agent invocation: which stage ran, which model
 answered, how much it cost, and where its output landed. The block is derived from the
 stage record (and therefore from ``stages/<name>.meta.json``), so the live output and the
 recorded evidence cannot drift apart.
+
+The two run-outcome renderers (:func:`outcome_line`, :func:`final_status_line`) live here for
+the same reason: docs/specs/run-observability.md §3.3 requires **one** formatter for every
+surface that prints a classified run, so ``aidw runs list``/``show``, each workflow's final
+status line and the later OB3 views cannot word the same outcome differently (Z88(a)).
 """
 
 from __future__ import annotations
@@ -12,12 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from aidw.cost import is_unpriced, total_tokens
+from aidw.outcome import Outcome, classify_run
 from aidw.state import (
     PLANNED,
     RUNNING,
     SKIP_REASON_KEY,
     SKIPPED,
     SUCCEEDED,
+    RunState,
     StageRecord,
 )
 
@@ -30,6 +37,33 @@ _USAGE_FIELDS = (
     ("cache_write", "cache_write"),
     ("reasoning", "reasoning"),
 )
+
+
+def outcome_line(outcome: Outcome) -> str:
+    """``outcome`` or ``outcome (reason)`` — §3.3's one rendering of a classified run.
+
+    The parenthetical is printed **exactly** when ``Outcome.reason`` is not ``None`` and
+    never otherwise (Z88(a)): ``succeeded`` and ``running`` carry no reason and print bare,
+    while ``aborted`` and ``interrupted`` carry their own word as the reason and therefore
+    print ``aborted (aborted)`` / ``interrupted (interrupted)``. No surface may special-case
+    that redundancy away and no surface may format its own string — this is the one
+    formatter (docs/specs/run-observability.md §3.3).
+    """
+    if outcome.reason is None:
+        return outcome.outcome
+    return f"{outcome.outcome} ({outcome.reason})"
+
+
+def final_status_line(state: RunState) -> str:
+    """``status: <outcome> (<reason>)`` — a workflow's terminal status line (Z88(c)).
+
+    Classified with ``lock_held=False`` because the line is printed on the way out of a
+    workflow that has already written its terminal state: the process is this run's own and
+    is no longer live, so a ``running`` record here is an interruption, not an active run.
+    The form is :func:`outcome_line`'s, so the line is bare for ``succeeded`` — the workflow
+    suites pin both halves of that rule.
+    """
+    return f"status: {outcome_line(classify_run(state, lock_held=False))}"
 
 
 def short_count(value: int) -> str:

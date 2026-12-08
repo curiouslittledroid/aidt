@@ -1,12 +1,29 @@
-"""Tests for stage reporting (docs/specs/05-run-state.md §9, docs/specs/06-configuration.md §14)."""
+"""Tests for stage and run-outcome reporting (§9, docs/specs/06-configuration.md §14, docs/specs/run-observability.md §3.3).
+
+``outcome_line``/``final_status_line`` are the one rendering docs/specs/run-observability.md
+§3.3 fixes (Z88(a)/(c)): ``outcome (reason)`` with the parenthetical printed exactly when
+``Outcome.reason`` is not ``None``, and ``status: <that>`` for a workflow's terminal line.
+Both are pure functions over a value the caller already holds, so every cell of §3.3's
+table, the bare forms and the no-mutation/determinism property are provable here without a
+state tree, a lock or a Pi model (docs/specs/07-quality.md §15).
+"""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import random
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from aidw.outcome import OUTCOMES, Outcome, classify_run
 from aidw.report import (
     cost_note,
     empty_final_message_error,
+    final_status_line,
+    outcome_line,
     rel_to,
     short_count,
     stage_lines,
@@ -16,11 +33,18 @@ from aidw.report import (
     usage_line,
 )
 from aidw.state import (
+    ABORTED,
+    BLOCKED,
     FAILED,
+    GATE_FAILED,
     PLANNED,
+    RUNNING,
     SKIP_REASON_KEY,
     SKIPPED,
     SUCCEEDED,
+    GateOutcome,
+    GateRecord,
+    RunState,
     StageRecord,
 )
 
@@ -48,6 +72,233 @@ def _record(**overrides: object) -> StageRecord:
     }
     values.update(overrides)
     return StageRecord(**values)  # type: ignore[arg-type]
+
+
+def _run_state(
+    *,
+    status: str = FAILED,
+    workflow: str = "implement",
+    stages: list[StageRecord] | None = None,
+    gates: list[GateRecord] | None = None,
+    gate_outcomes: list[GateOutcome] | None = None,
+    pr: dict[str, Any] | None = None,
+) -> RunState:
+    """One synthesized run record, in the shape the writers publish (05-run-state.md §9.2)."""
+    return RunState(
+        run_id="20270106T090000Z-10-OB1.2-implement",
+        workflow=workflow,
+        created_at="2027-01-06T09:00:00Z",
+        repo_root="/workspace/10-OB1.2",
+        status=status,
+        stages=list(stages or []),
+        gates=list(gates or []),
+        gate_outcomes=list(gate_outcomes or []),
+        pr=dict(pr or {}),
+    )
+
+
+def _failed_stage(name: str = "impliment-task") -> StageRecord:
+    return StageRecord(
+        name=name,
+        agent="implementer",
+        model="provider/model",
+        status=FAILED,
+        exit_code=1,
+        stop_reason="stop",
+    )
+
+
+# --------------------------------------------------------------------------- #
+# The rendering table (docs/specs/run-observability.md §3.3, Z88(a))
+# --------------------------------------------------------------------------- #
+
+#: §3.3's table, cell for cell: the two reason-less outcomes print bare and the two that
+#: carry their own word as the reason print the parenthetical redundantly — which is the
+#: contract, not a case to suppress.
+RENDERING_TABLE = (
+    (Outcome(SUCCEEDED, None), "succeeded"),
+    (Outcome(RUNNING, None), "running"),
+    (Outcome(FAILED, "gate-red"), "failed (gate-red)"),
+    (Outcome(BLOCKED, "review-blocked"), "blocked (review-blocked)"),
+    (Outcome(ABORTED, ABORTED), "aborted (aborted)"),
+    (Outcome("interrupted", "interrupted"), "interrupted (interrupted)"),
+)
+
+
+@pytest.mark.parametrize(("outcome", "expected"), RENDERING_TABLE)
+def test_outcome_line_renders_every_cell_of_the_table(
+    outcome: Outcome, expected: str
+) -> None:
+    """§3.3/Z88(a): ``outcome (reason)``, the parenthetical exactly when ``reason`` is set."""
+    assert outcome_line(outcome) == expected
+    # The rule is one predicate, never a special case per outcome word.
+    assert outcome_line(outcome) == (
+        outcome.outcome if outcome.reason is None else f"{outcome.outcome} ({outcome.reason})"
+    )
+    # Pure: the frozen value is unchanged by rendering it.
+    assert outcome_line(outcome) == outcome_line(outcome)
+
+
+def test_outcome_line_never_prints_an_empty_parenthetical() -> None:
+    """A ``None`` reason is absent, never ``()`` — §3.2 uses ``None``, not ``""`` (Z85)."""
+    assert "(" not in outcome_line(Outcome(SUCCEEDED, None))
+    assert "(" not in outcome_line(Outcome(RUNNING, None))
+
+
+# --------------------------------------------------------------------------- #
+# The workflow final status line (Z88(c))
+# --------------------------------------------------------------------------- #
+
+#: One fixture per terminal outcome §3.1 can reach, with the line §3.3 requires for it.
+FINAL_STATUS_CASES = (
+    ("succeeded", _run_state(status=SUCCEEDED), "status: succeeded"),
+    (
+        "failed",
+        _run_state(status=FAILED, stages=[_failed_stage()]),
+        "status: failed (stage-error)",
+    ),
+    (
+        "failed-gate-red",
+        _run_state(
+            status=FAILED,
+            stages=[_failed_stage()],
+            gate_outcomes=[
+                GateOutcome(
+                    key="suite",
+                    command=["pytest"],
+                    tree="t",
+                    status=GATE_FAILED,
+                    stage="record",
+                    at="2027-01-06T09:10:00Z",
+                )
+            ],
+        ),
+        "status: failed (gate-red)",
+    ),
+    (
+        "blocked-review-loop",
+        _run_state(
+            status=BLOCKED,
+            workflow="prompt",
+            gates=[
+                GateRecord(
+                    name="approve-task-prompt",
+                    decision="denied",
+                    mechanism="review-loop",
+                    at="2027-01-06T09:20:00Z",
+                )
+            ],
+        ),
+        "status: blocked (review-blocked)",
+    ),
+    ("aborted", _run_state(status=ABORTED), "status: aborted (aborted)"),
+    (
+        "interrupted",
+        _run_state(status=RUNNING),
+        "status: interrupted (interrupted)",
+    ),
+)
+
+
+@pytest.mark.parametrize(("case_id", "state", "expected"), FINAL_STATUS_CASES)
+def test_final_status_line_for_each_terminal_outcome(
+    case_id: str, state: RunState, expected: str
+) -> None:
+    """Z88(c): ``status: `` + §3.3's rendering, classified with ``lock_held=False``.
+
+    ``succeeded`` is bare (the one form AC-6 calls out), a ``running`` record with no lock is
+    the interruption a workflow's own terminal write always implies, and every reason is the
+    one §3.2's precedence assigns.
+    """
+    assert final_status_line(state) == expected, case_id
+    assert final_status_line(state).startswith("status: ")
+    # One formatter: the line is exactly the prefix plus the same rendering every other
+    # surface prints, so `runs list`/`show` and this line cannot drift.
+    assert final_status_line(state) == (
+        "status: " + outcome_line(classify_run(state, lock_held=False))
+    )
+
+
+def test_final_status_line_reports_a_running_record_as_interrupted() -> None:
+    """A workflow's exit means its run is no longer live: ``running`` + no lock = interrupted."""
+    live = _run_state(status=RUNNING)
+    assert classify_run(live, lock_held=True) == Outcome(RUNNING, None)
+    assert final_status_line(live) == "status: interrupted (interrupted)"
+
+
+def test_final_status_line_does_not_mutate_or_persist_the_state() -> None:
+    """Purity: no field of the record moves and nothing is written next to it."""
+    state = _run_state(status=FAILED, stages=[_failed_stage()])
+    snapshot = copy.deepcopy(state)
+    before = dataclasses.asdict(state)
+
+    first = final_status_line(state)
+    second = final_status_line(state)
+
+    assert first == second
+    assert state == snapshot
+    assert dataclasses.asdict(state) == before
+    # The renderer reads the record it is handed and nothing else: no state tree exists in
+    # this test, so a write path would have to invent one (and would fail here).
+    assert not Path(state.repo_root).exists()
+
+
+# --------------------------------------------------------------------------- #
+# The seeded property run (AGENTS.md: pinned seed and run count, stdlib `random`)
+# --------------------------------------------------------------------------- #
+
+OUTCOME_RENDER_PROPERTY_SEED = 20270106
+OUTCOME_RENDER_PROPERTY_RUNS = 48
+
+_PROPERTY_REASONS: tuple[str | None, ...] = (
+    None,
+    "gate-red",
+    "stage-error",
+    "review-blocked",
+    "aborted",
+    "interrupted",
+    "unknown",
+)
+_PROPERTY_STATUSES = (SUCCEEDED, FAILED, BLOCKED, ABORTED, RUNNING)
+_PROPERTY_WORKFLOWS = ("prompt", "implement", "review", "fix", "approve", "preflight")
+
+
+def test_outcome_rendering_property() -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated outcomes and records.
+
+    Invariants for every sample: the rendering is the §3.3 formula (never a per-word
+    special case, never an empty parenthetical), both renderers are deterministic, neither
+    mutates the value it is handed, and ``final_status_line`` is exactly ``status: `` plus
+    the classification's rendering for every status the writers publish.
+    """
+    rng = random.Random(OUTCOME_RENDER_PROPERTY_SEED)
+
+    for case in range(OUTCOME_RENDER_PROPERTY_RUNS):
+        word = rng.choice(sorted(OUTCOMES))
+        reason = rng.choice(_PROPERTY_REASONS)
+        outcome = Outcome(word, reason)
+
+        rendered = outcome_line(outcome)
+        assert rendered == (word if reason is None else f"{word} ({reason})"), case
+        assert outcome_line(outcome) == rendered, case
+        assert "()" not in rendered, case
+        assert outcome == Outcome(word, reason), case
+
+        state = _run_state(
+            status=rng.choice(_PROPERTY_STATUSES),
+            workflow=rng.choice(_PROPERTY_WORKFLOWS),
+            stages=[_failed_stage()] if rng.random() < 0.5 else [],
+        )
+        snapshot = dataclasses.asdict(state)
+        line = final_status_line(state)
+
+        assert line == final_status_line(state), case
+        assert dataclasses.asdict(state) == snapshot, case
+        assert line == (
+            "status: " + outcome_line(classify_run(state, lock_held=False))
+        ), case
+        assert line.startswith("status: "), case
+        assert line.split()[1] in OUTCOMES, case
 
 
 def test_short_count() -> None:

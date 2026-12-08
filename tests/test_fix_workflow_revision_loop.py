@@ -40,13 +40,14 @@ def test_empty_code_review_names_both_truncated_attempts(
 
     assert fix_workflow.run(pr=7, **_roots(control), approve_all=True) == 1
 
-    stderr = capsys.readouterr().err
+    captured = capsys.readouterr()
+    stderr = captured.err
     assert "iter1-code-review: both attempts produced no final message" in stderr
     assert "final stop_reason: length" in stderr
     assert "both attempts were truncated" in stderr
 
 
-def test_clean_iteration_closes_child(tmp_path: Path, monkeypatch) -> None:
+def test_clean_iteration_closes_child(tmp_path: Path, monkeypatch, capsys) -> None:
     control, worktree = _fix_layout(tmp_path)
     _patch(
         monkeypatch,
@@ -58,6 +59,11 @@ def test_clean_iteration_closes_child(tmp_path: Path, monkeypatch) -> None:
     code = fix_workflow.run(pr=7, **_roots(control), approve_all=True)
 
     assert code == 0
+    # 10-OB1.2 (docs/specs/run-observability.md §3.3, Z88(c)): the additive final status
+    # line, bare for `succeeded`; `fix workflow complete` still prints unchanged before it.
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "status: succeeded"
+    assert sum(line.startswith("status: ") for line in captured.out.splitlines()) == 1
     # The iteration, then the post-loop half: the tick (skipped — this branch maps to no
     # roadmap entry) and, since 05-P1.1, the commit stage that publishes the fix edit.
     assert stages.names == [
