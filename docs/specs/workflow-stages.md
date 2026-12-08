@@ -337,9 +337,10 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
 
 - **`R1` code-review** — read-only review of the PR's change set. AIDT parses the verdict
   (`Approve` / `Request changes` / `Blocked`) and the findings block, and writes the findings to
-  `artifacts/findings.json` with stable `F1..Fn` ids scoped to the review that produced them
-  (docs/specs/04-workflows.md §8.4) — so `R2` does not depend on session memory. `Blocked`
-  stops the workflow without publishing.
+  `artifacts/findings.json` with stable, review-local `F1..Fn` ids; the review identity rides
+  in the publish manifest's top-level `reviewId` and the publisher scopes each id once
+  (docs/specs/04-workflows.md §8.4 and `docs/specs/08-decisions.md` §17 Z99) — so `R2` does
+  not depend on session memory. `Blocked` stops the workflow without publishing.
 - **`R2` review-findings-to-github** — creates the review-follow-up parent issue and one child per
   finding, through the bundled publisher script driven by that manifest. It carries a **read-only
   postcondition**: after the agent exits, AIDT re-runs the publisher with `--dry-run` and fails
@@ -418,11 +419,13 @@ stage list or in a dry-run plan.
   `Blocked` fails closed (exit 3).
 - **`F4` review-findings-to-github** — publishes the re-review's findings as new child issues,
   ungated, from the manifest AIDT writes at `artifacts/iter{N}-review-manifest.json` (with
-  `artifacts/iter{N}-findings.json` beside it). The manifest carries the review identity, so
-  each finding's id is scoped to this review and a closed child of an earlier review is never
-  reconciled: F4 creates its own children and the parent table and PR summary carry every
-  review's rows (docs/specs/04-workflows.md §8.4). A human then approves the new children on
-  GitHub and the loop continues with the next `A1` round.
+  `artifacts/iter{N}-findings.json` beside it). The manifest carries the review identity in its
+  top-level `reviewId` while each finding's `id` stays the bare `F{n}`, and the publisher
+  composes `<reviewId>:<id>` once when it renders the child marker, so a closed child of an
+  earlier review is never reconciled: F4 creates its own children and the parent table and PR
+  summary carry every review's rows (docs/specs/04-workflows.md §8.4 and
+  `docs/specs/08-decisions.md` §17 Z99). A human then approves the new children on GitHub and
+  the loop continues with the next `A1` round.
 - **`I7` update-roadmap** — the same definition `implement` runs, with `fix`'s own condition:
   green iff the loop ended because `select` found **no** available child (not `--max-iterations`,
   a denied gate or an ambiguous verdict), **every** `iter{N}-test` stage succeeded, and the last

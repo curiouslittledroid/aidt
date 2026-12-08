@@ -552,9 +552,10 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
   (`Approve` / `Request changes` / `Blocked`) and the findings block from the final message
   (§18, M1/M3).
 - If `Blocked`, the workflow stops and reports — it does not publish.
-- `R1` findings are extracted into `<run-dir>/artifacts/findings.json` (stable `F1..Fn` ids
-  **scoped to the review that produced them**, §8.4; priority, confidence, evidence, impact,
-  trigger/effect, location, suggested fix). This is the wrapper-side equivalent of "findings
+- `R1` findings are extracted into `<run-dir>/artifacts/findings.json` (stable, **review-local**
+  `F1..Fn` ids — every review restarts at `F1`; the review identity rides in the publish
+  manifest and the publisher scopes each id once, §8.4; priority, confidence, evidence,
+  impact, trigger/effect, location, suggested fix). This is the wrapper-side equivalent of "findings
   from the immediately preceding review in this session" (decision B2), so `R2` does not depend
   on session memory.
 - `R2` receives `$1=<pr>`; it invokes the bundled `publish_review_followups.py` with the
@@ -609,21 +610,35 @@ preflight (PR exists, branch exists, its worktree is located, no other run activ
   no `closed_issues` entry is recorded, so no issue in it is closed — never a subset.
 - Re-review uses the **fresh reviewer model** rule; if only one reviewer model is configured,
   AIDT warns and (under `--strict`) refuses.
-- **A published finding's identity includes the review that produced it** (X5.1, §17 Z98). Every
+- **A published finding's identity includes the review that produced it** (X5.1, §17
+  Z98/Z99). Every
   review restarts its ids at `F1`, so a `(pr_url, F{n})` identity cannot tell a re-review's
   finding from an earlier review's — which is how PR #276's two new findings were matched onto
   the closed children #278/#279, reported `preserved closed` and published nothing. The
   manifest AIDT writes for a publish (`artifacts/iter{N}-review-manifest.json` here,
-  `artifacts/findings.json` in §8.3) therefore carries the **review identity** as one string:
+  `artifacts/review-manifest.json` in §8.3; the `findings.json` beside each is the evidence
+  artifact and the publisher never reads it) therefore carries that **review identity** as one
+  string in a **required top-level `reviewId`** sibling of `findings` (§17 Z99):
+  `{"reviewId": "20261208T105852Z-pr-276-fix:iter2", "findings": [{"id": "F1", …}]}`. It is
   the run id for a single `review`, and the run id plus the loop iteration (`<run id>:iter<N>`)
   for a `fix` re-review, because one `fix` run re-reviews once per iteration while two runs'
-  iteration 1 differ only by run id. Each published finding id is **scoped** by it: the child
-  marker's `finding_id` value is `<review identity>:F{n}`, e.g.
-  `20261208T105852Z-pr-276-fix:iter2:F3`, so two reviews' `F1` are two distinct children. The
+  iteration 1 differ only by run id. The publisher accepts it only as a non-empty string
+  matching `^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter\d+)?$` — no whitespace and no colon beyond its
+  own `:iter<N>` suffix, so a marker value can never be split wrongly. Each finding's `id`
+  stays the **bare, review-local `F{n}`** — sequential `F1..Fn` in review order, exactly the
+  value the publisher has always validated — so `logic.py`'s `_ID_RE` and sequential check,
+  `aidw/findings.py:to_manifest_entry`'s per-entry shape and the prompt's "assign stable IDs in
+  review order: `F1`, `F2`" do not change, and no manifest ever stores a scoped value. The
+  scoping happens **once**, in the publisher, when it composes `<reviewId>:<id>`: that composed
+  value is the child marker's `finding_id` (e.g. `20261208T105852Z-pr-276-fix:iter2:F3`), the id
+  the publisher prints in its `<scoped id>: created #N <url>` line, and the id that keys
+  `review`'s run state `child_issues` — so two reviews' `F1` are two distinct children. The
   marker **templates** do not move — `finding={finding_id}` is still the frozen D5 grammar
   (§7.2) and the `AIDW_REVIEW_FOLLOWUP_CONFIG` handoff is still one contract — so no marker
-  migration is owed. Matching is exact on the scoped id first; on a miss one **legacy** pass
-  reconciles the *open* child carrying the bare `F{n}` marker the pre-scoping reviews on PRs
+  migration is owed. The marker value alone says which pass an existing child belongs to: one
+  matching `^F\d+$` is the pre-scoping **legacy** `F{n}`, one containing a colon is a scoped
+  id. Matching is exact on the composed scoped id first; on a miss one **legacy** pass
+  reconciles the *open* child carrying that bare `F{n}` marker the pre-scoping reviews on PRs
   #263/#252/#254 wrote, so a still-open finding is not duplicated, while a **closed**
   bare-`F{n}` child never matches — that is exactly the absorption this rule forbids, and
   `preserved-closed` survives only for re-publishing the *same* scoped identity. The parent

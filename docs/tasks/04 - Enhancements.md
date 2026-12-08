@@ -372,9 +372,12 @@ clear. Neither is loud — both runs exit 0 and print `succeeded`.
   Settled in this task's preflight (`docs/implementation-results/04-X5.1/preflight-report.md`,
   verdict READY) and recorded as `docs/specs/08-decisions.md` §17 Z98: **the manifest gains a
   review identity and each published finding id is scoped by it** (`<run id>:iter<N>:F{n}` for a
-  `fix` re-review, `<run id>:F{n}` for a single `review`). The marker templates stay
-  byte-identical — only the value rendered into `finding={finding_id}` changes — so no marker
-  migration is owed. The markers already on open PRs (#263, #252, #254) get the **legacy read
+  `fix` re-review, `<run id>:F{n}` for a single `review`). The manifest shape itself is fixed
+  as well (`§17 Z99`): a required top-level `reviewId` sibling of `findings` carries that
+  identity, each finding's `id` stays the bare `F{n}`, and the publisher composes
+  `<reviewId>:<id>` once when it renders the marker, prints its child line and keys
+  `child_issues`. The marker templates stay byte-identical — only the value rendered into
+  `finding={finding_id}` changes — so no marker migration is owed. The markers already on open PRs (#263, #252, #254) get the **legacy read
   path**: a scoped-id miss reconciles the *open* bare-`F{n}` child instead of duplicating it,
   while a **closed** bare-`F{n}` child never matches. `docs/specs/04-workflows.md` §8.4 states
   the rule once; the parent table and the PR summary are rebuilt from the parent's native
@@ -383,12 +386,12 @@ clear. Neither is loud — both runs exit 0 and print `succeeded`.
     (`reconcile_child`, the scoped and legacy matching passes, the child-derived parent table
     and summary, the `preserved-closed` record), `prompts/scripts/review-followup/gh.py` and
     `constants.py` (the value rendered into `finding={finding_id}`), `logic.py`
-    (`Finding`/`parse_manifest` accepting the manifest's review-identity field),
-    `aidw/findings.py` (`to_manifest_entry` writes the identity), `aidw/workflows/review.py`
+    (`Finding`/`parse_manifest` reading the required `reviewId`),
+    `aidw/findings.py` (`to_manifest` writes `reviewId`), `aidw/workflows/review.py`
     and `aidw/workflows/fix.py` (its callers), `aidw/github.py` (`parse_publish_output` keys
     `child_issues` on the scoped id), the prompts that document the manifest keys,
     `docs/specs/04-workflows.md` §§8.3, 8.4, `docs/specs/workflow-stages.md` (`R1`, `F4`), the
-    implementation's own new row in `docs/specs/08-decisions.md` §17 (Z98 settles the
+    implementation's own new row in `docs/specs/08-decisions.md` §17 (Z98/Z99 settle the
     answers), and the tests below; **must stay byte-identical** because the mechanism changes
     the substituted value and never the grammar: `docs/specs/03-gates-and-prompts.md` §7.2 and
     `docs/specs/target-repo-config.md` (the `github:` marker inventory).
