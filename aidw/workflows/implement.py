@@ -224,6 +224,15 @@ _PROMPT_NAME = re.compile(
 
 _PR_URL = re.compile(r"https?://\S*/pull/(\d+)")
 
+#: `state.pr` key I6's PR number is recorded under (docs/specs/05-run-state.md §9.2). :func:`_record_pr`
+#: writes it from the stage's transcript and :func:`_phase_pr` re-reads it, because the stage's
+#: exit 0 is not evidence that the PR exists: the publisher is told to stop instead of
+#: committing when a gate is red, and a stop is still a successful Pi turn. The same key is
+#: what :mod:`aidw.discovery` hands a chain's `pr_number` token, so an absent number is a
+#: failed run, never a succeeded one that leaves the chain with nothing to resolve
+#: (docs/specs/08-decisions.md §17 Z90).
+PR_NUMBER_KEY = "number"
+
 
 def worktree_add_command(
     workspace: WorkspacePaths, branch: str, base_branch: str
@@ -1077,7 +1086,7 @@ def _record_pr(state: RunState, repo: TargetRepo, record) -> None:
     text = _read_out(record) or ""
     match = _PR_URL.search(text)
     if match:
-        state.pr = {**state.pr, "number": int(match.group(1)), "url": match.group(0)}
+        state.pr = {**state.pr, PR_NUMBER_KEY: int(match.group(1)), "url": match.group(0)}
     state.pr["changed_files"] = git.changed_files(repo.root, repo.base_branch)
 
 
@@ -2208,6 +2217,23 @@ def _phase_pr(planned: _Planned) -> _Stop | None:
         print(f"stage {planned.pr_plan.name} failed: {record.error}", file=sys.stderr)
         return _Stop(1)
     _record_pr(state, planned.locate.target, record)
+    if state.pr.get(PR_NUMBER_KEY) is None:
+        # I6's postcondition is "the PR exists", and this stage's exit 0 does not prove it:
+        # `prompts/pr.md` tells the publisher to stop and fix the failure before committing,
+        # and a Pi turn that stops successfully still exits 0. Observed live in
+        # `20261207T204536Z-10-OB1.2-implement`, where a red gate made the publisher obey that
+        # rule and the run then recorded `succeeded` with no PR — so the chain's `pr_number`
+        # token had nothing to resolve and the next step failed instead of this one
+        # (docs/specs/08-decisions.md §17 Z90).
+        print(
+            "stage pr opened no pull request: I6's transcript carries no PR URL, so the "
+            "commit/push/PR step did not run (the publisher stops before committing when a "
+            "gate is red). Fix the failure the transcript names, then re-run "
+            "`aidw implement <task-prompt> --resume --from pr`.",
+            file=sys.stderr,
+        )
+        _mark_failed(state, planned.directory, planned.pr_plan.name)
+        return _Stop(1)
     return None
 
 

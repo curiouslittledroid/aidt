@@ -228,7 +228,7 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   delta brief's shrink drops the classification. It is not part of the published findings
   manifest (`to_manifest_entry`), whose shape is unchanged.
 
-  **Once a `spec-gap` denial is recorded, a later round may clear it (Z87).** The block is
+  **Once a `spec-gap` denial is recorded, a later round may clear it (Z89).** The block is
   settled by changing the cited spec or roadmap, so the `--from-prompt` continuation's
   re-review is the verification: a `Kind: spec-gap` finding that carries `Verdict on this
   finding: resolved` is not a stop **when the run's latest `approve-task-prompt` record is
@@ -279,7 +279,7 @@ preflight (control worktree on the base branch, clean tree; refuse on an unticke
   loop's shape, and neither is a larger default budget. For a recorded `spec-gap` stop,
   `--from-prompt` is the only route (the mechanism is deliberately not `review-loop`, so
   `--resume` refuses), and its re-review's per-finding `resolved` verdict is what clears the
-  recorded gap after the human has changed the cited source (Z87).
+  recorded gap after the human has changed the cited source (Z89).
 - Every verdict-bearing exit records the `approve-task-prompt` gate with a per-round summary —
   rounds run, findings per round, fixes per round, final verdict, and whether any fix ran after
   the last review — in the gate `detail`, `run.log` and stdout (H7).
@@ -512,7 +512,10 @@ preflight (target config + compatibility, declared stage-list validity,
   tree that no longer exists is a stale stop rather than a repeat one (07-C8, §17 Z59). A `Pass`
   clears `test_failing_criteria`, so that key is the current decision and never a history.
 - `I6` commits the accumulated uncommitted change set, pushes, and opens the PR. AIDT does not
-  commit before this stage.
+  commit before this stage. The stage's transcript is then re-read for the PR URL: a
+  `succeeded` `I6` that records no `pr.number` fails the run (exit 1, `status: failed`, resume
+  point `pr`), naming the failure the transcript reports and the `--resume --from pr` route,
+  because an agent's exit 0 is not evidence that the commit, push and PR happened (§17 Z90).
 - The build results name the task's pull request at the very top of the document, immediately
   above their `## Summary` section, and that number is the one fact the document cannot know when
   it is written: `I5` runs before `I6`, the only stage that opens the PR. So `I5` resolves it
