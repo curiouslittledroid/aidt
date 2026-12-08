@@ -281,14 +281,40 @@ class RunState:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RunState":
+        missing = [
+            key
+            for key in ("run_id", "workflow", "created_at", "repo_root")
+            if not isinstance(data.get(key), str)
+        ]
+        if missing:
+            # Fail closed, like ``ChainRecord.from_dict``'s identity rule: a run with no id,
+            # workflow, timestamp or repo root cannot be listed, classified or resumed, and
+            # inventing any of them would make the record name a run that never existed.
+            # ``ValueError`` rather than the ``TypeError`` ``cls(**scalar)`` would raise,
+            # because ``ValueError`` is the class ``list_runs``/``sync`` skip (Z94).
+            raise ValueError(
+                f"incomplete run record: missing or non-string {', '.join(missing)}"
+            )
         known = {f.name for f in fields(cls)}
-        stages = [StageRecord(**_filter(StageRecord, s)) for s in data.get("stages", [])]
-        gates = [GateRecord(**_filter(GateRecord, g)) for g in data.get("gates", [])]
+        stages = [
+            StageRecord(**_filter(StageRecord, entry))
+            for entry in _object_list(data, "stages", record="run")
+        ]
+        gates = [
+            GateRecord(**_filter(GateRecord, entry))
+            for entry in _object_list(data, "gates", record="run")
+        ]
         outcomes = [
-            GateOutcome(**_filter(GateOutcome, o))
-            for o in data.get("gate_outcomes", [])
+            GateOutcome(**_filter(GateOutcome, entry))
+            for entry in _object_list(data, "gate_outcomes", record="run")
         ]
         scalar = {k: v for k, v in data.items() if k in known}
+        scalar.update(
+            {
+                key: _object_field(data, key, record="run")
+                for key in ("git", "task", "pr", "resume")
+            }
+        )
         scalar["stages"] = stages
         scalar["gates"] = gates
         scalar["gate_outcomes"] = outcomes
@@ -330,6 +356,46 @@ class RunState:
 def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:
     known = {f.name for f in fields(cls)}
     return {k: v for k, v in data.items() if k in known}
+
+
+def _object_list(
+    data: dict[str, Any], key: str, *, record: str
+) -> list[dict[str, Any]]:
+    """``data[key]`` as a list of objects, ``[]`` when absent, **refused** in any other shape.
+
+    A missing key is the additive-field case (docs/specs/05-run-state.md §9.2: absent reads as
+    the field's default); a key of the wrong shape is not. Silently reading ``steps: {...}``
+    as an empty chain would hand a resume a record with no steps and no error, and reading
+    ``stages: {...}`` as an empty run would hide a corrupt ``state.json`` from ``list_runs``
+    and ``observability.sync``, which skip a record only when :func:`load` **refuses** it
+    (10-OB2.1, docs/specs/run-observability.md §9, Z94). So the shape is refused exactly as a
+    bad version is — and as a ``ValueError``: an ``AttributeError`` out of the comprehension
+    is in no caller's skip set, so one damaged record would abort a whole walk instead of
+    being skipped.
+    """
+    value = data.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise ValueError(f"malformed {record} record: {key!r} must be a list of objects")
+    return value
+
+
+def _object_field(
+    data: dict[str, Any], key: str, *, record: str
+) -> dict[str, Any]:
+    """:func:`_object_list` one level up: one object, ``{}`` when absent, refused otherwise.
+
+    ``git: "main"`` is corruption, not an omission: reading it as ``{}`` would let the record
+    load and then make ``latest_for_branch`` raise ``AttributeError`` long after the damaged
+    file was accepted (Z94).
+    """
+    value = data.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"malformed {record} record: {key!r} must be an object")
+    return value
 
 
 def run_dir(runs_root: Path, run_id: str) -> Path:
@@ -705,8 +771,20 @@ def append_gate_outcomes(
 
 
 def load(directory: Path) -> RunState:
-    """Read a run's state. Lock-free by design: writers publish atomically."""
+    """Read a run's state. Lock-free by design: writers publish atomically.
+
+    Refuses — with :class:`ValueError`, the one class :func:`list_runs` and
+    ``aidw.observability.sync`` skip — a document that is not a JSON object, a record that is
+    missing its identity, and a record whose list or mapping fields are the wrong shape; not
+    only a ``schema_version`` mismatch (10-OB2.1, docs/specs/run-observability.md §9, Z94). A
+    shape defect that escaped as ``AttributeError``/``TypeError`` would abort a caller's whole
+    walk instead of skipping one damaged run.
+    """
     data = json.loads(state_path(directory).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"malformed run record in {directory}: the document must be a JSON object"
+        )
     version = data.get("schema_version")
     if version != SCHEMA_VERSION:
         raise ValueError(
@@ -847,19 +925,9 @@ _ATTEMPT_FIELDS = (
 )
 
 
-def _object_list(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    """``data[key]`` as a list of objects, ``[]`` when absent, and **refused** in any other shape.
-
-    A missing key is the additive-field case (§8: absent reads as ``None``); a key of the wrong
-    shape is not — silently reading ``steps: {...}`` as an empty chain would hand a resume a
-    record with no steps and no error, so it is refused exactly as a bad version is.
-    """
-    value = data.get(key)
-    if value is None:
-        return []
-    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
-        raise ValueError(f"malformed chain record: {key!r} must be a list of objects")
-    return value
+# ``_object_list``/``_object_field`` — the shape refusals both records share — sit beside
+# ``_filter`` above, in the run-state half of this module: one implementation so the two
+# records cannot drift into two strictness regimes (Z94).
 
 
 def published_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -1032,7 +1100,7 @@ class ChainStepRow:
         # before a field existed still loads at the same schema version (contract §8).
         scalar["attempts"] = [
             ChainStepAttempt.from_dict(attempt)
-            for attempt in _object_list(data, "attempts")
+            for attempt in _object_list(data, "attempts", record="chain")
         ]
         return cls(**scalar)
 
@@ -1103,7 +1171,10 @@ class ChainRecord:
             chain_run_id=data["chain_run_id"],
             inputs=dict(inputs),
             schema_version=data.get("schema_version", CHAIN_SCHEMA_VERSION),
-            steps=[ChainStepRow.from_dict(row) for row in _object_list(data, "steps")],
+            steps=[
+                ChainStepRow.from_dict(row)
+                for row in _object_list(data, "steps", record="chain")
+            ],
             branch=branch,
         )
 
@@ -1441,6 +1512,12 @@ def load_chain(directory: Path) -> ChainRecord:
     because a resume would act on it.
     """
     data = json.loads(chain_path(directory).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        # The same top-level refusal :func:`load` makes, so both records answer a non-object
+        # document with ``ValueError`` and ``list_chains``/``list_runs`` skip it alike (Z94).
+        raise ValueError(
+            f"malformed chain record in {directory}: the document must be a JSON object"
+        )
     version = data.get("schema_version")
     if version != CHAIN_SCHEMA_VERSION:
         raise ValueError(

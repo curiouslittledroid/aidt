@@ -521,14 +521,26 @@ with the index about whether a lock is live.
   is untouched, so nothing is lost but the time the rebuild takes.
 - **A run's `state.json` unreadable or a schema mismatch:** `list_runs` already skips
   unreadable records (`aidw/state.py`); `sync` does the same, so one damaged run directory
-  never blocks the index, matching the existing `list_runs`/`list_chains` contract.
+  never blocks the index, matching the existing `list_runs`/`list_chains` contract. "Unreadable"
+  is whatever `load` **refuses**, and since Z94 that is every malformed class, all as
+  `ValueError`: a file that will not parse (`OSError`, `json.JSONDecodeError`), a
+  `schema_version` mismatch, a document that is not a JSON object, a record missing its
+  `run_id`/`workflow`/`created_at`/`repo_root`, and a record whose list fields
+  (`stages`/`gates`/`gate_outcomes`) or mapping fields (`git`/`task`/`pr`/`resume`) are the
+  wrong shape. The skip set is not widened to `AttributeError`/`TypeError`: those signal a
+  defect in this codebase, and a shape they hid would be reported as damaged evidence by every
+  walk instead of failing loudly once. `sync` counts such a run in `SyncResult.unreadable` and
+  leaves any rows it already had.
 - **A run deleted from the tree:** its rows are dropped on the next `sync`.
 - **Concurrent `sync`:** the flock + WAL pair means readers never block and two rebuilds
   serialize instead of corrupting.
 - **New toolkit versions:** the classifier runs over `RunState`, whose fields are
   additive at `SCHEMA_VERSION` 1; a future field the classifier does not know simply does
   not affect the derivation, and a future `SCHEMA_VERSION` bump is refused by `load`
-  exactly as today, which `sync` surfaces as a skipped run rather than a crash.
+  exactly as today, which `sync` surfaces as a skipped run rather than a crash. Additive
+  means *absent*, not *retyped*: a record that omits a field still loads with its default,
+  while a field holding the wrong shape is a `ValueError` (Z94), so an additive writer must
+  never publish a placeholder of the wrong type.
 - **State root inside a working tree (single-checkout):** the DB sits beside `state.json`
   in the already-machine-local, already-ignored state root; it adds no new
   write-outside-the-repo surface beyond the state root `aidw` already owns.
