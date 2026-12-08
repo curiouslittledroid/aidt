@@ -527,10 +527,31 @@ with the index about whether a lock is live.
   `schema_version` mismatch, a document that is not a JSON object, a record missing its
   `run_id`/`workflow`/`created_at`/`repo_root`, and a record whose list fields
   (`stages`/`gates`/`gate_outcomes`) or mapping fields (`git`/`task`/`pr`/`resume`) are the
-  wrong shape. The skip set is not widened to `AttributeError`/`TypeError`: those signal a
+  wrong shape. Since Z95 the refusal reaches one level deeper, to the entries themselves: a
+  `stages`/`gates`/`gate_outcomes` entry missing its required keys (`stages: [{}]`), a stage
+  `usage` that is not an object, and a gate outcome `command` that is not a list are the same
+  `ValueError` — the `TypeError`/`AttributeError` they escaped as before is in no skip set.
+  The skip set is not widened to `AttributeError`/`TypeError`: those signal a
   defect in this codebase, and a shape they hid would be reported as damaged evidence by every
   walk instead of failing loudly once. `sync` counts such a run in `SyncResult.unreadable` and
-  leaves any rows it already had.
+  leaves any rows it already had; the per-run derivation runs inside the same guard and inside
+  a savepoint (Z95), so a scalar `load` does not type-check but no `float()` takes
+  (`duration_seconds: "abc"`) is one unreadable run with its rows intact, never an aborted
+  sync. Since Z96 a scalar that *parses* but is not a finite number is refused the same way:
+  `json` parses `1e999` as `inf`, which `float()` takes, so the bare `int()` raised the
+  `OverflowError` in no skip set — `RunState.totals()` and the index's own scalar derivations
+  each convert through one finite-checking boundary that refuses it (and anything `float()`
+  refuses) as the `ValueError` above, and a `nan` cost is refused rather than written through.
+  Since Z97 every value the index **binds** is validated at the same boundary, because the
+  driver's own refusals are the wrong class to catch: a huge-but-finite integer (`10**30`
+  passes every finite check and then exceeds SQLite's signed 64-bit `INTEGER`), a value of
+  the wrong type for a `TEXT` or `REAL` column (`git.branch` as an object, a string
+  `duration_seconds`), and a non-string stage `started_at`/`ended_at` (which made the
+  `min`/`max` over stage stamps raise `TypeError`) are each refused as the same
+  `ValueError` by `_sqlite_int`/`_text`/`_real` and by the entry validation, so one damaged
+  run is skipped and no `sqlite3` error ever escapes. `ProgrammingError` is deliberately
+  **not** caught: a wrong statement or placeholder count raises it too, and a code defect
+  must never be reported as damaged evidence.
 - **A run deleted from the tree:** its rows are dropped on the next `sync`.
 - **Concurrent `sync`:** the flock + WAL pair means readers never block and two rebuilds
   serialize instead of corrupting.

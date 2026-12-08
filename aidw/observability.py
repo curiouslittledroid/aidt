@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import sqlite3
 import time
@@ -459,10 +460,96 @@ def _delete_repo(conn: sqlite3.Connection, slug: str) -> None:
     conn.execute("DELETE FROM repos WHERE slug = ?", (slug,))
 
 
+def _float(value: Any, *, where: str) -> float:
+    """One derived number, refused as ``ValueError`` whatever ``float()`` would raise.
+
+    Z95: a record ``load`` accepted can still be damaged in a scalar
+    (``duration_seconds: "abc"``), and the derivation must refuse it with the one class
+    the per-run guard in :func:`_walk_repo` skips — never the ``TypeError``/``ValueError``
+    mix ``float()`` itself raises, and never a silent ``or 0`` that invents a number.
+    Z96: a number that is not *finite* is refused here too — ``json`` parses ``1e999``
+    as ``inf``, which ``float()`` takes, and the ``int(inf)`` out of
+    :func:`_usage_counter` would raise the ``OverflowError`` no skip set contains —
+    so :meth:`RunState.totals` and this boundary refuse it as the same ``ValueError``.
+    ``OverflowError`` is caught explicitly: ``float(10**1000)`` — a valid JSON integer —
+    raises it, and the earlier ``except (TypeError, ValueError)`` let that case abort the
+    whole sync (PR #276 re-review).
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"malformed run record: {where}") from error
+    if not math.isfinite(number):
+        raise ValueError(f"malformed run record: {where} is not a finite number")
+    return number
+
+
+#: SQLite's ``INTEGER`` is a signed 64-bit value. A Python ``int`` outside it is refused by
+#: the *driver* at bind time with ``OverflowError`` — which is not the ``ValueError`` the
+#: per-run guard skips, so before Z96 a huge-but-finite counter (``10**30`` passes
+#: :func:`_float`) aborted the whole sync and rolled the transaction back.
+SQLITE_INT_MIN = -(2**63)
+SQLITE_INT_MAX = 2**63 - 1
+
+
+def _sqlite_int(value: Any, *, where: str) -> int | None:
+    """One value for an ``INTEGER`` column, refused as ``ValueError`` when it cannot bind.
+
+    ``None`` stays ``None`` — "not recorded", which is what a stage with no ``usage`` or no
+    ``exit_code`` carries — and anything else must be an ``int`` inside SQLite's signed
+    64-bit range. A ``bool`` is refused even though Python counts it as an ``int``: a state
+    field holding ``true`` where a count belongs is damage, not the number 1. This is the
+    bind-time half of Z94/Z95/Z96's one rule — every data-dependent refusal leaves the
+    derivation as the single ``ValueError`` the unchanged per-run guard skips.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"malformed run record: {where} must be an integer or null")
+    if not SQLITE_INT_MIN <= value <= SQLITE_INT_MAX:
+        raise ValueError(
+            f"malformed run record: {where} is outside SQLite's INTEGER range"
+        )
+    return value
+
+
+def _text(value: Any, *, where: str) -> str | None:
+    """One value for a ``TEXT`` column, refused as ``ValueError`` when it is not a string.
+
+    The free-form mappings (``git``, ``task``, ``pr``) are only checked to be objects, so
+    ``{"branch": {"nested": 1}}`` reaches the bind — where the driver raises
+    ``ProgrammingError: Error binding parameter: type 'dict' is not supported``, the one
+    class the per-run guard must not catch (it is also what a wrong statement raises).
+    Refusing it here keeps the failure data-shaped and the one ``ValueError`` (Z96).
+    """
+    if value is None or isinstance(value, str):
+        return value
+    raise ValueError(f"malformed run record: {where} must be a string or null")
+
+
+def _real(value: Any, *, where: str) -> float | None:
+    """One value for a ``REAL`` column, refused as ``ValueError`` when it is not a number.
+
+    Same rule as :func:`_text` for the numeric columns the writer copies through: a string
+    ``duration_seconds`` would otherwise bind as TEXT into a ``REAL`` column (SQLite's
+    dynamic typing accepts it), so the row would carry a value §4.1's aggregations cannot
+    compare and nothing would report it.
+    """
+    if value is None:
+        return None
+    return _float(value, where=where)
+
+
 def _usage_counter(stage: StageRecord, name: str) -> int:
     """One stage ``usage`` counter, ``0`` when the record has no usage at all."""
     usage = stage.usage or {}
-    return int(usage.get(name, 0) or 0)
+    value = usage.get(name, 0)
+    if not value:
+        return 0
+    where = f"stage {stage.name!r} usage {name!r} is not a number"
+    counted = _sqlite_int(int(_float(value, where=where)), where=where)
+    assert counted is not None  # `_float` already refused a non-number; `0` above is explicit
+    return counted
 
 
 def _stage_cost(record: StageRecord) -> float | None:
@@ -474,8 +561,17 @@ def _stage_cost(record: StageRecord) -> float | None:
     """
     usage = record.usage or {}
     if usage:
-        return float(usage.get("cost_usd", 0.0) or 0.0)
-    return None if record.cost_usd is None else float(record.cost_usd)
+        value = usage.get("cost_usd", 0.0)
+        if not value:
+            return 0.0
+        return _float(value, where=f"stage {record.name!r} usage 'cost_usd' is not a number")
+    return (
+        None
+        if record.cost_usd is None
+        else _float(
+            record.cost_usd, where=f"stage {record.name!r} cost_usd is not a number"
+        )
+    )
 
 
 def _duration_sum(stages: list[StageRecord]) -> float:
@@ -485,22 +581,39 @@ def _duration_sum(stages: list[StageRecord]) -> float:
     working, so it is not "time this run spent" (Z92(a)). A run with no stages sums to
     ``0.0``: no work was measured.
     """
-    return sum(float(stage.duration_seconds or 0.0) for stage in stages)
+    return sum(
+        _float(
+            stage.duration_seconds or 0.0,
+            where=f"stage {stage.name!r} duration_seconds is not a number",
+        )
+        for stage in stages
+    )
 
 
 def _first_stage_start(stages: list[StageRecord]) -> str | None:
     """The earliest recorded stage ``started_at``, or ``None`` when none recorded one.
 
     The comparison is a string comparison, which is chronological for the ISO-8601 UTC
-    ``Z`` stamps ``state.json`` carries (§9.1's ``run_id`` stamp format).
+    ``Z`` stamps ``state.json`` carries (§9.1's ``run_id`` stamp format). Non-strings are
+    filtered out rather than compared: ``load`` already refuses one at the entry boundary
+    (Z96), and this keeps ``min``/``max`` total for any in-memory record whose mixed types
+    would otherwise raise the ``TypeError`` no skip set contains.
     """
-    starts = [stage.started_at for stage in stages if stage.started_at]
+    starts = [
+        stage.started_at
+        for stage in stages
+        if isinstance(stage.started_at, str) and stage.started_at
+    ]
     return min(starts) if starts else None
 
 
 def _last_stage_end(stages: list[StageRecord]) -> str | None:
     """The latest recorded stage ``ended_at``; ``max`` for the same reason as above."""
-    ends = [stage.ended_at for stage in stages if stage.ended_at]
+    ends = [
+        stage.ended_at
+        for stage in stages
+        if isinstance(stage.ended_at, str) and stage.ended_at
+    ]
     return max(ends) if ends else None
 
 
@@ -548,23 +661,23 @@ def _write_run(
         (
             slug,
             run_id,
-            record.workflow,
-            record.created_at,
-            record.status,
+            _text(record.workflow, where="'workflow'"),
+            _text(record.created_at, where="'created_at'"),
+            _text(record.status, where="'status'"),
             outcome.outcome,
             outcome.reason,
             is_active,
-            git.get("branch"),
-            git.get("base"),
-            task.get("phase"),
-            task.get("epic"),
-            task.get("task"),
-            pr.get("number"),
-            record.toolkit_version,
-            record.config_hash,
+            _text(git.get("branch"), where="git 'branch'"),
+            _text(git.get("base"), where="git 'base'"),
+            _text(task.get("phase"), where="task 'phase'"),
+            _text(task.get("epic"), where="task 'epic'"),
+            _text(task.get("task"), where="task 'task'"),
+            _sqlite_int(pr.get("number"), where="pr 'number'"),
+            _text(record.toolkit_version, where="'toolkit_version'"),
+            _text(record.config_hash, where="'config_hash'"),
             totals["cost_usd"],
-            totals["input_tokens"],
-            totals["output_tokens"],
+            _sqlite_int(totals["input_tokens"], where="total 'input_tokens'"),
+            _sqlite_int(totals["output_tokens"], where="total 'output_tokens'"),
             sum(_usage_counter(stage, "total_tokens") for stage in stages),
             sum(_usage_counter(stage, "cache_read") for stage in stages),
             _duration_sum(stages),
@@ -582,18 +695,18 @@ def _write_run(
             (
                 slug,
                 run_id,
-                stage.name,
-                stage.agent,
+                _text(stage.name, where="stage 'name'"),
+                _text(stage.agent, where=f"stage {stage.name!r} 'agent'"),
                 # §5: the stage's recorded ``qualified_model``, so "usage by model" is a
                 # GROUP BY over this column.
-                stage.model,
-                stage.status,
-                stage.exit_code,
-                stage.stop_reason,
-                stage.attempts,
-                stage.started_at,
-                stage.ended_at,
-                stage.duration_seconds,
+                _text(stage.model, where=f"stage {stage.name!r} 'model'"),
+                _text(stage.status, where=f"stage {stage.name!r} 'status'"),
+                _sqlite_int(stage.exit_code, where=f"stage {stage.name!r} 'exit_code'"),
+                _text(stage.stop_reason, where=f"stage {stage.name!r} 'stop_reason'"),
+                _sqlite_int(stage.attempts, where=f"stage {stage.name!r} 'attempts'"),
+                _text(stage.started_at, where=f"stage {stage.name!r} 'started_at'"),
+                _text(stage.ended_at, where=f"stage {stage.name!r} 'ended_at'"),
+                _real(stage.duration_seconds, where=f"stage {stage.name!r} 'duration_seconds'"),
                 _stage_cost(stage),
                 _usage_counter(stage, "input_tokens") if counted else None,
                 _usage_counter(stage, "output_tokens") if counted else None,
@@ -601,9 +714,12 @@ def _write_run(
                 _usage_counter(stage, "cache_read") if counted else None,
                 _usage_counter(stage, "cache_write") if counted else None,
                 _usage_counter(stage, "reasoning") if counted else None,
-                stage.tool_seconds,
-                stage.generation_seconds,
-                stage.error,
+                _real(stage.tool_seconds, where=f"stage {stage.name!r} 'tool_seconds'"),
+                _real(
+                    stage.generation_seconds,
+                    where=f"stage {stage.name!r} 'generation_seconds'",
+                ),
+                _text(stage.error, where=f"stage {stage.name!r} 'error'"),
             ),
         )
 
@@ -619,9 +735,12 @@ def _write_run(
                 gate.status,
                 gate.stage,
                 gate.at,
-                gate.exit_code,
-                gate.duration_seconds,
-                gate.summary,
+                _sqlite_int(gate.exit_code, where=f"gate outcome {gate.key!r} 'exit_code'"),
+                _real(
+                    gate.duration_seconds,
+                    where=f"gate outcome {gate.key!r} 'duration_seconds'",
+                ),
+                _text(gate.summary, where=f"gate outcome {gate.key!r} 'summary'"),
             ),
         )
 
@@ -677,8 +796,28 @@ def _walk_repo(
                 # existing rows are kept — the evidence is still on disk, just unparseable.
                 result = _bump(result, unreadable=1)
                 continue
-            _write_run(conn, slug, run_id, record, state_root=slug_dir.parent)
-            result = _bump(result, synced=1)
+            # Derivation runs inside the same guard (Z95): a record `load` accepted can
+            # still be damaged one level deeper — a `duration_seconds` no `float()`
+            # takes — and that `ValueError` must count one unreadable run, never abort
+            # the whole sync and roll the transaction back. The savepoint keeps a
+            # half-written run atomic, so its existing rows survive exactly as a record
+            # `load` refuses keeps them.
+            conn.execute("SAVEPOINT per_run")
+            try:
+                _write_run(conn, slug, run_id, record, state_root=slug_dir.parent)
+            except ValueError:
+                # §9 / Z96: one run's data refusals, never a code defect. Every bind value
+                # goes through ``_text``/``_real``/``_sqlite_int``/``_float``, which raise
+                # this one class for *data* damage — including a value SQLite itself would
+                # refuse to bind (it raises ``ProgrammingError``, which is deliberately left
+                # to escape so a wrong statement or placeholder count is never mistaken for
+                # damaged evidence, Z94's rule).
+                conn.execute("ROLLBACK TO per_run")
+                result = _bump(result, unreadable=1)
+            else:
+                result = _bump(result, synced=1)
+            finally:
+                conn.execute("RELEASE per_run")
 
     existing = [
         str(row[0])

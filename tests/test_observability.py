@@ -844,6 +844,393 @@ def test_structurally_unreadable_state_does_not_block_other_runs(tmp_path: Path)
     assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
 
 
+def test_entry_level_damage_does_not_block_other_runs(tmp_path: Path) -> None:
+    """A list of objects whose *entries* are wrong is unreadable too (Z95, §9).
+
+    Z94's containers are satisfied — ``stages`` is a list of objects — but the entry
+    itself is malformed, which before Z95 escaped as ``TypeError`` out of
+    ``StageRecord(**...)`` (``stages: [{}]``) or loaded and crashed ``totals()`` with
+    ``AttributeError`` (``usage: "oops"``). Neither class is in the guard's skip set, so
+    one such run aborted the whole sync instead of counting one unreadable run.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    for run_id, stage in (
+        (
+            "20261208T094000Z-empty-stage-implement",
+            {},
+        ),
+        (
+            "20261208T094500Z-string-usage-implement",
+            {"name": "impliment-task", "agent": "implementer", "model": "m",
+             "usage": "oops"},
+        ),
+    ):
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T09:40:00Z",
+                    "repo_root": str(tmp_path),
+                    "stages": [stage],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 2
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_sync_skips_malformed_gate_and_outcome_entries(tmp_path: Path) -> None:
+    """All entry-level record lists use the same fail-closed sync contract (Z95, §9)."""
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    cases = {
+        "20261208T094000Z-empty-gate-implement": {"gates": [{}]},
+        "20261208T094500Z-string-command-implement": {
+            "gate_outcomes": [
+                {
+                    "key": "suite",
+                    "command": "uv run pytest",
+                    "tree": "tree",
+                    "status": "passed",
+                    "stage": "record",
+                    "at": "2026-12-08T09:45:00Z",
+                }
+            ]
+        },
+    }
+    for run_id, extra in cases.items():
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T09:40:00Z",
+                    "repo_root": str(tmp_path),
+                    **extra,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 2
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_bind_time_damage_is_counted_unreadable(tmp_path: Path) -> None:
+    """Every bind-time refusal counts one unreadable run, never a rolled-back sync (Z96, §9).
+
+    Three data-dependent failures the re-review reproduced, each of which aborted the whole
+    transaction before Z96: a mixed-type stage timestamp (``min``/``max`` ``TypeError``, now
+    refused at the entry boundary), a huge-but-finite counter (``10**30`` passes ``_float``,
+    then the ``INTEGER`` bind raised ``OverflowError``), and a value SQLite refuses to bind
+    at all (``git.branch`` as an object → ``InterfaceError``).
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    stage = {"name": "impliment-task", "agent": "implementer", "model": "m"}
+    cases = {
+        "20261208T101000Z-mixed-timestamp-implement": {
+            "stages": [{**stage, "started_at": 123}]
+        },
+        "20261208T101100Z-huge-counter-implement": {
+            "stages": [{**stage, "usage": {"total_tokens": 10**30}}]
+        },
+        "20261208T101200Z-huge-total-implement": {
+            "stages": [{**stage, "usage": {"input_tokens": 10**30}}]
+        },
+        "20261208T101300Z-object-branch-implement": {
+            "stages": [stage],
+            "git": {"branch": {"nested": 1}},
+        },
+    }
+    for run_id, extra in cases.items():
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T10:10:00Z",
+                    "repo_root": str(tmp_path),
+                    **extra,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 4
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_a_run_whose_derivation_fails_is_counted_unreadable(tmp_path: Path) -> None:
+    """Damage `load` accepts but the derivation cannot take skips the run (Z95, §9).
+
+    ``duration_seconds: "not-a-number"`` passes ``from_dict`` (the field is not
+    entry-validated) and raises out of ``_duration_sum`` — inside ``_write_run``, which
+    before Z95 sat outside the per-run guard and aborted the whole sync with a
+    transaction rollback. Now it is the same one unreadable run, with the valid run
+    still indexed.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    run_id = "20261208T095000Z-derivation-implement"
+    damaged = base / BASE_SLUG / "runs" / run_id
+    damaged.mkdir(parents=True)
+    _state_json(damaged).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": run_id,
+                "workflow": "implement",
+                "created_at": "2026-12-08T09:50:00Z",
+                "repo_root": str(tmp_path),
+                "stages": [
+                    {
+                        "name": "impliment-task",
+                        "agent": "implementer",
+                        "model": "m",
+                        "status": "succeeded",
+                        "duration_seconds": "not-a-number",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 1
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_a_usage_derivation_failure_is_counted_unreadable(tmp_path: Path) -> None:
+    """A malformed usage scalar must not escape the per-run failure boundary (Z95, §9)."""
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    run_id = "20261208T095250Z-usage-derivation-implement"
+    damaged = base / BASE_SLUG / "runs" / run_id
+    damaged.mkdir(parents=True)
+    _state_json(damaged).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": run_id,
+                "workflow": "implement",
+                "created_at": "2026-12-08T09:52:50Z",
+                "repo_root": str(tmp_path),
+                "stages": [
+                    {
+                        "name": "impliment-task",
+                        "agent": "implementer",
+                        "model": "m",
+                        "status": "succeeded",
+                        "usage": {"input_tokens": {"not": "a number"}},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 1
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_a_non_finite_usage_scalar_is_counted_unreadable(tmp_path: Path) -> None:
+    """A scalar that parses but no conversion takes skips the run (Z96, §9).
+
+    ``json`` parses ``1e999`` as ``inf`` and ``NaN`` as ``nan``, both of which
+    ``float()`` accepts, so the bare conversions leaked classes no skip set contains:
+    ``int(inf)`` out of ``RunState.totals()`` — which ``_write_run`` calls before any
+    index helper — raised ``OverflowError`` (PR #276 issue #279's trigger), and a
+    ``nan`` cost was written through to the index instead of refused. Both are the
+    same one unreadable run now.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    cases = {
+        "20261208T095750Z-infinite-tokens-implement": {"input_tokens": 1e999},
+        "20261208T095800Z-nan-cost-implement": {"cost_usd": float("nan")},
+    }
+    for run_id, usage in cases.items():
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T09:57:50Z",
+                    "repo_root": str(tmp_path),
+                    "stages": [
+                        {
+                            "name": "impliment-task",
+                            "agent": "implementer",
+                            "model": "m",
+                            "status": "succeeded",
+                            "usage": usage,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 2
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_index_derivations_reject_non_finite_total_cache_and_duration(
+    tmp_path: Path,
+) -> None:
+    """Every observability scalar conversion fails closed, not just ``RunState.totals`` (Z96).
+
+    The existing non-finite test exercises ``RunState.totals`` first via ``input_tokens`` and
+    ``cost_usd``. These cases keep that three-column total valid, then reach the index-only
+    derivations for ``total_tokens``, ``cache_read`` and ``duration_seconds``. Before Z96 the
+    first two leaked ``OverflowError`` and the last one was written as a SQLite NULL, so this
+    independent contract test requires all three damaged runs to be skipped while a valid run
+    is still indexed.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    cases = {
+        "20261208T100000Z-infinite-total-implement": {
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "cost_usd": 0.01,
+                "total_tokens": float("inf"),
+            }
+        },
+        "20261208T100100Z-nan-cache-implement": {
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "cost_usd": 0.01,
+                "cache_read": float("nan"),
+            }
+        },
+        "20261208T100200Z-infinite-duration-implement": {
+            "duration_seconds": float("inf"),
+        },
+        "20261208T100300Z-huge-total-implement": {
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "cost_usd": 0.01,
+                "total_tokens": 10**1000,
+            }
+        },
+    }
+    for run_id, stage_fields in cases.items():
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        stage = {
+            "name": "impliment-task",
+            "agent": "implementer",
+            "model": "m",
+            "status": "succeeded",
+            **stage_fields,
+        }
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T10:00:00Z",
+                    "repo_root": str(tmp_path),
+                    "stages": [stage],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 4
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+def test_a_derivation_failure_keeps_the_runs_existing_rows(tmp_path: Path) -> None:
+    """The per-run savepoint leaves a run's rows intact when its derivation fails (Z95).
+
+    A run indexed while readable and damaged afterwards keeps its rows exactly as a
+    record ``load`` refuses keeps them: without the savepoint, ``_delete_run`` would
+    already have run when ``_duration_sum`` raises, leaving a half-written run.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    run_id = "20261208T095500Z-later-damaged-implement"
+    record = _record(
+        run_id=run_id,
+        created_at="2026-12-08T09:55:00Z",
+        stages=[StageRecord(name="impliment-task", agent="implementer", model="m",
+                            status=SUCCEEDED, duration_seconds=10.0)],
+        gate_outcomes=[],
+    )
+    directory = _write_run(base, BASE_SLUG, run_id, record)
+    assert obs.sync(base).synced == 2
+    assert sorted(row["run_id"] for row in _read(base, "runs")) == sorted(
+        [RUN_ID, run_id]
+    )
+
+    damaged = json.loads(_state_json(directory).read_text(encoding="utf-8"))
+    damaged["stages"][0]["duration_seconds"] = "not-a-number"
+    _state_json(directory).write_text(json.dumps(damaged), encoding="utf-8")
+
+    # ``full=True`` so the timing of the mtime rule is not what the test exercises.
+    result = obs.sync(base, full=True)
+
+    assert result.synced == 1
+    assert result.unreadable == 1
+    assert sorted(row["run_id"] for row in _read(base, "runs")) == sorted(
+        [RUN_ID, run_id]
+    )
+    assert _one(
+        base, "stages", "WHERE run_id = ?", (run_id,)
+    )["duration_seconds"] == 10.0
+
+
 # --------------------------------------------------------------------------- #
 # §8 / Z92(c): is_active from the read-only probe, never acquire
 # --------------------------------------------------------------------------- #

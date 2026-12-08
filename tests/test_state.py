@@ -177,7 +177,10 @@ def test_load_refuses_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
     ``list_runs`` and ``observability.sync`` skip a record only when ``load`` *refuses* it, so a
     wrong shape that parsed as JSON but escaped as ``AttributeError``/``TypeError`` would abort
     the whole walk instead of skipping one damaged run (docs/specs/run-observability.md §9, Z93's
-    open edge, closed by Z94).
+    open edge, closed by Z94). Z95 extends the same refusal one level deeper, to the entries
+    inside ``stages``/``gates``/``gate_outcomes``: ``stages: [{}]`` raised ``TypeError`` out of
+    ``StageRecord(**...)`` and ``usage: "oops"`` loaded only to crash ``RunState.totals()``
+    with ``AttributeError``.
     """
     directory = tmp_path / "run"
     directory.mkdir()
@@ -199,6 +202,44 @@ def test_load_refuses_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
         {**identity, "pr": 0},
         {**identity, "resume": False},
         {**identity, "workflow": None},
+        # Entry-level damage (Z95): the containers are right, the entries are not.
+        {**identity, "stages": [{}]},
+        {**identity, "stages": [{"agent": "a", "model": "m"}]},
+        {
+            **identity,
+            "stages": [
+                {"name": "s", "agent": "a", "model": "m", "usage": "oops"}
+            ],
+        },
+        # Z96: a timestamp that is not a string made the index's `min`/`max` raise the
+        # `TypeError` no skip set contains — a *missing* one is still the additive default.
+        {
+            **identity,
+            "stages": [
+                {"name": "s", "agent": "a", "model": "m", "started_at": 123}
+            ],
+        },
+        {
+            **identity,
+            "stages": [
+                {"name": "s", "agent": "a", "model": "m", "ended_at": ["t"]}
+            ],
+        },
+        {**identity, "gates": [{}]},
+        {**identity, "gate_outcomes": [{}]},
+        {
+            **identity,
+            "gate_outcomes": [
+                {
+                    "key": "suite",
+                    "command": "uv run pytest",
+                    "tree": "t",
+                    "status": "passed",
+                    "stage": "record",
+                    "at": "2026-01-01T00:00:00Z",
+                }
+            ],
+        },
     ):
         (directory / "state.json").write_text(json.dumps(broken), encoding="utf-8")
         with pytest.raises(ValueError, match="malformed run record|incomplete run record"):
@@ -215,6 +256,31 @@ def test_list_runs_skips_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
     broken.mkdir(parents=True)
     (broken / "state.json").write_text(
         json.dumps({"schema_version": state.SCHEMA_VERSION, "stages": {"not": "a list"}}),
+        encoding="utf-8",
+    )
+
+    assert [record.run_id for record in list_runs(runs_root)] == [good.run_id]
+
+
+def test_list_runs_skips_entry_level_damage(tmp_path: Path) -> None:
+    """Entry-level shape damage follows the same skip contract as container damage (Z95)."""
+    runs_root = tmp_path / "runs"
+    good = create_run(runs_root, tmp_path, "implement", label="10-OB2.1")
+    save(state.run_dir(runs_root, good.run_id), good)
+
+    broken = state.run_dir(runs_root, "20260101T000000Z-entry-broken-implement")
+    broken.mkdir(parents=True)
+    (broken / "state.json").write_text(
+        json.dumps(
+            {
+                "schema_version": state.SCHEMA_VERSION,
+                "run_id": broken.name,
+                "workflow": "implement",
+                "created_at": "2026-01-01T00:00:00Z",
+                "repo_root": str(tmp_path),
+                "stages": [{}],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -255,6 +321,38 @@ def test_totals_fall_back_to_stage_cost(tmp_path: Path) -> None:
     run = create_run(tmp_path, tmp_path, "stage", label="t")
     run.record_stage(StageRecord(name="old", agent="a", model="m", cost_usd=0.5))
     assert run.totals() == {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.5}
+
+
+def test_totals_refuse_a_damaged_usage_scalar(tmp_path: Path) -> None:
+    """A scalar `load` accepts must not escape `totals()` as another class (Z96).
+
+    ``1e999`` parses as ``inf``, which ``float()`` takes and the bare ``int()`` refused
+    with ``OverflowError`` — and ``nan`` parses and was summed straight into
+    ``cost_usd`` — while a non-numeric scalar raised ``TypeError``. None of those
+    classes is in any caller's skip set, so every one of them must leave ``totals()``
+    as the ``ValueError`` ``list_runs``/``sync`` already skip
+    (docs/specs/run-observability.md §9).
+    """
+    cases = (
+        {"input_tokens": 1e999},
+        {"input_tokens": float("nan")},
+        {"cost_usd": 1e999},
+        {"input_tokens": {"not": "a number"}},
+        # A valid JSON integer can be too large for float(), which raises OverflowError.
+        {"input_tokens": 10**1000},
+    )
+    for index, usage in enumerate(cases):
+        root = tmp_path / f"case-{index}"
+        run = create_run(root, root, "stage", label="t")
+        run.record_stage(StageRecord(name="s", agent="a", model="m", usage=usage))
+        with pytest.raises(ValueError, match="malformed run record"):
+            run.totals()
+
+    root = tmp_path / "case-fallback-cost"
+    run = create_run(root, root, "stage", label="t")
+    run.record_stage(StageRecord(name="s", agent="a", model="m", cost_usd=float("inf")))
+    with pytest.raises(ValueError, match="malformed run record"):
+        run.totals()
 
 
 def test_saved_state_has_totals_at_the_top(tmp_path: Path) -> None:

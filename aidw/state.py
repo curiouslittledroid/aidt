@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import tempfile
@@ -249,19 +250,38 @@ class RunState:
 
         Values come from each stage's ``usage`` counters; a stage that has a
         ``cost_usd`` but no ``usage`` (for example an older record) still contributes
-        its cost. Planned stages contribute nothing.
+        its cost. Planned stages contribute nothing. A scalar no ``float()`` takes, or
+        a non-finite one, is refused as ``ValueError`` (Z96) — the one class
+        ``list_runs``/``sync`` skip, never the ``OverflowError``/``TypeError`` the bare
+        conversions raise for it.
         """
         input_tokens = 0
         output_tokens = 0
         cost_usd = 0.0
         for record in self.stages:
             usage = record.usage or {}
-            input_tokens += int(usage.get("input_tokens", 0) or 0)
-            output_tokens += int(usage.get("output_tokens", 0) or 0)
+            input_tokens += int(
+                _finite(
+                    usage.get("input_tokens", 0) or 0,
+                    f"stage {record.name!r} usage 'input_tokens' is not a number",
+                )
+            )
+            output_tokens += int(
+                _finite(
+                    usage.get("output_tokens", 0) or 0,
+                    f"stage {record.name!r} usage 'output_tokens' is not a number",
+                )
+            )
             if usage:
-                cost_usd += float(usage.get("cost_usd", 0.0) or 0.0)
+                cost_usd += _finite(
+                    usage.get("cost_usd", 0.0) or 0.0,
+                    f"stage {record.name!r} usage 'cost_usd' is not a number",
+                )
             elif record.cost_usd:
-                cost_usd += float(record.cost_usd)
+                cost_usd += _finite(
+                    record.cost_usd,
+                    f"stage {record.name!r} cost_usd is not a number",
+                )
         return {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
@@ -296,18 +316,39 @@ class RunState:
                 f"incomplete run record: missing or non-string {', '.join(missing)}"
             )
         known = {f.name for f in fields(cls)}
-        stages = [
-            StageRecord(**_filter(StageRecord, entry))
-            for entry in _object_list(data, "stages", record="run")
-        ]
-        gates = [
-            GateRecord(**_filter(GateRecord, entry))
-            for entry in _object_list(data, "gates", record="run")
-        ]
-        outcomes = [
-            GateOutcome(**_filter(GateOutcome, entry))
-            for entry in _object_list(data, "gate_outcomes", record="run")
-        ]
+        # Z94 validated the containers one level up (a list of objects); Z95 validates the
+        # entries themselves, still as ``ValueError`` so the unchanged skip sets in
+        # ``list_runs``/``sync`` keep working (docs/specs/run-observability.md §9).
+        stages = []
+        for index, entry in enumerate(_object_list(data, "stages", record="run")):
+            _check_entry(
+                entry,
+                f"stages[{index}]",
+                record="run",
+                strings=("name", "agent", "model"),
+                optional_strings=("started_at", "ended_at"),
+                objects=("usage",),
+            )
+            stages.append(StageRecord(**_filter(StageRecord, entry)))
+        gates = []
+        for index, entry in enumerate(_object_list(data, "gates", record="run")):
+            _check_entry(
+                entry,
+                f"gates[{index}]",
+                record="run",
+                strings=("name", "decision", "mechanism", "at"),
+            )
+            gates.append(GateRecord(**_filter(GateRecord, entry)))
+        outcomes = []
+        for index, entry in enumerate(_object_list(data, "gate_outcomes", record="run")):
+            _check_entry(
+                entry,
+                f"gate_outcomes[{index}]",
+                record="run",
+                strings=("key", "tree", "status", "stage", "at"),
+                lists=("command",),
+            )
+            outcomes.append(GateOutcome(**_filter(GateOutcome, entry)))
         scalar = {k: v for k, v in data.items() if k in known}
         scalar.update(
             {
@@ -351,6 +392,83 @@ class RunState:
     def record_gate_outcome(self, outcome: GateOutcome) -> GateOutcome:
         self.gate_outcomes.append(outcome)
         return outcome
+
+
+def _finite(value: Any, where: str) -> float:
+    """One usage or cost scalar as a finite ``float``, refused as ``ValueError`` (Z96).
+
+    Z94/Z95 refused the containers and the entries' required keys; the *scalars* inside
+    a ``usage`` mapping still passed: ``json`` parses ``1e999`` as ``inf``, ``float()``
+    takes it, and the bare ``int(...)`` in :meth:`RunState.totals` raised the
+    ``OverflowError`` no caller's skip set contains — one damaged scalar aborting
+    ``list_runs`` and ``sync`` for every run (PR #276 issue #279). Anything
+    ``float()`` refuses, and any non-finite result, is the one ``ValueError`` the
+    unchanged skip sets catch. ``OverflowError`` is caught explicitly rather than implied:
+    ``float(10**1000)`` — a *valid* JSON integer — raises it, and the earlier
+    ``except (TypeError, ValueError)`` let exactly that case through (PR #276 re-review).
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"malformed run record: {where}") from error
+    if not math.isfinite(number):
+        raise ValueError(f"malformed run record: {where} is not a finite number")
+    return number
+
+
+def _check_entry(
+    entry: dict[str, Any],
+    where: str,
+    *,
+    record: str,
+    strings: tuple[str, ...] = (),
+    optional_strings: tuple[str, ...] = (),
+    objects: tuple[str, ...] = (),
+    lists: tuple[str, ...] = (),
+) -> None:
+    """One list entry's required keys and container shapes, refused as ``ValueError``.
+
+    Z94 refused the *containers* (``stages`` must be a list of objects) but not the
+    entries, so ``"stages": [{}]`` raised ``TypeError`` out of ``StageRecord(**...)``
+    and a stage with ``"usage": "oops"`` loaded and raised ``AttributeError`` out of
+    :meth:`RunState.totals` long after the damaged file was accepted. Neither class is
+    in any caller's skip set, so one hand-edited entry aborted ``list_runs`` and
+    ``sync`` for every run — Z94's failure class one level deeper. Same cure at that
+    level (Z95, docs/specs/run-observability.md §9, docs/specs/05-run-state.md §9.2):
+    refuse at the load boundary as the ``ValueError`` the unchanged skip sets catch.
+    An absent key still reads as its default (the additive-field rule), and every key
+    checked here is one the dataclass itself requires, so no record a writer publishes
+    is newly refused.
+    """
+    for key in strings:
+        if not isinstance(entry.get(key), str):
+            raise ValueError(
+                f"malformed {record} record: {where} must carry a string {key!r}"
+            )
+    for key in optional_strings:
+        # A *missing* key (or an explicit null) keeps the field's ``None`` default — the
+        # additive-field rule. Any other non-string is damage: ``started_at: 123`` beside a
+        # real stamp made the index's ``min``/``max`` raise the ``TypeError`` no skip set
+        # contains, aborting the whole sync for one hand-edited run (PR #276 re-review).
+        value = entry.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(
+                f"malformed {record} record: {where} {key!r} must be a string or absent"
+            )
+    for key in objects:
+        value = entry.get(key)
+        if value is not None and not isinstance(value, dict):
+            raise ValueError(
+                f"malformed {record} record: {where} {key!r} must be an object or absent"
+            )
+    for key in lists:
+        # A `command` string is the silent-corruption case `list()` would char-split
+        # (``"abc"`` -> ``['a', 'b', 'c']``), and a missing one is the ``TypeError``
+        # ``list(None)`` raises; both are refused here instead (Z95).
+        if not isinstance(entry.get(key), list):
+            raise ValueError(
+                f"malformed {record} record: {where} {key!r} must be a list"
+            )
 
 
 def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:
@@ -775,8 +893,10 @@ def load(directory: Path) -> RunState:
 
     Refuses — with :class:`ValueError`, the one class :func:`list_runs` and
     ``aidw.observability.sync`` skip — a document that is not a JSON object, a record that is
-    missing its identity, and a record whose list or mapping fields are the wrong shape; not
-    only a ``schema_version`` mismatch (10-OB2.1, docs/specs/run-observability.md §9, Z94). A
+    missing its identity, and a record whose list or mapping fields are the wrong shape —
+    down to each stage/gate/outcome entry's own required keys and container values (Z95,
+    one level deeper than Z94) — not only a ``schema_version`` mismatch
+    (10-OB2.1, docs/specs/run-observability.md §9). A
     shape defect that escaped as ``AttributeError``/``TypeError`` would abort a caller's whole
     walk instead of skipping one damaged run.
     """
