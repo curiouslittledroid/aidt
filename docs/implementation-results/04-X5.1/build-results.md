@@ -3,7 +3,7 @@
 **Branch:** `04-X5.1`
 **Date:** 2026-12-08
 **Spec:** `docs/specs/04-workflows.md` §§8.3, 8.4; `docs/specs/workflow-stages.md` (`R1`, `F4`); `docs/specs/03-gates-and-prompts.md` §7.2 (frozen marker contract, untouched); `docs/specs/target-repo-config.md` `github:` section (untouched); `docs/specs/08-decisions.md` §17 (Z98, Z99, Z100)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** [#282](https://github.com/curiouslittledroid/aidt/pull/282)
 
 ## Summary
 
