@@ -99,6 +99,45 @@ def test_findings_trigger_publish_and_second_approval(tmp_path: Path, monkeypatc
     assert gate_names == ["approve-followups", "approve-followups"]
 
 
+def test_the_re_review_manifest_carries_run_id_and_iteration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The `fix` write site's identity is ``<run id>:iter<N>``, never the run id alone.
+
+    04-X5.1 (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98(2)): one `fix` run
+    re-reviews once per iteration, so a run id alone would collide inside the run — the exact
+    defect PR #276 hit, where iteration 2's findings matched iteration 1's closed children.
+    ``batch.prefix`` is already ``iter{N}``; the identity appends it to the run id, and every
+    finding's ``id`` stays the bare ``F{n}``.
+    """
+    control, _worktree = _fix_layout(tmp_path)
+    _patch(
+        monkeypatch,
+        select_impl=_select_seq([_select_ok(), _select_ok(), _select_ok(), _select_none()]),
+    )
+    stages = _FakeStages(FINDINGS_REVIEW)
+    monkeypatch.setattr(fix_workflow, "run_stage", stages)
+
+    assert fix_workflow.run(pr=7, **_roots(control), approve_all=True) == 0
+
+    directory = next(_runs_root(control).iterdir())
+    run_id = json.loads((directory / "state.json").read_text(encoding="utf-8"))["run_id"]
+    manifest = json.loads(
+        (directory / "artifacts" / "iter1-review-manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert manifest["reviewId"] == f"{run_id}:iter1"
+    assert manifest["reviewId"].endswith(":iter1")
+    assert [entry["id"] for entry in manifest["findings"]] == ["F1"]
+    # The evidence artifact beside it keeps bare ids and gains no identity (Z99(2)).
+    evidence = json.loads(
+        (directory / "artifacts" / "iter1-findings.json").read_text(encoding="utf-8")
+    )
+    assert "reviewId" not in evidence
+
+
 def test_gate_denied_stops_before_approver(tmp_path: Path, monkeypatch) -> None:
     control, _worktree = _fix_layout(tmp_path)
     _patch(monkeypatch, select_impl=_select_seq([_select_ok()]))

@@ -25,10 +25,13 @@ bidirectional in both directions that matter now: a file present here with no ro
 repo's resolved gate commands into the five gate-recording prompts (docs/specs/03-gates-and-prompts.md §7.3 step 5);
 ``code-review.md`` is one of them, so its review-order step 6 gained gate-command guidance. G1.1
 adds the required ``Kind:`` classification line and the full-re-read rule to ``task-review.md``
-(docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). A byte-frozen file nobody may edit cannot stay frozen once it is edited:
-both are re-classified ``(v)`` in the doc and removed from :data:`BYTE_FROZEN`, while every other
-bucket (i) file stays byte-frozen. The spec's own bucket (i) list is still §4.2's six — the
-exceptions are asserted explicitly rather than silently narrowing the spec's membership.
+(docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). 04-X5.1 adds the required
+top-level ``reviewId`` to ``review-findings-to-github.md``'s manifest key list and its heredoc
+example (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98/Z99). A byte-frozen
+file nobody may edit cannot stay frozen once it is edited: all three are re-classified ``(v)`` in
+the doc and removed from :data:`BYTE_FROZEN`, while every other bucket (i) file stays
+byte-frozen. The spec's own bucket (i) list is still §4.2's six — the exceptions are asserted
+explicitly rather than silently narrowing the spec's membership.
 
 **Two retired mechanisms are gone by design.** E7.1's ``destination:`` frontmatter marker travelled
 with the 17 files and no toolkit prompt carries it any more (asserted below, so it cannot creep
@@ -127,11 +130,17 @@ POST_CUTOVER = (
 #: The post-cutover **re-classification** (class (v)): a file §4.2 placed in bucket (i) that a
 #: later task had to edit, so it can no longer honestly be called "ship as-is".
 #: ``code-review.md`` is C1.3's file — its review-order step 6 gained the resolved-gate-commands
-#: guidance — and ``task-review.md`` is G1.1's, whose finding block gained the required ``Kind:``
-#: line plus the full-re-read rule (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). Neither is deliberately folded into
+#: guidance — ``review-findings-to-github.md`` is 04-X5.1's, whose manifest key list gained the
+#: required top-level ``reviewId`` (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17
+#: Z98/Z99) — and ``task-review.md`` is G1.1's, whose finding block gained the required ``Kind:``
+#: line plus the full-re-read rule (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). None is deliberately folded into
 #: bucket (ii) (whose five files are fixed by §4.2 as product-neutralised) or bucket (iv) (which
 #: means "added after the cutover"). Every other bucket-(i) file stays byte-frozen.
-RECLASSIFIED_AFTER_CUTOVER = ("code-review.md", "task-review.md")
+RECLASSIFIED_AFTER_CUTOVER = (
+    "code-review.md",
+    "review-findings-to-github.md",
+    "task-review.md",
+)
 
 #: Every prompt the toolkit ships, and the only files the table may list.
 TOOLKIT_PROMPTS = (
@@ -425,7 +434,11 @@ def test_the_reclassified_prompts_are_out_of_the_spec_bucket_and_the_freeze():
     tree. The exceptions are asserted in both directions, so neither the doc nor the constant
     can drift and no third file can quietly leave the freeze.
     """
-    assert RECLASSIFIED_AFTER_CUTOVER == ("code-review.md", "task-review.md")
+    assert RECLASSIFIED_AFTER_CUTOVER == (
+        "code-review.md",
+        "review-findings-to-github.md",
+        "task-review.md",
+    )
     for name in RECLASSIFIED_AFTER_CUTOVER:
         assert EXPECTED_CLASS[name] == "v", name
         assert name in BUCKET_GENERIC, name
@@ -460,8 +473,8 @@ def test_bucket_i_prompts_are_unchanged_since_the_pre_marker_baseline(name: str)
     """Bucket (i)'s action is "ship as-is", so its bytes must not have moved.
 
     Scoped to bucket (i) minus class (v): §5.4 excludes bucket (ii) from byte-frozen coverage
-    precisely because E7.2 neutralised it, bucket (iii) was rewritten at MF.2, and C1.3 edited
-    ``code-review.md`` and G1.1 edited ``task-review.md`` (class (v),
+    precisely because E7.2 neutralised it, bucket (iii) was rewritten at MF.2, and C1.3, 04-X5.1 and G1.1
+    edited ``code-review.md``, ``review-findings-to-github.md`` and ``task-review.md`` (class (v),
     ``test_the_reclassified_prompts_are_out_of_the_spec_bucket_and_the_freeze``). The contracts
     for the neutralised files are ``tests/test_prompt_neutrality.py``.
     """

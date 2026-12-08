@@ -663,8 +663,18 @@ def _phase_review(
     )
     if decision is not None:
         return decision
+    # The manifest carries the **review identity** every published finding is scoped by
+    # (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98(2)): a single `review` run re-runs
+    # its ids at `F1`, so the run id is the whole identity here. `fix`'s re-review adds its loop
+    # iteration on top (`<run id>:iter<N>`) — one run re-reviews once per iteration, so the run
+    # id alone would collide inside it.
     planned.manifest_path.write_text(
-        json.dumps(findings_mod.to_manifest(parsed), indent=2) + "\n", encoding="utf-8"
+        json.dumps(
+            findings_mod.to_manifest(parsed, review_id=planned.state.run_id),
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
     )
     print(f"findings: {len(parsed)} (manifest: {planned.manifest_path})")
     return _Reviewed(verdict=verdict)

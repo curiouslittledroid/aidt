@@ -140,6 +140,16 @@ relationships, and creates or updates the single PR summary comment. It is
 idempotent and stops on ambiguous matches. Exit code `0` means success; `2`
 means usage, validation, or GitHub error.
 
+The manifest carries a required top-level `reviewId` — the identity of the review that
+produced the findings — beside the findings, and each finding's `id` stays the bare,
+review-local `F1`, `F2`, ... The publisher composes `<reviewId>:<id>` once and uses that
+scoped value for the child marker, its `<scoped id>: <action> #N <url>` output line and the
+parent-table row. Matching is exact on the scoped id first, then one legacy pass that
+reconciles an **open** child still carrying a bare `finding=F{n}` marker; a closed child of
+an earlier review never matches, so a re-review's finding always gets its own child. The
+parent table and the PR summary are rebuilt from the parent's native children, each child's
+own marker supplying its id.
+
 ## Safety model
 
 - Selection uses the parent's native `subIssues` relationship only — never
@@ -171,7 +181,7 @@ means usage, validation, or GitHub error.
 | `publish_review_followups.py` | Publisher CLI entry point |
 | `tests/test_logic.py` | Unit tests for selection and close-plan logic |
 | `tests/test_close.py` | Unit tests for the `close`/`fixed` CLI tail (no real `gh`) |
-| `tests/test_publish_logic.py` | Unit tests for manifest validation and publisher arguments |
+| `tests/test_publish_logic.py` | Unit tests for manifest validation, publisher arguments, and the scoped/legacy publish passes (in-memory GitHub) |
 
 `constants.py` holds the label names, exact status and decision comment text,
 and parent/child/summary markers shared with the sibling prompts. Change them

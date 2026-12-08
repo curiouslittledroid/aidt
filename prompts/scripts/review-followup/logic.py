@@ -514,6 +514,10 @@ class Finding:
 
 @dataclass
 class Manifest:
+    #: The identity of the review that produced these findings (docs/specs/04-workflows.md §8.4,
+    #: docs/specs/08-decisions.md §17 Z99(1)). Every published finding id is scoped by it; the
+    #: manifest itself never stores a scoped id.
+    review_id: str
     findings: list[Finding]
 
 
@@ -528,7 +532,19 @@ _STRING_FIELDS = (
 
 _FINDING_KEYS = ("id", "priority", "confidence", *_STRING_FIELDS)
 
+#: A finding id stays the bare, **review-local** ``F{n}``: every review restarts at ``F1``, so
+#: this is deliberately unchanged (Z99(2)). A scoped/fused value is refused, not accepted.
 _ID_RE = re.compile(r"^F\d+$")
+
+#: The review identity's shape (Z99(1)): a non-empty string with no whitespace and a colon only
+#: as the ``:iter<N>`` suffix a ``fix`` re-review adds. The same pattern lives in
+#: ``aidw/findings.py`` (``REVIEW_ID_RE``) — the standalone scripts cannot import ``aidw`` —
+#: and ``tests/test_findings.py`` keeps the two homes equal.
+REVIEW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter\d+)?$")
+
+#: The two top-level manifest keys. ``reviewId`` is **required**, not optional: without it the
+#: publisher cannot scope an id, and a bare ``F{n}`` marker cannot say which review wrote it.
+_TOP_LEVEL_KEYS = ("reviewId", "findings")
 
 
 def validate_manifest(parsed: object) -> Manifest:
@@ -538,12 +554,24 @@ def validate_manifest(parsed: object) -> Manifest:
     between repositories with the prompts, so it must run without installing
     dependencies. The accepted shape is exactly documented in
     ``aidt/prompts/review-findings-to-github.md``.
+
+    Required: a non-empty ``reviewId`` matching :data:`REVIEW_ID_RE` beside the non-empty
+    ``findings`` array (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z99(1)). A
+    missing, empty or malformed identity fails closed here rather than publishing children
+    whose markers no later publish could match — the silent-duplicate alternative.
     """
     if not isinstance(parsed, dict):
         raise UsageError("Manifest must be a JSON object.")
-    extra_keys = [key for key in parsed if key != "findings"]
+    extra_keys = [key for key in parsed if key not in _TOP_LEVEL_KEYS]
     if extra_keys:
         raise UsageError(f"Manifest has unexpected key(s): {', '.join(extra_keys)}.")
+    review_id = parsed.get("reviewId")
+    if not isinstance(review_id, str) or not REVIEW_ID_RE.match(review_id):
+        raise UsageError(
+            'Manifest must contain a non-empty "reviewId" string matching '
+            "^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter<N>)?$ — the identity of the review that "
+            "produced these findings, so each published finding can be scoped by it."
+        )
     findings_value = parsed.get("findings")
     if not isinstance(findings_value, list) or not findings_value:
         raise UsageError('Manifest must contain a non-empty "findings" array.')
@@ -560,7 +588,7 @@ def validate_manifest(parsed: object) -> Manifest:
             f"expected {', '.join(expected_ids)}, got {', '.join(actual_ids)}."
         )
 
-    return Manifest(findings=findings)
+    return Manifest(review_id=review_id, findings=findings)
 
 
 def _validate_finding(entry: object, index: int) -> Finding:
@@ -607,6 +635,31 @@ def _validate_finding(entry: object, index: int) -> Finding:
         where=strings["where"],
         suggestedFix=strings["suggestedFix"],
     )
+
+
+# ── Finding identity (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98/Z99) ──
+
+
+def scoped_finding_id(review_id: str, finding_id: str) -> str:
+    """``<reviewId>:<id>`` — a finding's published identity, composed **once** (Z99(2)).
+
+    The single composition site in the whole tree. The marker's ``finding=`` value, the
+    ``<scoped id>: <action> #N <url>`` line the publisher prints and the parent-table row all
+    read this one value, so nothing can double-scope it (``<identity>:<identity>:F1``) and
+    ``Finding.id`` stays the bare ``F{n}`` the sequential check validates.
+    """
+    return f"{review_id}:{finding_id}"
+
+
+def is_legacy_finding_id(value: str) -> bool:
+    """True for the bare ``F{n}`` marker value a pre-scoping publish wrote (Z98(3)).
+
+    A marker value matching ``^F\\d+$`` is **legacy**, one containing a colon is **scoped** —
+    the value's own text selects which matching pass a child belongs to. A value that is
+    neither shape (empty, or a fused ``<identity>:<identity>:F1``) is not legacy, so it can
+    never be reconciled under the bare-id pass.
+    """
+    return bool(_ID_RE.match(value))
 
 
 def parse_manifest(text: str) -> Manifest:

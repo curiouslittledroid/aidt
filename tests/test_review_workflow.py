@@ -479,6 +479,9 @@ def test_blocked_does_not_publish(worktree_repo, monkeypatch, capsys) -> None:
     )
     assert recorded["verdict"] == "Blocked"
     assert not (directory / "artifacts" / "review-manifest.json").exists()
+    # The evidence artifact keeps its bare ids and gains no review identity
+    # (docs/specs/08-decisions.md §17 Z99(2)): the publisher never reads it.
+    assert "reviewId" not in recorded
 
 
 def test_approved_without_findings_stops(worktree_repo, monkeypatch) -> None:
@@ -517,6 +520,10 @@ def test_request_changes_publishes_and_records(worktree_repo, monkeypatch, capsy
     assert manifest["findings"][0]["priority"] == "must-fix"
     assert manifest["findings"][0]["id"] == "F1"
     recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    # 04-X5.1 (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98(2)): one write site, one
+    # identity — a single `review` passes the run id, scoped onto the bare `F{n}` by the
+    # publisher. The manifest is the only place the identity is written.
+    assert manifest["reviewId"] == recorded["run_id"]
     assert recorded["pr"][review_workflow.PR_FOLLOWUPS] is True
 
 

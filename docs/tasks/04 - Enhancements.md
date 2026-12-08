@@ -355,7 +355,7 @@ both discovered while delivering 10-OB2.1 (PR #276): a re-review's finding can b
 closed child, and a rejected fix iteration can strand its child behind a marker nothing can
 clear. Neither is loud — both runs exit 0 and print `succeeded`.
 
-- [ ] **X5.1. A re-review's finding must become its own child issue, never be absorbed by a closed one**
+- [x] **X5.1. A re-review's finding must become its own child issue, never be absorbed by a closed one**
   `docs/specs/workflow-stages.md` says `F4` publishes the re-review's findings "as new child
   issues". On PR #276 it did not: `publish_review_followups.py` matched both new findings onto
   the *previous* review's children #278/#279 — already `CLOSED` — reported

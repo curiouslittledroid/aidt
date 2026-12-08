@@ -62,8 +62,14 @@ EXIT_CONFLICT = 4
 _PR_FIELDS = "number,url,state,isDraft,baseRefName,headRefName,title"
 
 _PARENT_LINE = re.compile(r"^Parent issue:\s*(\S+)", re.MULTILINE)
+#: A publisher line: ``<scoped finding id>: <action> #<n> <url>``. The id is the review-scoped
+#: ``<reviewId>:<id>`` (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z99), so its
+#: colon belongs to the key: matched here and used verbatim as the run state's `child_issues`
+#: key, two reviews' `F1` are two distinct entries and a re-review's child is addressable beside
+#: the earlier review's. A bare legacy id still matches, so an older publisher's output parses.
 _CHILD_LINE = re.compile(
-    r"^(F\d+):\s*(created|updated|preserved-open|preserved-closed)\s+#(\d+)\s+(\S+)",
+    r"^([A-Za-z0-9][A-Za-z0-9._:-]*):\s*(created|updated|preserved-open|preserved-closed)"
+    r"\s+#(\d+)\s+(\S+)",
     re.MULTILINE,
 )
 _SUMMARY_LINE = re.compile(r"^Summary comment:\s*(\S+)", re.MULTILINE)
@@ -400,8 +406,11 @@ def parse_publish_output(stdout: str) -> dict[str, object]:
     """Extract the parent/child issue references from the publisher's output.
 
     The publisher prints human-readable lines (``Parent issue: <url>``,
-    ``F1: created #12 <url>``); this turns them back into structured references so the
-    run state can record what was created.
+    ``20261208T105852Z-pr-276-fix:iter2:F3: created #12 <url>``); this turns them back into
+    structured references so the run state can record what was created. ``child_issues`` is
+    keyed by the **scoped** finding id the publisher composed
+    (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z99), so two reviews' ``F1``
+    are two entries and a re-review's children are addressable beside an earlier review's.
     """
     result: dict[str, object] = {"parent_issue": None, "child_issues": {}, "summary_comment": None}
     parent = _PARENT_LINE.search(stdout)

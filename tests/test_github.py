@@ -65,6 +65,38 @@ def test_parse_publish_output() -> None:
     assert parsed["summary_comment"]["url"].endswith("issuecomment-999")
 
 
+def test_parse_publish_output_keys_children_by_the_scoped_id() -> None:
+    """Z99: the composed ``<reviewId>:<id>`` is the key, its colon included.
+
+    Hand-calculated from docs/specs/04-workflows.md §8.4: two reviews of one PR publish two
+    ``F1`` children, and the run state must be able to address each — which a bare-id key cannot
+    do. A regex anchored on ``^(F\\d+)`` truncated the id at the colon and collapsed both entries.
+    """
+    stdout = (
+        "Findings: 2\n"
+        "20261208T105852Z-pr-276-review:F1: created #278 https://github.com/o/r/issues/278\n"
+        "20261208T105852Z-pr-276-fix:iter2:F1: created #301 https://github.com/o/r/issues/301\n"
+        "20261208T105852Z-pr-276-fix:iter2:F2: preserved-closed #279 https://github.com/o/r/issues/279\n"
+        "Parent issue: https://github.com/o/r/issues/100\n"
+    )
+
+    children = github.parse_publish_output(stdout)["child_issues"]
+
+    assert set(children) == {
+        "20261208T105852Z-pr-276-review:F1",
+        "20261208T105852Z-pr-276-fix:iter2:F1",
+        "20261208T105852Z-pr-276-fix:iter2:F2",
+    }
+    assert children["20261208T105852Z-pr-276-fix:iter2:F1"] == {
+        "url": "https://github.com/o/r/issues/301",
+        "number": 301,
+        "action": "created",
+    }
+    assert children["20261208T105852Z-pr-276-fix:iter2:F2"]["action"] == (
+        "preserved-closed"
+    )
+
+
 def test_pr_view_parses_gh_json(monkeypatch) -> None:
     payload = {
         "number": 7,

@@ -1,10 +1,44 @@
-"""Tests for review-finding extraction (docs/specs/04-workflows.md §8.3, Phase 5)."""
+"""Tests for review-finding extraction (docs/specs/04-workflows.md §8.3, Phase 5).
+
+04-X5.1 adds the manifest's review identity (docs/specs/04-workflows.md §8.4,
+docs/specs/08-decisions.md §17 Z98/Z99): :func:`aidw.findings.to_manifest` writes a required
+top-level ``reviewId`` beside the findings, each finding's ``id`` stays the bare ``F{n}``, and
+the scoped ``<reviewId>:<id>`` is composed by the publisher, never stored here. The identity's
+shape is duplicated in the bundled ``logic.py`` (the scripts cannot import ``aidw``), and the
+test below keeps the two homes equal — the same drift guard ``tests/test_target_config.py``
+applies to the D5 marker literals.
+"""
 
 from __future__ import annotations
 
+import importlib
 import random
+import sys
+from pathlib import Path
 
 from aidw import findings
+
+#: A run id as ``aidw.state.new_run_id`` builds it, and the ``fix`` re-review form that adds the
+#: loop iteration (Z98(2)).
+RUN_ID = "20261208T105852Z-04-X5.1-review"
+REVIEW_ID_ITER = "20261208T105852Z-pr-276-fix:iter2"
+
+#: The bundled scripts are standalone (their own ``tests/conftest.py`` puts this directory on
+#: ``sys.path``), so the pattern is loaded by module name rather than imported as a package.
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "prompts" / "scripts" / "review-followup"
+
+#: The exact per-finding manifest keys. Unchanged by X5.1: the scope is never stored per entry.
+_ENTRY_KEYS = (
+    "id",
+    "priority",
+    "confidence",
+    "title",
+    "whatFound",
+    "whyItMatters",
+    "triggerAndEffect",
+    "where",
+    "suggestedFix",
+)
 
 REVIEW = """\
 ## Code review findings
@@ -77,22 +111,78 @@ def test_parse_two_findings() -> None:
     assert parsed[0].where == "packages/shared/src/list.ts:42"
 
 
+def test_to_manifest_carries_the_review_id_beside_bare_finding_ids() -> None:
+    """The manifest shape Z99(1)/(2) fixes: one top-level identity, bare per-finding ids.
+
+    Hand-calculated: two findings under the re-review identity keep ``F1``/``F2`` and the
+    identity is written once, at the top level — the publisher composes ``<reviewId>:<id>``.
+    """
+    parsed, _ = findings.parse_review_findings(REVIEW)
+    manifest = findings.to_manifest(parsed, review_id=REVIEW_ID_ITER)
+
+    assert list(manifest) == ["reviewId", "findings"]
+    assert manifest["reviewId"] == "20261208T105852Z-pr-276-fix:iter2"
+    assert [f["id"] for f in manifest["findings"]] == ["F1", "F2"]
+    # No entry carries the identity, fused or otherwise: the scope is composed downstream.
+    assert all(REVIEW_ID_ITER not in entry["id"] for entry in manifest["findings"])
+    assert all(set(entry) == set(_ENTRY_KEYS) for entry in manifest["findings"])
+
+
 def test_to_manifest_shape() -> None:
     parsed, _ = findings.parse_review_findings(REVIEW)
-    manifest = findings.to_manifest(parsed)
+    manifest = findings.to_manifest(parsed, review_id=RUN_ID)
     assert [f["id"] for f in manifest["findings"]] == ["F1", "F2"]
     assert manifest["findings"][0]["title"] == "The loop stops one element early"
-    assert set(manifest["findings"][0]) == {
-        "id",
-        "priority",
-        "confidence",
-        "title",
-        "whatFound",
-        "whyItMatters",
-        "triggerAndEffect",
-        "where",
-        "suggestedFix",
-    }
+    assert set(manifest["findings"][0]) == set(_ENTRY_KEYS)
+
+
+def test_to_manifest_fails_closed_on_an_identity_the_publisher_would_refuse() -> None:
+    """A run can never write a manifest the publisher cannot publish.
+
+    Missing, empty, whitespace-bearing, colon-fused (``:iter<N>`` is the only colon allowed) and
+    a double-scoped value are all refused rather than written and rejected one stage later.
+    """
+    parsed, _ = findings.parse_review_findings(REVIEW)
+    for bad in (
+        "",
+        " lead",
+        "x:y",
+        "with space",
+        "20261208T105852Z-pr-276-fix:iter2:F3",
+        "-leading-dash",
+        ":iter2",
+    ):
+        try:
+            findings.to_manifest(parsed, review_id=bad)
+        except ValueError as error:
+            assert "review identity" in str(error)
+        else:  # pragma: no cover - the assertion is the contract
+            raise AssertionError(f"{bad!r} must be refused")
+    # Positive control: both shapes the write sites pass are accepted.
+    for good in (RUN_ID, REVIEW_ID_ITER):
+        assert findings.to_manifest(parsed, review_id=good)["reviewId"] == good
+
+
+def test_the_review_id_pattern_has_one_shape_on_both_sides() -> None:
+    """The two homes of the identity pattern cannot drift.
+
+    ``aidw`` cannot import the copy-portable scripts and the scripts cannot import ``aidw``, so
+    the pattern is written twice; this guard fails on editing one without the other, exactly as
+    ``tests/test_target_config.py`` does for the frozen marker templates.
+    """
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    logic = importlib.import_module("logic")
+
+    assert logic.REVIEW_ID_RE.pattern == findings.REVIEW_ID_RE.pattern
+    # Non-vacuous in both directions: the same accepted and refused samples.
+    for value in (RUN_ID, REVIEW_ID_ITER, "x"):
+        assert bool(findings.REVIEW_ID_RE.match(value)) is bool(
+            logic.REVIEW_ID_RE.match(value)
+        )
+    for value in ("", "x:y", "with space", "20261208T105852Z-x:iter2:F3"):
+        assert findings.REVIEW_ID_RE.match(value) is None
+        assert logic.REVIEW_ID_RE.match(value) is None
 
 
 def test_approve_has_no_findings() -> None:
@@ -276,7 +366,7 @@ def test_a_resolved_finding_keeps_its_priority_but_stops_blocking() -> None:
     assert blocking == []
     assert non_blocking == []
     # The record keeps them: the manifest still publishes all findings.
-    assert len(findings.to_manifest(parsed)["findings"]) == 2
+    assert len(findings.to_manifest(parsed, review_id=RUN_ID)["findings"]) == 2
 
 
 def test_the_verdict_does_not_bleed_into_the_preceding_field() -> None:
@@ -657,21 +747,11 @@ def test_the_manifest_shape_never_gains_a_kind_key() -> None:
     """The published manifest is §8.3's contract; a prompt-only classification stays out."""
     parsed, _ = findings.parse_review_findings(KIND_REVIEW)
 
-    manifest = findings.to_manifest(parsed)
+    manifest = findings.to_manifest(parsed, review_id=RUN_ID)
 
     assert all("kind" not in entry for entry in manifest["findings"])
     assert all(finding.kind for finding in parsed)
-    assert set(manifest["findings"][0]) == {
-        "id",
-        "priority",
-        "confidence",
-        "title",
-        "whatFound",
-        "whyItMatters",
-        "triggerAndEffect",
-        "where",
-        "suggestedFix",
-    }
+    assert set(manifest["findings"][0]) == set(_ENTRY_KEYS)
 
 
 def test_the_text_block_re_emits_kind_only_when_present() -> None:
@@ -760,7 +840,7 @@ def test_kind_round_trips_independently_of_every_other_field() -> None:
         assert parsed[0].kind == expected, (kind_line, priority, resolution)
         assert text == before, "parsing must not mutate its input"
         assert findings.parse_review_findings(text)[0] == parsed
-        assert "kind" not in findings.to_manifest(parsed)["findings"][0]
+        assert "kind" not in findings.to_manifest(parsed, review_id=RUN_ID)["findings"][0]
 
         re_rendered = findings._finding_text_block(parsed[0])
         reparsed, re_problems = findings.parse_review_findings(re_rendered)

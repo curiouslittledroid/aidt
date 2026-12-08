@@ -2252,9 +2252,17 @@ def _phase_round_publish(
     the run with its own exit code and records why it ticked and published nothing.
     """
     opened = loop.opened
+    # The re-review's identity is the run id **plus** the loop iteration (docs/specs/04-workflows.md §8.4,
+    # docs/specs/08-decisions.md §17 Z98(2)): `batch.prefix` is already `iter{N}`, and one `fix` run
+    # re-reviews once per iteration — run id alone would make two iterations of one run publish
+    # colliding identities, which is precisely the PR #276 defect. The publisher scopes each
+    # finding's bare `F{n}` by this value once.
     _write_json(
         opened.directory / f"artifacts/{batch.prefix}-review-manifest.json",
-        findings_mod.to_manifest(list(reviewed.findings)),
+        findings_mod.to_manifest(
+            list(reviewed.findings),
+            review_id=f"{opened.state.run_id}:{batch.prefix}",
+        ),
     )
     record = run_stage(
         batch.planned[f"{batch.prefix}-review-findings-to-github"],
