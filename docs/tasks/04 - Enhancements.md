@@ -346,3 +346,139 @@ instead of deriving it. Epic X2 collapses the run's whole documentary output int
     edit and `I7`'s evidence is unchanged; `verification.normalise_ignore` dedupes the
     repeated path exactly as before. Removing the key is fail-closed on purpose: a config
     that still declares it is refused as an unknown key, never silently ignored.
+
+## Epic X5: Review follow-up backlog integrity
+
+The review-follow-up backlog is the contract between a review, the issues it publishes and the
+`fix` loop that consumes them. Two states it can reach today silently stop describing the PR,
+both discovered while delivering 10-OB2.1 (PR #276): a re-review's finding can be absorbed by a
+closed child, and a rejected fix iteration can strand its child behind a marker nothing can
+clear. Neither is loud — both runs exit 0 and print `succeeded`.
+
+- [ ] **X5.1. A re-review's finding must become its own child issue, never be absorbed by a closed one**
+  `docs/specs/workflow-stages.md` says `F4` publishes the re-review's findings "as new child
+  issues". On PR #276 it did not: `publish_review_followups.py` matched both new findings onto
+  the *previous* review's children #278/#279 — already `CLOSED` — reported
+  `preserved closed`, left their old titles and priorities in place and created nothing, so
+  `aidw fix` again had no selectable child while two `Must fix` findings existed only in the
+  parent's table and the PR summary comment. Three mechanisms collide: the child marker is
+  keyed on `(pr_url, finding_id)` alone (`gh.child_marker`), every review restarts its ids at
+  `F1`, and `reconcile_child` answers a `CLOSED` match with `preserved-closed` and writes
+  nothing — while the parent table is keyed on the bare finding id (`update_parent_table`
+  requires exactly one `| F1 |` row), so two reviews' findings cannot be represented there
+  either. Required behaviour: a finding's identity includes the review that produced it, so
+  publishing a later review's finding never edits — or is hidden by — an earlier finding's
+  closed issue, and the parent table and PR summary can carry one row per finding per review.
+  The design must also say what happens to the markers already on open PRs (#263, #252, #254
+  carry them): a legacy read path, or an explicit "earlier reviews are left as they are".
+  Open decision to settle in this task's preflight, the way Z92 settled 10-OB2.1's: whether the
+  marker gains the review run id (a), the manifest gains a review identity and the id is
+  scoped by it (b), or a repeated finding is a **reopen** of the closed child rather than a new
+  child (c). (a) and (b) create one child per review; (c) keeps one child per finding and must
+  define what "the same finding" means once the code it described has changed.
+  - Deliverable: `prompts/scripts/review-followup/publish_review_followups.py`
+    (`reconcile_child`, the parent table, the summary, the `preserved-closed` record),
+    `prompts/scripts/review-followup/gh.py` and `constants.py` (marker grammar),
+    `logic.py` (`Finding`/`parse_manifest` if the manifest gains a field), the prompts that
+    document the manifest keys, `docs/specs/03-gates-and-prompts.md` §7.2,
+    `docs/specs/04-workflows.md` §8.4, `docs/specs/target-repo-config.md` (the
+    `github:` marker inventory), `docs/specs/workflow-stages.md` (`F4`), a new row in
+    `docs/specs/08-decisions.md` §17, and the tests below.
+  - Done when: publishing a second review of one PR whose earlier `F1` child is closed
+    produces a distinct, selectable child (or reopens it, per the decision) and the parent
+    table shows both findings exactly once; the marker grammar and the
+    `AIDW_REVIEW_FOLLOWUP_CONFIG` handoff remain one contract, so
+    `tests/test_target_repo_config_doc.py` and the script's config tests are green;
+    `uv run aidw agents validate --strict` and `uv run aidw prompts check` are green; and
+    `uv run --frozen pytest` is green.
+  - Tests: `prompts/scripts/review-followup/tests/test_matching_semantics.py`,
+    `test_publish_logic.py`, `test_github_config.py`, `test_close.py`, plus the
+    `tests/test_review_workflow*.py` family and `tests/test_target_repo_config_doc.py`.
+  - Notes: the marker bodies are config-driven and documented in two places
+    (`docs/specs/target-repo-config.md`), so a grammar change moves the drift test and the
+    resolved-config handoff with it. Rejected in advance: matching on the finding *title* —
+    the re-review's titles legitimately differ for the same code, which is what made the
+    absorption invisible on PR #276.
+
+- [ ] **X5.2. A rejected fix iteration must not strand its child in `Status: in progress`**
+  Iteration 1 of run `20261208T105852Z-pr-276-fix` fixed #278 and iteration 2 fixed #279; both
+  re-reviews returned `Request changes`, so the loop recorded no `closed_issues` entry, closed
+  neither child, and both kept the exact `Status: in progress` comment `start` posts. That is
+  the loop's fail-closed design (Z20). What Z20 did not anticipate is the *next* run:
+  `logic.availability` refuses a child carrying the marker, and `resolve_target`'s in-flight
+  exception is scoped to the run that started the child — so a fresh `aidw fix --pr 276`
+  exited 0 with `iterations: 0`, `latest_verdict: null` and both post-loop stages skipped
+  ("no re-review verdict is recorded (the first `select` already found no available
+  follow-up)"). The only recovery was for a human to delete the two comments by hand. Z20
+  names `start --issue` as the recovery, so this task must either make that reachable from a
+  new run or amend Z20 with the mechanism that replaces it — and it must not introduce the
+  auto-close/auto-reopen Z20 rules out.
+  Open decision to settle in this task's preflight: (a) a new `review_followup.py` subcommand
+  (`unstart`/`reopen`) that the loop calls when a round is rejected, (b) run-scoped identity in
+  the marker, so only the run that posted it treats it as in flight, (c) treating
+  `STATUS_IN_PROGRESS` as unavailable only for *this* record's in-flight child and available
+  otherwise, or (d) replacing the marker with a label. (a) and (c) are the smallest; (b) and
+  (d) move the frozen marker contract (§7.2 of `docs/specs/03-gates-and-prompts.md`).
+  - Deliverable: `prompts/scripts/review-followup/review_followup.py` (the command or the
+    availability rule), `prompts/scripts/review-followup/logic.py`,
+    `prompts/scripts/review-followup/README.md`, `aidw/workflows/fix.py` (the call site, and
+    the stop/close paths that must stay ordered), `docs/specs/04-workflows.md` §8.4,
+    `docs/specs/workflow-stages.md` (`F1`), a §17 row that amends Z20, and the tests below.
+  - Done when: a run that leaves a child in progress after a `Request changes` re-review can
+    be followed by one documented `aidw fix --pr <n>` that selects that child again without an
+    operator touching GitHub, or by one documented command that clears the marker and says so
+    in its output; the fail-closed ordering (nothing is closed before the push, nothing is
+    auto-closed or auto-reopened) is unchanged; and `uv run --frozen pytest` is green.
+  - Tests: `prompts/scripts/review-followup/tests/test_logic.py`, `test_close.py`,
+    `tests/test_fix_workflow_*.py` (the rejected-iteration and resumed-run pair), and
+    `tests/test_design_doc.py` for the §17 row if it is pinned there.
+  - Notes: an operator's hand repair is what unblocked PR #276 — deleting the two comments with
+    `gh api -X DELETE` — and it should stay possible, documented in the script's README as the
+    manual fallback rather than the only path. Ordered after X5.1 on purpose: `aidw prompt`
+    refuses to author an entry while an earlier entry in this file is unticked, and the
+    publisher's identity is what decides whether a child exists to recover at all.
+
+## Epic X6: Resume hints that can actually be taken
+
+A refusal that names a command is a promise. Two messages in the `implement` workflow name a
+command that cannot work in the state that printed it, and the state is reachable: the work is
+already in the tree, the tree is clean, and the stage the hint names is not the one that
+failed.
+
+- [ ] **X6.1. A resume hint must name a working path, and `--from` must be able to skip a failed stage**
+  Both `TEST_VERDICT_RESUME_HINT` and I1's Z59 postcondition tell the operator to run
+  `aidw implement <task-prompt> --resume --from test`. Both are false when I1 is the failed
+  stage: `_should_run` forces only the stages at or after the named plan index and otherwise
+  re-runs every stage whose record is not `succeeded`, so a `failed`/`running` `impliment-task`
+  runs again under every `--from`, reports success without changing the worktree (there is
+  nothing to change — the work is in the tree) and fails the postcondition identically.
+  Observed on 10-OB2.1: run `20261208T094931Z-10-OB2.1-implement` failed exactly this way, and
+  the operator's only way forward was to move the recorded run aside so `--resume` could adopt
+  the previous record — a trick nothing documents. Required behaviour: one of the two sides
+  changes. Either `--from <stage>` on a resume means "start at this stage", skipping every
+  earlier stage whatever its recorded status and recording the override — which is exactly what
+  the chain layer already does (`run_chain` continues past `index < start_index`) and what
+  §9.4's "forces a stage (and everything after it)" reads as — or the semantics stay fail-closed
+  and every hint names a path that exists in that state, which first requires such a path.
+  Whichever is chosen, the hint's text and `_should_run` must be pinned together by a test, so
+  a future change to one cannot leave the other promising a bypass it does not have.
+  - Deliverable: `aidw/workflows/implement.py` (`_should_run`, `_from_index`,
+    `TEST_VERDICT_RESUME_HINT`, the Z59 postcondition message),
+    `docs/specs/05-run-state.md` §9.4, `docs/specs/04-workflows.md` §8.2, a §17 row, and the
+    tests below.
+  - Done when: from a run whose I1 is `failed` and whose work is already in the tree, one
+    documented command reaches I2 (the hint's own text, or the `--from` rule), and a test
+    asserts that the hint names a path `_should_run` actually takes for that state; the
+    existing fail-closed case — a stage that reports success without changing the worktree —
+    still fails; and `uv run --frozen pytest` is green.
+  - Tests: `tests/test_implement_workflow_resume.py`,
+    `tests/test_implement_workflow_test_verdict.py`,
+    `tests/test_implement_workflow_phases.py`.
+  - Notes: ordered after X5.1/X5.2 because an unticked earlier entry refuses authoring; the
+    rule itself is independent of them and may be implemented in any order once this entry is
+    reachable. The chain layer's `--from` is already "skip everything before the named step" (Z64),
+    so aligning the workflow layer with it is the smaller and more consistent of the two
+    readings; `aidw prompt`'s `--from` is a different namespace (the loop's stage-name grammar)
+    and must be checked before any rule is generalised. Rejected in advance: making the hint
+    say "resume the previous run" without a way to select one — `--resume` adopts the newest
+    record for the branch, which is the failed one.
