@@ -129,7 +129,7 @@ Two citation traps, worth stating once:
     a Z18 classification stop — `blocked` plus a denied `approve-task-prompt` gate with one of
     those two classification mechanisms — classifies `unknown`, not `human-denied` (Z86).
 
-- [ ] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
+- [x] **OB1.2. Use the taxonomy in `aidw runs list`/`show` and the workflow final status line** (docs/specs/05-run-state.md §9.3, docs/specs/06-configuration.md §14)
   - Done when: `aidw runs list` and `aidw runs show` print the taxonomy in place of the bare
     `status` word — `outcome (reason)` whenever `Outcome.reason` is not `None`, and the bare
     `outcome` for `succeeded`/`running`, so an `aborted` run reads `aborted (aborted)` and an
