@@ -214,7 +214,7 @@ usable `Kind:` → mechanism `unclassified` and the offending findings printed. 
 classification stop is `review-loop`, so `--resume` refuses it instead of offering a fix cycle.
 A recorded `spec-gap` denial is settled with `--from-prompt`: once that record exists, a later
 round's `spec-gap` finding with `Verdict on this finding: resolved` no longer stops the run
-(`docs/specs/04-workflows.md` §8.1, Z87); an unclassified finding is never cleared by a verdict.
+(`docs/specs/04-workflows.md` §8.1, Z89); an unclassified finding is never cleared by a verdict.
 
 ## `aidw implement` — implement a task prompt and open the PR
 
@@ -303,7 +303,12 @@ makes `I4` unconditional and makes `aidw doctor` warn about it.
   `passed`. Anything else records a `skipped` stage naming the failing gates and leaves the
   roadmap byte-identical. "No evidence" is never green.
 - **`I6` pr** — commits the accumulated uncommitted change set, pushes, and opens the PR. This is
-  the **single owner of the commit** (docs/specs/06-configuration.md §13); no earlier stage of `implement` commits. After
+  the **single owner of the commit** (docs/specs/06-configuration.md §13); no earlier stage of `implement` commits. The
+  stage's postcondition is re-read rather than assumed: AIDT parses the PR URL out of the
+  stage's transcript, and a `succeeded` stage that records no `pr.number` fails the run
+  (exit 1, `status: failed`, resume point `pr`) naming the `--resume --from pr` route — the
+  publisher is told to stop instead of committing when a gate is red, and a stop still
+  exits 0 (docs/specs/08-decisions.md §17 Z90). After
   the PR exists it replaces the build results' `not yet opened` pull-request line with the number
   it printed and commits that one line, so the delivered document names its own PR.
 
