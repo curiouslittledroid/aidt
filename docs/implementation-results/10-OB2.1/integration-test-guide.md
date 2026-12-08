@@ -27,10 +27,13 @@ library read path `aidw.state.load`/`load_chain` with `list_runs`/`list_chains`.
 and the build results name no browser UI and no external action (no cloud provider, bucket, role
 or ARN), so those groups carry no scenario.
 
-**This is a hand-run procedure. Nothing in this document has been executed by the toolkit or by
-the stage that wrote it.** Every expected value is transcribed from the module, the tests or the
-build results — a number you do not observe is a discrepancy to report, not a result this guide
-has already recorded.
+**This is a hand-run procedure, now walked end to end once and corrected from that run.** It was
+executed on `2026-12-08` against `51b10a989933` on branch `10-OB2.1`, with every scenario
+triggering the behaviour recorded below except the one labelled *known open defect* in B3. Where
+this guide states a count it is the count observed on `51b10a989933`; the build results quote an
+earlier tree (`e45b363d9dc5`) and differ for that reason alone (see A1). A number you do not
+observe on your tree is still a discrepancy to report — this document is not a record of results
+for your checkout.
 
 ---
 
@@ -43,8 +46,10 @@ has already recorded.
 1. **Prerequisites.** The `10-OB2.1` working tree with `aidw/observability.py` and
    `tests/test_observability.py` present and `aidw/state.py`, `tests/test_state.py`,
    `tests/test_chain_state.py`, `docs/specs/05-run-state.md`, `docs/specs/run-observability.md`
-   and `docs/specs/08-decisions.md` modified (`git status` shows exactly these). No credentials;
-   a writable temp dir if you want the packaging row.
+   and `docs/specs/08-decisions.md` touched. On the committed branch these show **nothing** in
+   `git status` — the change is in `51b10a989933` — while an uncommitted slice of the same work
+   shows exactly that list. Both are valid starting points: check the file set, not the
+   dirtiness. No credentials; a writable temp dir if you want the packaging row.
 2. **Commands.** From the repository root, in this order:
 
    ```bash
@@ -59,21 +64,26 @@ has already recorded.
 
    The recorded build row `uv build --out-dir <tmp>` used a temp output directory of the
    recorder's choosing; substitute your own empty one if you want that row too.
-3. **Expected observable result.** Per the build results, all rows are green:
+3. **Expected observable result.** As observed on `51b10a989933`, all rows are green:
    `uv sync --frozen` reports `Checked 19 packages in …` and leaves `uv.lock` untouched (a
    `VIRTUAL_ENV` mismatch warning is expected and does not affect the outcome); the full suite
-   reports **`3509 passed`**; `tests/test_observability.py` alone reports **`26 passed`**;
-   `doctor` reports `26 checks: 0 failed, 2 warning(s)` (dirty working tree, missing
-   `.mcp.json`); `agents validate --strict` reports `12 agent config(s): 0 error(s), 0
-   warning(s)`; `prompts check` reports `0 error(s), 0 warning(s)` for toolkit defaults and for
-   the resolved repo prompts; `git diff --check` exits `0` with no output.
-4. **How to tell pass from fail.** Pass requires **zero** failures everywhere and a passing
-   count of `3509` for the full suite / `26` for the task suite — the recorded gate is green as
-   of this tree (`e45b363d9dc5`). Any failure, any collection error, or a passing count below
-   those numbers (a test silently not collected) is a failure of this scenario. Note the
-   recorded caveat: the full-suite row is a **cited reuse** of the run's own recorded gate for
-   this same tree and scope, not a fresh execution in the recording stage — your fresh run is
-   new evidence, so report your own numbers rather than quoting `65.78s`.
+   reports **`3520 passed`** in about 63s; `tests/test_observability.py` alone reports
+   **`35 passed`**; `doctor` reports `26 checks: 0 failed, 1 warning(s)` on a clean tree — the
+   single warning is the missing `.mcp.json`, and the second warning the build results recorded
+   (dirty working tree) appears only if you leave the slice uncommitted; `agents validate
+   --strict` reports `12 agent config(s): 0 error(s), 0 warning(s)`; `prompts check` reports
+   `0 error(s), 0 warning(s)` for toolkit defaults and for the resolved repo prompts;
+   `git diff --check` exits `0` with no output; `uv build --out-dir <tmp>` writes
+   `aidt-2.1.3-py3-none-any.whl` and `aidt-2.1.3.tar.gz`.
+4. **How to tell pass from fail.** Pass requires **zero** failures everywhere and passing counts
+   of **at least** `3520` for the full suite and `35` for the task suite on this tree. The build
+   results' `3509`/`26` belong to the earlier tree `e45b363d9dc5`; two follow-up commits
+   (`472cc2a`, `51b10a9`) added the eleven tests that account for the difference, so `3509` here
+   would mean those tests are missing from your checkout, and any count below the observed one
+   means a test silently failed to collect. Any failure or collection error fails the scenario.
+   The build results' full-suite row was a **cited reuse** of an earlier gate rather than a fresh
+   execution; the numbers above are first-hand, and your own run supersedes them — report what
+   you see, including the wall-clock time you measured.
 5. **Cost, permission or destructive warning.** none — local only; `uv build` writes only into
    the temp directory you name. `pytest` spawns temporary git repositories and must leave no
    state behind (`tests/conftest.py` guards the toolkit `runs/` tree).
@@ -93,7 +103,8 @@ has already recorded.
 3. **Expected observable result.** A `state root: <path> (<source>)` line whose value is the
    **per-repo** directory `<base>/<repo-slug>` — for example `…/.aidw/state/<repo-slug>` — beside
    `workspace root:` and `config file:` lines. With `AIDW_STATE_DIR=/tmp/ob21-state` set, the
-   printed state root is `/tmp/ob21-state/<repo-slug>`.
+   printed state root is `/tmp/ob21-state/<repo-slug>` (on macOS it prints the resolved
+   `/private/tmp/ob21-state/<repo-slug>` — same directory, and it does not affect any check).
 4. **How to tell pass from fail.** Pass when `state root:` ends in exactly one slug path
    component and its parent (`state_root.parent`) is the directory B1's `sync` receives. Fail if
    `state root:` is the base itself with no slug component: passing *that* to `sync` is the trap
@@ -104,9 +115,12 @@ has already recorded.
 #### A3 — `aidw runs list` / `runs show` read the state tree; a damaged run is skipped by `list`
 
 1. **Prerequisites.** A state base holding at least one readable run plus one wrong-shaped run
-   directory. The cheapest source is the fixture base built in B1/B9 under `AIDW_STATE_DIR`;
-   if you use it, the fixture's slug directory must be named with **your** repo's slug, which A2
-   prints (the slug is repo-derived — do not invent one).
+   directory, both under **your** repo's slug (A2 prints it — the slug is repo-derived, do not
+   invent one). The cheapest source is the B1 fixture base under `AIDW_STATE_DIR`, provided you
+   built it with that slug, **plus the wrong-shaped run B8 writes**. B9's fixtures do not
+   qualify: they live outside the state base, under `/tmp/ob21-load-shapes`, so `runs list`
+   never sees them. The required order is therefore B1 → B8 → A3; A3 cannot be walked straight
+   after B1.
 2. **Commands.**
 
    ```bash
@@ -116,21 +130,22 @@ has already recorded.
    ```
 
    `<readable-run-id>` is a directory name under `<state root>/runs/` (B1's fixture uses
-   `20261208T090000Z-10-OB2.1-implement`); `<damaged-run-id>` is the wrong-shaped one B9 writes.
-   There is **no `sync` action** on this command in this branch — `aidw runs` accepts
-   `list | show | resume` only (`aidw/cli.py`) — so `uv run --frozen aidw runs sync` is
-   **unconfirmed** here: the subcommand does not exist (OB3.2 owns it) and is expected to be a
-   usage error. The rendering of the last command's failure is also **unconfirmed**: `runs show`
-   goes through `find_run` → `load`, `load` now raises `ValueError` for the damaged record, and no
-   repo file pins how an uncaught `ValueError` is rendered by the CLI wrapper.
+   `20261208T090000Z-10-OB2.1-implement`); `<damaged-run-id>` is the wrong-shaped directory B8
+   writes (`20261208T093000Z-wrong-shape-implement`). There is **no `sync` action** on this
+   command in this branch — `aidw runs` accepts `list | show | resume` only (`aidw/cli.py`) —
+   and the refusal is now hand-confirmed: `uv run --frozen aidw runs sync` exits `2` with
+   `unknown action: sync (expected list | show | resume)`, and `aidw runs --help` lists just
+   `list | show | resume`. The failure rendering of the third command is confirmed too: `runs
+   show` goes through `find_run` → `load`, and the `ValueError` `load` raises surfaces as a rich
+   traceback with exit status `1`, with no `status:` line printed.
 3. **Expected observable result.** `runs list` prints one line per **readable** run of
    `<run-id>  <workflow>  <outcome>  <branch>` and silently omits the damaged directory (for the
    B1 fixture: `…  20261208T090000Z-10-OB2.1-implement  implement  succeeded  10-OB2.1`).
    `runs show <readable-run-id>` prints `run:`, `workflow:`, `status:` (an outcome line),
    `branch:` and one block per stage. `runs show <damaged-run-id>` does not print a `status:`
-   line — it fails with the `ValueError` `load` raises (`malformed run record: …` or
-   `incomplete run record: …`), surfacing as a traceback/error exit rather than as an
-   `AttributeError`.
+   line — it fails with the `ValueError` `load` raises (observed:
+   `ValueError: malformed run record: 'stages' must be a list of objects`), surfacing as a rich
+   traceback with exit status `1` rather than as an `AttributeError`.
 4. **How to tell pass from fail.** Pass when `list` names the readable run **and not** the
    damaged one, and `show` on the readable run prints a complete block. Fail if `list` omits the
    readable run, includes the damaged one, or aborts — an abort is the §9 regression Z94 closed.
@@ -144,11 +159,16 @@ has already recorded.
 
 B1–B8 call `aidw.observability.sync`; B9 calls `aidw.state.load`/`load_chain` and
 `list_runs`/`list_chains`. `uv run --frozen python` is the uv interpreter invocation that matches
-the repo's `uv run --frozen …` style, but the repo pins only `uv run --frozen pytest` and
-`uv run --frozen aidw …`, so **the `python` target is unconfirmed against the tree** — a plain uv
-passthrough that no repo file quotes. If it does not resolve, run the same snippets with an
-interpreter that can import this checkout's `aidw` package (for example
+the repo's `uv run --frozen …` style and is **confirmed to resolve against this tree** (hand-run
+on `51b10a989933`); the snippets below use it unchanged. It is still a plain uv passthrough that
+no repo file quotes, so if a future tree breaks it, run the same snippets with an interpreter
+that can import this checkout's `aidw` package (for example
 `uv run --frozen --with-editable . python`).
+
+Throughout group B, `<repo-slug>` is the **one slug A2 prints** for your repository (for example
+`curiouslittledroid-aidt`). `sync` takes the slug from the directory name, so an invented name
+indexes fine on its own but leaves A3 unable to see the run and B7 unable to key the lock — build
+the fixture under your real slug.
 
 #### B1 — Build the fixture state tree and run the first `sync`
 
@@ -166,7 +186,7 @@ interpreter that can import this checkout's `aidw` package (for example
 
    base = Path("/tmp/ob21-state")
    run_id = "20261208T090000Z-10-OB2.1-implement"
-   run_dir = base / "acme-aidt" / "runs" / run_id
+   run_dir = base / "<repo-slug>" / "runs" / run_id
    run_dir.mkdir(parents=True, exist_ok=True)
 
    record = RunState(
@@ -239,8 +259,9 @@ interpreter that can import this checkout's `aidw` package (for example
    `SyncResult(synced=1, skipped=0, unreadable=0, removed_runs=0, removed_repos=0)`. The second
    prints `meta` (3 rows), `repos` (1), `runs` (1), `stages` (2), `gate_outcomes` (1). The three
    `meta` keys are `schema_version` (`1`), `state_root` (`/tmp/ob21-state`) and `last_sync_at`
-   (an ISO-8601 UTC `…Z` stamp); `repos.root` reads `/tmp/ob21-state/acme-aidt` — the slug's
-   state directory, **not** the record's `/tmp/ob21-worktree`; `journal_mode:` reads `wal`.
+   (an ISO-8601 UTC `…Z` stamp, whole-seconds precision — see B3); `repos.root` reads
+   `/tmp/ob21-state/<repo-slug>` — the slug's state directory, **not** the record's
+   `/tmp/ob21-worktree`; `journal_mode:` reads `wal`.
 4. **How to tell pass from fail.** Fail if any of the five tables is missing, if `meta` lacks
    one of the three keys, if `repos.root` equals the record's `repo_root`, or if `journal_mode`
    is not `wal`. A `sync` that raises fails this scenario; report the traceback rather than
@@ -279,10 +300,15 @@ interpreter that can import this checkout's `aidw` package (for example
    fails Z92(i). `cost_usd` must be `0.15`; `is_active` must be `0` for this `succeeded` record.
 5. **Cost, permission or destructive warning.** none — read-only.
 
-#### B3 — mtime skip and `full=True`
+#### B3 — mtime skip and `full=True` *(line 1 carries a known open defect — read item 4 first)*
 
-1. **Prerequisites.** The fixture and first sync from B1. The skip needs the run's `state.json`
-   mtime at or before `meta.last_sync_at`, which a file written before the first sync guarantees.
+1. **Prerequisites.** The fixture and first sync from B1. The skip rule requires the run's
+   `state.json` mtime to be at or before `meta.last_sync_at` **and** the run to have a row. That
+   is the trap: `meta.last_sync_at` is written by `utcnow_iso()` (`aidw/state.py`), which
+   truncates to **whole seconds**, while `st_mtime` carries sub-second precision. A `state.json`
+   written in the same wall-clock second as the sync start therefore reads as *newer* and is
+   re-read once more — which is exactly what the B1 fixture produces. Expect it, and score it
+   per item 4 rather than treating it as your walk's failure.
 2. **Commands.**
 
    ```bash
@@ -292,9 +318,10 @@ interpreter that can import this checkout's `aidw` package (for example
    from aidw import observability as obs
 
    base = Path("/tmp/ob21-state")
-   state = base / "acme-aidt" / "runs" / "20261208T090000Z-10-OB2.1-implement" / "state.json"
+   state = base / "<repo-slug>" / "runs" / "20261208T090000Z-10-OB2.1-implement" / "state.json"
 
-   print("unchanged:", obs.sync(base))          # expect skipped=1
+   print("unchanged:", obs.sync(base))          # line 1: synced=1 on a just-written file (defect)
+   print("unchanged again:", obs.sync(base))    # line 1b: skipped=1 once the second has passed
    future = time.time() + 3600
    os.utime(state, (future, future))
    print("mtime bumped:", obs.sync(base))       # expect synced=1
@@ -302,13 +329,30 @@ interpreter that can import this checkout's `aidw` package (for example
    PY
    ```
 
-3. **Expected observable result.** `skipped=1, synced=0` on the unchanged run; `synced=1` after
-   the mtime is pushed past the stamp; `synced=1` again with `full=True` even though the mtime is
-   now in the future. Re-running B2 after the first line must show the same eight values (a skip
-   leaves rows untouched).
-4. **How to tell pass from fail.** Any `synced=1` on the **first** line means the skip is not
-   honouring the start-stamped `last_sync_at`; any `skipped=1` on the second or third line means
-   the mtime bump or `full=True` did not force a re-read.
+   The `unchanged again:` line is added by this guide: it separates "the skip rule is broken"
+   from "the sub-second stamp cost one redundant read".
+3. **Expected observable result.** As observed on `51b10a989933`:
+   - **line 1** prints `synced=1, skipped=0` — *not* `skipped=1`. B1 wrote `state.json` in the
+     same second the first sync stamped, so the truncated stamp is earlier than the mtime.
+   - **line 1b** prints `skipped=1, synced=0` once the clock has moved past the truncated
+     second — the evidence that the skip rule itself honours the start-stamped value.
+   - **line 2** prints `synced=1`: the mtime bump forced a re-read.
+   - **line 3** prints `synced=1` with `full=True`, even though the mtime is now in the future.
+   Re-running B2 after line 1 must show the same eight values — a redundant re-read rewrites
+   identical rows, and the B2 check confirms it (verified: unchanged after lines 1–3).
+4. **How to tell pass from fail.** Score line 1 as a **known open defect, not a failure of your
+   walk**: `synced=1` there is expected on any tree whose `utcnow_iso()` truncates to whole
+   seconds, and it is fail-open — it re-reads, it never skips a change. It is a real discrepancy
+   against the expectation this guide was first written with (`skipped=1` on that line) and
+   against a reading of §4.1 as "the first post-write sync skips"; it needs a follow-up task
+   (a sub-second `last_sync_at` stamp, or a floored comparison, which trades away the "modified
+   during the sync is re-processed" guarantee the truncation currently provides). The scenario
+   **does** fail if **line 1b** is not `skipped=1` — that is the skip rule genuinely not
+   honouring the stamp — or if lines 2/3 return `skipped=1`, which would mean the mtime bump or
+   `full=True` did not force a re-read.
+   **Repair the fixture before the later scenarios:** the `os.utime` above leaves a future mtime
+   that makes every later `sync` re-read, so reset it first, e.g.
+   `past = time.time() - 3600; os.utime(state, (past, past))`. B4/B6/B7 assume a skippable base.
 5. **Cost, permission or destructive warning.** none — `os.utime` rewrites only the fixture's
    mtime under `/tmp`.
 
@@ -335,7 +379,7 @@ interpreter that can import this checkout's `aidw` package (for example
        encoding="utf-8")
    print("second repo:", obs.sync(base))
 
-   shutil.rmtree(base / "acme-aidt" / "runs" / "20261208T090000Z-10-OB2.1-implement")
+   shutil.rmtree(base / "<repo-slug>" / "runs" / "20261208T090000Z-10-OB2.1-implement")
    print("run removed:", obs.sync(base))
 
    shutil.rmtree(base / "acme-other")
@@ -343,16 +387,23 @@ interpreter that can import this checkout's `aidw` package (for example
    PY
    ```
 
-   Then confirm the rows are gone (`sqlite3` through `uv run --frozen python`):
-   `SELECT count(*) FROM runs`, `… FROM stages`, `… FROM gate_outcomes`, `… FROM repos` — all
-   `0`.
+   Then confirm the deleted rows are gone (`sqlite3` through `uv run --frozen python`):
+   `SELECT count(*) FROM runs`, `… FROM stages`, `… FROM gate_outcomes`, `… FROM repos`.
+   The deleted run must contribute **no** row to any of the four, and `acme-other`'s `repos` row
+   must be gone. Do **not** assert all four at `0` unless the base holds nothing else: a run
+   created by B7, or the damaged directory B8 leaves, still counts, and `<repo-slug>` keeps its
+   own `repos` row for as long as its directory exists. Reaching literal `0/0/0/0` needs
+   `rm -rf base/<repo-slug> base/acme-other` followed by one more `sync` (verified: `4` rows →
+   `runs 2 / stages 0 / gate_outcomes 0 / repos 2` after the run removal with B7's run and B8's
+   directory present, then `1/0/0/1`, then `0/0/0/0` once both slug directories are gone).
 3. **Expected observable result.** `synced=1` for the added repo; `removed_runs=1` after the run
-   directory is removed; `removed_repos=1` after the whole `acme-other` slug directory is
-   removed, taking its `repos` row with it.
-4. **How to tell pass from fail.** The four row counts above are the check: a surviving
-   `runs`/`stages`/`gate_outcomes` row after the run directory is gone, or an orphan `repos` row
-   after the slug directory is gone, fails Z92(h). Note a slug directory whose `runs/` became
-   empty **keeps** its `repos` row — only removing the directory deletes it.
+   directory is removed, and the deleted run's `stages`/`gate_outcomes` rows with it;
+   `removed_repos=1` after the whole `acme-other` slug directory is removed, taking its `repos`
+   row with it.
+4. **How to tell pass from fail.** The three **deltas** are the check, not the absolute counts: a
+   surviving `runs`/`stages`/`gate_outcomes` row *for the deleted run*, or an orphan `repos` row
+   *for `acme-other`*, fails Z92(h). Note a slug directory whose `runs/` became empty **keeps**
+   its `repos` row — only removing the directory deletes it (verified both ways).
 5. **Cost, permission or destructive warning.** **Destructive, local only**: `shutil.rmtree`
    deletes fixture directories irreversibly. Never point these paths at a real state root — the
    `/tmp/ob21-state` base exists so no recorded run can be lost.
@@ -454,7 +505,7 @@ interpreter that can import this checkout's `aidw` package (for example
    from aidw.state import RunState
 
    base = Path("/tmp/ob21-state")
-   slug_dir = base / "acme-aidt"
+   slug_dir = base / "<repo-slug>"
    worktree = Path("/tmp/ob21-worktree"); worktree.mkdir(exist_ok=True)
    run_id = "20261208T110000Z-10-OB2.1-prompt"
    run_dir = slug_dir / "runs" / run_id
@@ -538,7 +589,7 @@ interpreter that can import this checkout's `aidw` package (for example
    from aidw import observability as obs
 
    base = Path("/tmp/ob21-state")
-   broken = base / "acme-aidt" / "runs" / "20261208T093000Z-wrong-shape-implement"
+   broken = base / "<repo-slug>" / "runs" / "20261208T093000Z-wrong-shape-implement"
    broken.mkdir(parents=True, exist_ok=True)
    (broken / "state.json").write_text(json.dumps({
        "schema_version": 1,
@@ -559,7 +610,8 @@ interpreter that can import this checkout's `aidw` package (for example
 3. **Expected observable result.** `sync` **returns** a `SyncResult` with `unreadable=1` and the
    readable run still indexed — `synced` counts the other run(s), and the `runs` table still holds
    the readable `run_id`. The damaged run's own rows are absent (it never had any). No exception
-   is raised. This row is recorded **green** in the build results (`26 passed` in the task suite;
+   is raised. This row is recorded **green** in the build results (`26 passed` in the task suite
+   as then recorded; `35 passed` on `51b10a989933` — see A1);
    the earlier recording's red is closed by Z94).
 4. **How to tell pass from fail.** Pass when the call returns and `unreadable=1`. A raised
    `AttributeError`/`TypeError` out of the field walk is the regression Z94 closed; a
@@ -633,7 +685,9 @@ interpreter that can import this checkout's `aidw` package (for example
    `malformed run record: 'stages' must be a list of objects`; the same for a non-object stage
    entry, `'gates' must be a list of objects`, `'git' must be an object`, `'resume' must be an
    object`; and `malformed chain record in <dir>: the document must be a JSON object` for the
-   chain. The pytest run is green as part of the recorded `3509 passed` suite.
+   chain. The pytest run is green, first-hand: `60 passed` for
+   `tests/test_state.py tests/test_chain_state.py` on `51b10a989933`, inside the `3520 passed`
+   full suite from A1.
 4. **How to tell pass from fail.** Any line printed as `UNEXPECTED <Type>` fails — specifically
    `AttributeError` or `TypeError`, which are in no caller's skip set. A case that loads
    **silently** also fails: a wrong shape must be refused, not read as an empty default (only an
@@ -674,11 +728,12 @@ deletions in B4/B5, each warned about in its own field.
   `<base>/observability.db.lock`; the index is a rebuildable cache, so deleting it restores the
   pre-guide state. Do **not** delete a recorded run directory.
 - **Repository.** This guide creates no branch, commit, tag or worktree, so nothing needs
-  reverting with git. If your own scenario work left the tree dirtier than you found it
-  (`git status` should show exactly: `M aidw/state.py`, `M docs/specs/05-run-state.md`,
-  `M docs/specs/08-decisions.md`, `M docs/specs/run-observability.md`, `M tests/test_chain_state.py`,
-  `M tests/test_state.py`, plus the untracked `aidw/observability.py`,
-  `tests/test_observability.py` and the `docs/implementation-results/10-OB2.1/` documents),
+  reverting with git. On the committed branch `git status` starts and ends **empty** (the change
+  is in `51b10a989933`); an uncommitted slice of the same work instead shows `M aidw/state.py`,
+  `M docs/specs/05-run-state.md`, `M docs/specs/08-decisions.md`,
+  `M docs/specs/run-observability.md`, `M tests/test_chain_state.py`, `M tests/test_state.py`
+  plus the untracked `aidw/observability.py`, `tests/test_observability.py` and the
+  `docs/implementation-results/10-OB2.1/` documents. Neither list is a target to restore:
   revert only what you yourself changed — never `git reset --hard`, `git clean` or a discard of
   unrelated changes.
 - **Pytest leftovers.** Confirm no `*-pytest-*` directory survived under the toolkit `runs/`
@@ -688,8 +743,11 @@ deletions in B4/B5, each warned about in its own field.
 
 - **`aidw runs sync` (a CLI command) — not implemented.** The task prompt assigns it (with lazy
   sync-on-query) to OB3.2, and `aidw runs` accepts only `list | show | resume` in this branch.
-  There is no CLI surface to exercise, so B1–B8 call `aidw.observability.sync` directly.
-  Environment that would exercise it: a branch carrying OB3.2.
+  The refusal is hand-confirmed: `uv run --frozen aidw runs sync` exits `2` with
+  `unknown action: sync (expected list | show | resume)`, and `aidw runs --help` lists just
+  `list | show | resume`. There is no CLI surface to exercise, so B1–B8 call
+  `aidw.observability.sync` directly. Environment that would exercise it: a branch carrying
+  OB3.2.
 - **The read/aggregation API (`summary`/`stats`/`failures`/`active`) — not implemented.** OB2.2
   owns it; this branch can only *populate* the columns those views will read, which B2 checks
   directly.
@@ -718,6 +776,11 @@ deletions in B4/B5, each warned about in its own field.
   "`load`/`load_chain` refuse malformed shapes" row says the `tests/test_state.py` /
   `tests/test_chain_state.py` pins passed as part of that suite "not run as a separate subset in
   this stage". Both stay recorded exactly as such here; A1 and B9 are where a human produces
-  first-hand evidence. Nothing in the build results is marked `unverified` — the lint row is
-  recorded as *not applicable* (this repo configures no linter, formatter or type-checker), so
-  there is no command to substitute for it.
+  first-hand evidence, and that has now happened on `51b10a989933`: `3520 passed` for the full
+  suite (A1) and `60 passed` for the walkers subset (B9), both green. Nothing in the build
+  results is marked `unverified` — the lint row is recorded as *not applicable* (this repo
+  configures no linter, formatter or type-checker), so there is no command to substitute for it.
+- **The B3 skip on the first post-write sync.** Not exercisable as green on this tree: the
+  whole-second `last_sync_at` stamp makes the first sync after a same-second write re-read (B3,
+  item 4). Environment: a follow-up task that stores a sub-second stamp or floors the
+  comparison; then B3 line 1 becomes `skipped=1` and this item can be deleted.
