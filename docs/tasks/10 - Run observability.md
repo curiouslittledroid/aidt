@@ -163,20 +163,30 @@ Two citation traps, worth stating once:
 
 ## Epic OB2: The derived index
 
-- [ ] **OB2.1. Build the SQLite index and `sync`** (docs/specs/05-run-state.md §9.1, docs/specs/08-decisions.md §17)
+- [ ] **OB2.1. Build the SQLite index and `sync`** (docs/specs/run-observability.md §4, §5, docs/specs/05-run-state.md §9.1, docs/specs/08-decisions.md §17)
   - Done when: `aidw/observability.py` opens `<state root>/observability.db` in WAL mode and
     `sync` walks every `<repo-slug>/runs/*/state.json` under the state root, upserts
-    `runs`/`stages`/`gate_outcomes` rows, computes the derived `outcome`/`reason`/`is_active`
-    and the totals columns, skips a run directory whose `state.json` mtime is at or before
-    `last_sync_at` (unless `--full`), drops rows whose run directory is gone, and replaces a
-    corrupt DB by dropping and rebuilding it; a test proves no `state.json` is modified; and
-    the new tests are green.
-  - Tests: `tests/test_observability.py` — sync over a temp state tree, row shapes,
-    delete-on-rescan, mtime skip, `--full`, corrupt-DB rebuild, one unreadable run does not
-    block the rest.
+    `runs`/`stages`/`gate_outcomes` rows plus one `repos` row per walked slug and the `meta`
+    rows, computes the derived `outcome`/`reason`/`is_active` and all eight `runs` totals
+    columns by the derivations pinned in `run-observability.md` §4.1, skips a run directory
+    whose `state.json` mtime is at or before the ISO-8601 `last_sync_at` stamped at sync start
+    (unless `--full`), drops rows whose run directory is gone and a removed `<repo-slug>`
+    directory's `repos` row with them, and replaces a corrupt DB by deleting the file and
+    recreating the schema; a test proves no `state.json` is modified; and the new tests are
+    green.
+  - Tests: `tests/test_observability.py` — sync over a temp state tree, the five tables' row
+    shapes (including the eight totals columns, `repos.root` and the JSON-encoded
+    `gate_outcomes.command`), run- and repo-level delete-on-rescan, the mtime skip against the
+    start-stamped `last_sync_at`, `--full`, corrupt-DB whole-file rebuild, one unreadable run
+    does not block the rest.
   - Deliverable: `aidw/observability.py` (schema + `sync`) plus its tests.
   - Notes: the index is a cache; deleting it is always safe. No workflow reads or writes it;
-    `sync` is the only writer.
+    `sync` is the only writer. Every seam this entry left open is fixed in
+    `run-observability.md` §4/§4.1/§5/§8/§9 and in `docs/specs/08-decisions.md` §17 Z92 — the
+    eight totals columns' derivation, the state-root argument's meaning, `is_active` from the
+    read-only probe, the dedicated `observability.db.lock`, `repos.root`, whole-file
+    corrupt-DB replacement, `last_sync_at`'s ISO-8601 start stamp, the repo-level delete scope
+    and `gate_outcomes.command`'s JSON encoding. Implement them; do not re-decide one locally.
 
 - [ ] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
   - Done when: `aidw/observability.py` exposes pure read functions — summary (today's outcome
