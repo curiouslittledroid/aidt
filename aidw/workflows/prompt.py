@@ -111,7 +111,7 @@ provenance in ``state.task["from_prompt"]``, and re-runs the review
 loop from ``task-review-1`` under the resolved ``max_revisions``. The one shape whose
 ``--from-prompt`` route can actually approve is a recorded ``spec-gap`` stop: the human
 settles the gap by changing the cited spec or roadmap, and the re-review's per-finding
-``resolved`` verdict is what clears it from then on (Z87, :func:`classification_stop`).
+``resolved`` verdict is what clears it from then on (Z89, :func:`classification_stop`).
 Without that carve-out the route dead-ends — the delta brief re-presents the finding with its
 ``Kind:``, so the stop re-fires on every continuation no matter how the source changed. A blocked continuation whose
 task worktree is gone refuses exit 4 naming the run, the missing worktree and the re-author
@@ -1342,7 +1342,7 @@ def _record_review_outcome(
 
 
 def _recorded_spec_gap_stop(state: RunState) -> bool:
-    """Whether this run's latest ``approve-task-prompt`` record is a spec-gap stop (Z87).
+    """Whether this run's latest ``approve-task-prompt`` record is a spec-gap stop (Z89).
 
     Read from the run's own gates, which is what makes the carve-out unreachable on the
     round that raises the gap: :func:`classification_stop` runs *before*
@@ -1374,7 +1374,7 @@ def classification_stop(
     clear a spec-gap **on the round that raises it**: the loop never fixes one, so a reviewer
     marking its own new finding resolved is a self-contradiction and the conservative reading
     is the stop. ``allow_resolved_spec_gap`` is the one exception, set only when the run has
-    already recorded a ``spec-gap`` stop (:func:`_recorded_spec_gap_stop`, Z87): the human was
+    already recorded a ``spec-gap`` stop (:func:`_recorded_spec_gap_stop`, Z89): the human was
     asked to settle the gap, a later round's ``resolved`` is the reviewer's verification that
     the cited source now supports the prompt, and without it ``--from-prompt`` could never
     approve a spec-gap block. An unresolved or newly-contradicted spec-gap still stops in
@@ -3340,7 +3340,7 @@ def _phase_round_classify(
     non-``review-loop`` value, so W1's ``--resume`` refuses this block instead of offering a
     fix cycle it cannot satisfy.
 
-    One exception, and only one (Z87): a run whose latest record is already a ``spec-gap``
+    One exception, and only one (Z89): a run whose latest record is already a ``spec-gap``
     stop lets a later round's *resolved* spec-gap finding through — the human has settled the
     cited source, and the re-review is the verification. Without it ``--from-prompt``
     re-presents the same finding with its ``Kind:`` and the stop re-fires forever.

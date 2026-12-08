@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from aidw import discovery
 from aidw.state import (
     BLOCKED,
     FAILED,
@@ -76,6 +77,59 @@ def test_full_run_succeeds_and_records_pr(tmp_path: Path, monkeypatch) -> None:
     assert state.pr.get("number") == 42
     assert len(runs) == 1
     assert not (control / "aidt" / "runs").exists()
+
+
+class _BlockedPrStages(_Recorder):
+    """A fake I6 that succeeds but reports it stopped before opening the PR.
+
+    The observed shape (``20261207T204536Z-10-OB1.2-implement``): a red gate makes the
+    publisher obey ``prompts/pr.md``'s "if anything fails, stop and fix it before
+    committing", and a stop is still a successful Pi turn — so the stage is `SUCCEEDED`
+    with no PR URL anywhere in its transcript.
+    """
+
+    def __call__(self, spec, **kwargs):
+        record = super().__call__(spec, **kwargs)
+        if spec.name == "pr" and record.status == SUCCEEDED:
+            Path(record.artifacts["out"]).write_text(
+                "Blocked before commit/push/PR creation.\n", encoding="utf-8"
+            )
+        return record
+
+
+def test_a_succeeded_pr_stage_that_records_no_pr_fails_the_run(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Z90: I6's postcondition is the recorded `pr.number`, not the stage's exit 0.
+
+    Why: the live run the row records left `state.pr` with a verdict and no number, printed
+    `implement workflow complete`, and the chain's `pr_number` token then had nothing to
+    resolve — so a refusal this workflow observed was reported by the *next* step.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    monkeypatch.setattr(implement_workflow, "run_stage", _BlockedPrStages())
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt, **_roots(control), approve_all=True
+    )
+
+    assert code == 1
+    state = implement_workflow.list_runs(_runs_root(control))[-1]
+    # The stage itself stays `SUCCEEDED` — that is exactly why the check exists.
+    assert state.stage("pr").status == SUCCEEDED
+    assert state.status == FAILED
+    assert state.resume == {"next_stage": "pr"}
+    assert state.pr.get(implement_workflow.PR_NUMBER_KEY) is None
+    assert "url" not in state.pr
+    err = capsys.readouterr().err
+    assert "opened no pull request" in err
+    assert "--from pr" in err
+
+
+def test_pr_number_key_is_the_one_a_chain_reads() -> None:
+    """Z90: the key the workflow writes and the key `pr_number` reads cannot drift."""
+    assert implement_workflow.PR_NUMBER_KEY == discovery.PR_NUMBER_KEY
 
 
 # --------------------------------------------------------------------------- #
