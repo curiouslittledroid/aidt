@@ -675,12 +675,23 @@ def _write_run(
             _sqlite_int(pr.get("number"), where="pr 'number'"),
             _text(record.toolkit_version, where="'toolkit_version'"),
             _text(record.config_hash, where="'config_hash'"),
-            totals["cost_usd"],
+            # Every derived value goes through the same boundary as the per-stage ones:
+            # validating each *part* is not validating the *sum*. Two stages of ``2**62``
+            # total tokens each pass ``_usage_counter`` and then exceed SQLite's INTEGER at
+            # the bind, and two ``1e308`` durations (or costs) sum to ``inf`` (Z97's
+            # re-review, finding F2).
+            _real(totals["cost_usd"], where="total 'cost_usd'"),
             _sqlite_int(totals["input_tokens"], where="total 'input_tokens'"),
             _sqlite_int(totals["output_tokens"], where="total 'output_tokens'"),
-            sum(_usage_counter(stage, "total_tokens") for stage in stages),
-            sum(_usage_counter(stage, "cache_read") for stage in stages),
-            _duration_sum(stages),
+            _sqlite_int(
+                sum(_usage_counter(stage, "total_tokens") for stage in stages),
+                where="total 'total_tokens'",
+            ),
+            _sqlite_int(
+                sum(_usage_counter(stage, "cache_read") for stage in stages),
+                where="total 'cache_read'",
+            ),
+            _real(_duration_sum(stages), where="total 'duration_seconds'"),
             _first_stage_start(stages),
             _last_stage_end(stages),
         ),

@@ -986,6 +986,68 @@ def test_bind_time_damage_is_counted_unreadable(tmp_path: Path) -> None:
     assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
 
 
+def test_aggregate_binds_and_classifier_fields_are_validated_too(tmp_path: Path) -> None:
+    """Validating each part is not validating the sum — nor the fields read *before* the
+    bind (Z97's re-review, F1/F2, §9).
+
+    Two stages of ``2**62`` total tokens each pass ``_usage_counter`` and then overflow the
+    ``INTEGER`` bind; two ``1e308`` durations or costs sum to ``inf``; and a non-string
+    ``error`` is dereferenced by ``classify_run`` before any column is written. All four
+    were whole-sync aborts.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+
+    first = {"name": "a", "agent": "implementer", "model": "m"}
+    second = {"name": "b", "agent": "implementer", "model": "m"}
+    cases = {
+        "20261208T102000Z-summed-tokens-implement": {
+            "stages": [
+                {**first, "usage": {"total_tokens": 2**62}},
+                {**second, "usage": {"total_tokens": 2**62}},
+            ]
+        },
+        "20261208T102100Z-summed-duration-implement": {
+            "stages": [
+                {**first, "duration_seconds": 1e308},
+                {**second, "duration_seconds": 1e308},
+            ]
+        },
+        "20261208T102200Z-summed-cost-implement": {
+            "stages": [
+                {**first, "usage": {"cost_usd": 1e308}},
+                {**second, "usage": {"cost_usd": 1e308}},
+            ]
+        },
+        "20261208T102300Z-dict-error-implement": {
+            "stages": [{**first, "status": "failed", "error": {"x": 1}}]
+        },
+    }
+    for run_id, extra in cases.items():
+        damaged = base / BASE_SLUG / "runs" / run_id
+        damaged.mkdir(parents=True)
+        _state_json(damaged).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "workflow": "implement",
+                    "created_at": "2026-12-08T10:20:00Z",
+                    "repo_root": str(tmp_path),
+                    "status": "failed",
+                    **extra,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = obs.sync(base)
+
+    assert result.synced == 1
+    assert result.unreadable == 4
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
 def test_a_run_whose_derivation_fails_is_counted_unreadable(tmp_path: Path) -> None:
     """Damage `load` accepts but the derivation cannot take skips the run (Z95, §9).
 

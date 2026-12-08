@@ -225,6 +225,19 @@ def test_load_refuses_a_record_of_the_wrong_shape(tmp_path: Path) -> None:
                 {"name": "s", "agent": "a", "model": "m", "ended_at": ["t"]}
             ],
         },
+        # Z97's re-review F1: ``error``/``stop_reason`` are dereferenced by the classifier
+        # (``(stage.error or "").startswith(...)``) before any bind, so a non-string there
+        # aborted ``classify_run`` with ``AttributeError``.
+        {
+            **identity,
+            "stages": [
+                {"name": "s", "agent": "a", "model": "m", "error": {"x": 1}}
+            ],
+        },
+        {
+            **identity,
+            "stages": [{"name": "s", "agent": "a", "model": "m", "stop_reason": 7}],
+        },
         {**identity, "gates": [{}]},
         {**identity, "gate_outcomes": [{}]},
         {

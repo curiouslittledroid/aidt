@@ -549,9 +549,13 @@ with the index about whether a lock is live.
   `duration_seconds`), and a non-string stage `started_at`/`ended_at` (which made the
   `min`/`max` over stage stamps raise `TypeError`) are each refused as the same
   `ValueError` by `_sqlite_int`/`_text`/`_real` and by the entry validation, so one damaged
-  run is skipped and no `sqlite3` error ever escapes. `ProgrammingError` is deliberately
-  **not** caught: a wrong statement or placeholder count raises it too, and a code defect
-  must never be reported as damaged evidence.
+  run is skipped and no `sqlite3` error ever escapes. That covers the **aggregates** as well
+  as the parts — a summed counter, a summed duration and the total cost are validated like
+  single values, since two in-range stages can still sum out of range or to `inf` — and the
+  record fields the classifier dereferences *before* any column is written (`error`,
+  `stop_reason`), which are entry-validated at the load boundary for the same reason.
+  `ProgrammingError` is deliberately **not** caught: a wrong statement or placeholder count
+  raises it too, and a code defect must never be reported as damaged evidence.
 - **A run deleted from the tree:** its rows are dropped on the next `sync`.
 - **Concurrent `sync`:** the flock + WAL pair means readers never block and two rebuilds
   serialize instead of corrupting.

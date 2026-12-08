@@ -326,7 +326,11 @@ class RunState:
                 f"stages[{index}]",
                 record="run",
                 strings=("name", "agent", "model"),
-                optional_strings=("started_at", "ended_at"),
+                # ``error``/``stop_reason`` are read by ``aidw.outcome._provider_error``
+                # (``(stage.error or "").startswith(...)``) **before** any bind, so a
+                # non-string there aborted ``classify_run`` — and with it ``runs list`` and
+                # ``sync`` — with ``AttributeError`` (Z97's re-review, finding F1).
+                optional_strings=("started_at", "ended_at", "stop_reason", "error"),
                 objects=("usage",),
             )
             stages.append(StageRecord(**_filter(StageRecord, entry)))
@@ -449,7 +453,9 @@ def _check_entry(
         # A *missing* key (or an explicit null) keeps the field's ``None`` default — the
         # additive-field rule. Any other non-string is damage: ``started_at: 123`` beside a
         # real stamp made the index's ``min``/``max`` raise the ``TypeError`` no skip set
-        # contains, aborting the whole sync for one hand-edited run (PR #276 re-review).
+        # contains, and ``error: {"x": 1}`` made the classifier dereference a dict
+        # (``AttributeError: 'dict' object has no attribute 'startswith'``) — each aborting
+        # the whole walk for one hand-edited run (PR #276 re-reviews, Z97).
         value = entry.get(key)
         if value is not None and not isinstance(value, str):
             raise ValueError(
