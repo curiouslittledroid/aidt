@@ -552,10 +552,11 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
   (`Approve` / `Request changes` / `Blocked`) and the findings block from the final message
   (§18, M1/M3).
 - If `Blocked`, the workflow stops and reports — it does not publish.
-- `R1` findings are extracted into `<run-dir>/artifacts/findings.json` (stable `F1..Fn`,
-  priority, confidence, evidence, impact, trigger/effect, location, suggested fix). This is the
-  wrapper-side equivalent of "findings from the immediately preceding review in this session"
-  (decision B2), so `R2` does not depend on session memory.
+- `R1` findings are extracted into `<run-dir>/artifacts/findings.json` (stable `F1..Fn` ids
+  **scoped to the review that produced them**, §8.4; priority, confidence, evidence, impact,
+  trigger/effect, location, suggested fix). This is the wrapper-side equivalent of "findings
+  from the immediately preceding review in this session" (decision B2), so `R2` does not depend
+  on session memory.
 - `R2` receives `$1=<pr>`; it invokes the bundled `publish_review_followups.py` with the
   manifest. The pointer is the manifest's **absolute** path in the run directory: `R2`'s agent
   runs with the target repo as its cwd, so a run-relative value names a file that does not
@@ -564,7 +565,8 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
   publisher with `--dry-run` and fails the stage unless it now *finds* the parent issue instead
   of planning to create one. An agent that stops, reports a blocker and exits 0 is not evidence
   that the GitHub writes happened (decision O1, the same rule as the approval stage's).
-- Output artifacts: `review_verdict`, `findings` (or none), `parent_issue`, `child_issues`.
+- Output artifacts: `review_verdict`, `findings` (or none), `parent_issue`, `child_issues`
+  (keyed by each child's scoped finding id, §8.4).
 - Both successful exits write `pr.followups_published` into the run state — `true` only when
   `R2` published a parent issue, `false` for an approving review with nothing to publish — so
   the §8.6 chain can tell them apart by re-reading the state it just wrote instead of asking
@@ -607,6 +609,30 @@ preflight (PR exists, branch exists, its worktree is located, no other run activ
   no `closed_issues` entry is recorded, so no issue in it is closed — never a subset.
 - Re-review uses the **fresh reviewer model** rule; if only one reviewer model is configured,
   AIDT warns and (under `--strict`) refuses.
+- **A published finding's identity includes the review that produced it** (X5.1, §17 Z98). Every
+  review restarts its ids at `F1`, so a `(pr_url, F{n})` identity cannot tell a re-review's
+  finding from an earlier review's — which is how PR #276's two new findings were matched onto
+  the closed children #278/#279, reported `preserved closed` and published nothing. The
+  manifest AIDT writes for a publish (`artifacts/iter{N}-review-manifest.json` here,
+  `artifacts/findings.json` in §8.3) therefore carries the **review identity** as one string:
+  the run id for a single `review`, and the run id plus the loop iteration (`<run id>:iter<N>`)
+  for a `fix` re-review, because one `fix` run re-reviews once per iteration while two runs'
+  iteration 1 differ only by run id. Each published finding id is **scoped** by it: the child
+  marker's `finding_id` value is `<review identity>:F{n}`, e.g.
+  `20261208T105852Z-pr-276-fix:iter2:F3`, so two reviews' `F1` are two distinct children. The
+  marker **templates** do not move — `finding={finding_id}` is still the frozen D5 grammar
+  (§7.2) and the `AIDW_REVIEW_FOLLOWUP_CONFIG` handoff is still one contract — so no marker
+  migration is owed. Matching is exact on the scoped id first; on a miss one **legacy** pass
+  reconciles the *open* child carrying the bare `F{n}` marker the pre-scoping reviews on PRs
+  #263/#252/#254 wrote, so a still-open finding is not duplicated, while a **closed**
+  bare-`F{n}` child never matches — that is exactly the absorption this rule forbids, and
+  `preserved-closed` survives only for re-publishing the *same* scoped identity. The parent
+  table and the PR summary are rebuilt from the parent's native children, each child's own
+  marker supplying its scoped id, so their rows are the union of every published child — one
+  per finding per review, a legacy child keeping its bare `F{n}` row — and neither can drop an
+  earlier review's finding or drift from GitHub. `review`'s run state keys `child_issues` by
+  the scoped id its publisher printed, so a re-review's children are addressable beside the
+  earlier review's.
 - Bounded: `--max-iterations` (default 10) prevents an unbounded review→fix→review loop; it
   bounds **iterations** (batches), so with `--fix-batch 3` a run can fix up to 30 issues. The
   bundled script's exit 3 (no available child) ends the loop successfully.
