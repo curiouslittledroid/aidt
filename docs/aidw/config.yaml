@@ -97,6 +97,12 @@ chains:
       task:
         type: string
     steps:
+      - id: index
+        script:
+          run: [codegraph, init]
+          cwd: task_worktree
+          env:
+            PATH: "/Users/phil/.nvm/versions/node/v24.18.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       - id: prompt
         workflow: prompt
         args:

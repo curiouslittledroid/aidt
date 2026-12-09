@@ -1,6 +1,6 @@
 id: preflight
 description: Preflights one roadmap entry against the spec sections it cites and writes its preflight report.
-provider: deepseek
+provider: openrouter
 model:  qwen4-max
 thinking: high
 agents_md: agents/preflight/AGENTS.md
