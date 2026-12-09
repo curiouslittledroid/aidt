@@ -7,9 +7,12 @@ Split out of ``tests/test_fix_workflow.py`` by area in 06-M1.3 (docs/specs/07-qu
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 from pathlib import Path
 
+from aidw import github
 from aidw.workflows import fix as fix_workflow
 
 from fix_workflow_harness import (
@@ -25,7 +28,94 @@ from fix_workflow_harness import (
     _select_none,
     _select_ok,
     _select_seq,
+    _shape_selection,
 )
+
+#: The bundled scripts are standalone (their own ``tests/conftest.py`` puts this directory on
+#: ``sys.path``), so ``logic`` is imported by module name — the same seam
+#: ``tests/test_findings.py`` uses for the review-id pattern.
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "prompts" / "scripts" / "review-followup"
+
+
+def _logic():
+    """The bundled script's pure rule module, loaded the way the scripts tests load it."""
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    return importlib.import_module("logic")
+
+
+def _select_from_markers(state: dict[int, list[tuple[int, str]]]):
+    """A fake ``select`` backed by the children's real comment bodies.
+
+    X5.2's strand is a *selection* fact — an open child carrying the exact ``Status: in
+    progress`` comment is unavailable (docs/specs/04-workflows.md §8.4) — so the fake cannot be
+    a canned sequence: it runs the production rule (:func:`logic.select_first_available` /
+    :func:`logic.select_available`) over ``state``, and models the fixer's side of it by
+    adding the marker to every child the loop selects (``F1``'s ``start``). ``state`` is the
+    one mutable GitHub state both runs and the operator's ``unstart`` act on.
+    """
+    logic = _logic()
+    calls: list[int] = []
+    next_id = [900]
+
+    def _next(_aidt, _repo, _pr, timeout=None, *, limit=None, **_kwargs):
+        children = [
+            logic.ChildIssue(
+                number=number,
+                title=f"Fix the loop #{number}",
+                url=f"https://github.com/o/r/issues/{number}",
+                state="OPEN",
+                labels=["review-follow-up", "must-fix", "approve-fix"],
+                comment_bodies=[body for _id, body in records],
+            )
+            for number, records in sorted(state.items())
+        ]
+        if limit is None:
+            single = logic.select_first_available(children)
+            batch = logic.BatchSelection(
+                selected=[single.selected] if single.selected else [],
+                skipped=single.skipped,
+            )
+        else:
+            batch = logic.select_available(children, limit)
+        payload = {
+            "selected": [
+                {
+                    "number": child.number,
+                    "title": child.title,
+                    "priority": logic.priority_label(child.labels),
+                }
+                for child in batch.selected
+            ],
+            "skipped": [
+                {"number": skipped.number, "title": skipped.title, "reason": skipped.reason}
+                for skipped in batch.skipped
+            ],
+            "childrenInspected": len(batch.skipped) + len(batch.selected),
+            "totalChildren": len(children),
+        }
+        result = github.ScriptResult(
+            [],
+            github.EXIT_OK if batch.selected else github.EXIT_NONE_AVAILABLE,
+            json.dumps(payload),
+            "",
+        )
+        # F1's `start` marks what the loop selected; only the loop passes a limit.
+        if limit is not None:
+            for child in batch.selected:
+                next_id[0] += 1
+                state[child.number].append((next_id[0], "Status: in progress"))
+        calls.append(result.exit_code)
+        return _shape_selection(result, limit)
+
+    _next.calls = calls  # type: ignore[attr-defined]
+    return _next
+
+
+def _fix_payload(runs_root: Path, index: int = -1) -> dict:
+    """One run's ``fix.json`` (``index`` -1 = the newest run)."""
+    directory = sorted(runs_root.iterdir())[index]
+    return json.loads((directory / "artifacts" / "fix.json").read_text(encoding="utf-8"))
 
 
 def test_empty_code_review_names_both_truncated_attempts(
@@ -136,6 +226,82 @@ def test_the_re_review_manifest_carries_run_id_and_iteration(
         (directory / "artifacts" / "iter1-findings.json").read_text(encoding="utf-8")
     )
     assert "reviewId" not in evidence
+
+
+def test_a_rejected_iteration_strands_its_children_and_unstart_re_exposes_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """X5.2's pair: a rejected batch strands its child, and ``unstart`` hands it back.
+
+    A failed re-review fails the **whole** batch, so no ``closed_issues`` entry is recorded
+    and the child stays ``OPEN`` carrying the exact ``Status: in progress`` comment — which
+    is what makes the run's next ``select`` return ``EXIT_NONE_AVAILABLE`` and a later run
+    converge with nothing to fix. The recovery is the operator's new
+    ``review_followup.py unstart`` (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md
+    §17 Z102): the loop itself is never taught to clear a marker, because clearing it mid-run
+    would re-expose the just-rejected child to the same run's next ``select``.
+
+    Both halves run through the production selection rule over one mutable child state, and
+    the operator's step is the real ``logic.unstart_plan``; only the GitHub writes are faked.
+    """
+    logic = _logic()
+    control, _worktree = _fix_layout(tmp_path)
+    state: dict[int, list[tuple[int, str]]] = {101: []}
+    select = _select_from_markers(state)
+    _patch(monkeypatch, select_impl=select)
+    stages = _FakeStages(FINDINGS_REVIEW)
+    monkeypatch.setattr(fix_workflow, "run_stage", stages)
+
+    # ---- 1. a rejected iteration: no close recorded, the child stranded in flight
+    assert fix_workflow.run(pr=7, **_roots(control), approve_all=True) == 0
+
+    rejected = _fix_payload(_runs_root(control))
+    assert rejected["latest_verdict"] == "Request changes"
+    assert rejected["closed_issues"] == []
+    assert select.calls[-1] == github.EXIT_NONE_AVAILABLE
+    assert "commit-and-push" not in stages.names
+    assert state == {101: [(901, "Status: in progress")]}
+
+    stranded = logic.ChildIssue(
+        number=101,
+        title="Fix the loop #101",
+        url="https://github.com/o/r/issues/101",
+        state="OPEN",
+        labels=["review-follow-up", "must-fix", "approve-fix"],
+        comment_bodies=[body for _id, body in state[101]],
+    )
+    assert logic.availability(stranded).reason == "STATUS_IN_PROGRESS"
+    assert logic.select_first_available([stranded]).selected is None
+
+    # ---- 2. the operator runs `unstart`: the exact marker comment is deleted by id
+    plan = logic.unstart_plan(
+        logic.parse_comments(
+            [{"id": comment_id, "body": body} for comment_id, body in state[101]]
+        )
+    )
+    assert plan.action == logic.UNSTART_ACTION_DELETE
+    assert plan.comment_ids == [901]
+    deleted = set(plan.comment_ids)
+    state[101] = [record for record in state[101] if record[0] not in deleted]
+
+    # ---- 3. the next run offers that child again and closes it after the push
+    reworked = _FakeStages(APPROVE_REVIEW)
+    monkeypatch.setattr(fix_workflow, "run_stage", reworked)
+
+    assert fix_workflow.run(pr=7, **_roots(control), approve_all=True) == 0
+
+    recovered = _fix_payload(_runs_root(control))
+    assert [entry["number"] for entry in recovered["closed_issues"]] == [101]
+    assert [entry["number"] for entry in recovered["closed_issues"]] != [
+        entry["number"] for entry in rejected["closed_issues"]
+    ]
+    assert "iter1-fix-next-review-followup" in reworked.names
+    # The marker was re-posted by the second run's own fixer, then closed after the push.
+    push_at = next(
+        index for index, event in enumerate(reworked.events) if event[0] == "push"
+    )
+    close_at = reworked.events.index(("close", 101))
+    assert push_at < close_at
 
 
 def test_gate_denied_stops_before_approver(tmp_path: Path, monkeypatch) -> None:

@@ -469,6 +469,19 @@ def create_pr_comment(repo: str, pr_number: int, body: str) -> None:
     run(GH, ["pr", "comment", str(pr_number), "--repo", repo, "--body-file", "-"], body)
 
 
+def delete_comment(repo: str, comment_id: int) -> None:
+    """Delete one issue/PR comment by its numeric id (docs/specs/04-workflows.md §8.4, Z102(1)).
+
+    ``gh issue comment`` has no ``--delete`` flag and ``gh pr comment`` has none either, so
+    the REST endpoint is the only shell-free route: the same call the README's last-resort
+    manual fallback documents, done here with an argument array instead of a shell. The key
+    is the ``id`` :func:`list_comments` returned for the exact-marker body — never a
+    re-derived body guess, because the id is what GitHub deletes. No body and no ``-f``
+    field: a DELETE carries none.
+    """
+    run(GH, ["api", "--method", "DELETE", f"repos/{repo}/issues/comments/{comment_id}"])
+
+
 def update_issue_comment(repo: str, comment_id: int, body: str) -> None:
     """Replace the body of an existing issue/PR comment."""
     run(

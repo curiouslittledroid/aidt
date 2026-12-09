@@ -348,9 +348,89 @@ def close_plan(child: ChildIssue) -> ClosePlan:
     return ClosePlan(status_comment=not flags.fixed)
 
 
+# ── Clearing a stranded marker (04-X5.2, docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z102) ──
+
+#: Delete the exact-marker comment(s) ``unstart`` found on the named child.
+UNSTART_ACTION_DELETE = "delete"
+#: The child carries no exact marker: an idempotent no-op that says so, never an error.
+UNSTART_ACTION_NOOP = "noop"
+
+
+@dataclass
+class IssueComment:
+    """One issue comment as a delete needs it: the numeric ``id`` GitHub keys on.
+
+    ``ChildIssue.comment_bodies`` deliberately keeps only bodies (availability is a strict
+    equality test), so a deletion needs the ``list_comments`` record: the delete is keyed on
+    the comment **id**, never on a re-derived body guess (Z102(1)).
+    """
+
+    id: int
+    body: str
+
+
+@dataclass
+class UnstartPlan:
+    """Which comments one ``unstart`` deletes, or that it has nothing to clear.
+
+    ``action`` is :data:`UNSTART_ACTION_DELETE` or :data:`UNSTART_ACTION_NOOP`. ``comments``
+    holds the exact-marker comments in ``list_comments`` order, so the command can print the
+    comment it cleared and delete each by its own ``id``. Both are empty on the no-op.
+    """
+
+    action: str = UNSTART_ACTION_NOOP
+    comments: list[IssueComment] = field(default_factory=list)
+
+    @property
+    def comment_ids(self) -> list[int]:
+        return [comment.id for comment in self.comments]
+
+
+def parse_comments(raw: list[object]) -> list[IssueComment]:
+    """Map ``list_comments`` records to :class:`IssueComment`, failing closed on a bad record.
+
+    A comment without a numeric ``id`` cannot be deleted by id, so it is a usage error here
+    rather than a silent skip that would leave the marker in place. Bodies are taken
+    verbatim (``""`` when absent): the comparison stays strict ``==`` (§7.2). Pure.
+    """
+    comments: list[IssueComment] = []
+    for index, record in enumerate(raw):
+        if not isinstance(record, dict):
+            raise UsageError(f"comments[{index}] is not a JSON object.")
+        value = record.get("id")
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise UsageError(
+                f"comments[{index}] has no numeric `id`; refusing to guess which comment "
+                "to delete."
+            )
+        comments.append(IssueComment(id=value, body=str(record.get("body") or "")))
+    return comments
+
+
+def unstart_plan(comments: list[IssueComment]) -> UnstartPlan:
+    """**The rule**: which comments ``unstart`` deletes from one named child.
+
+    ``unstart`` clears the stranded ``Status: in progress`` marker a rejected fix batch left
+    behind, so the next ``select`` — and the next ``aidw fix --pr <n>`` — offers the child
+    again (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z102). The match is the
+    frozen comment body compared with strict ``==`` (§7.2): a prose comment that merely
+    mentions the status is not the marker and is never deleted.
+
+    Every exact match is planned, in ``list_comments`` order — a duplicated marker is cleared
+    by one invocation — and no match at all is :data:`UNSTART_ACTION_NOOP`, which the caller
+    reports and exits 0 for: the recovery is idempotent, never a refusal.
+
+    Purity: no I/O, no mutation of ``comments``, deterministic.
+    """
+    markers = [comment for comment in comments if comment.body == STATUS_IN_PROGRESS]
+    if not markers:
+        return UnstartPlan()
+    return UnstartPlan(action=UNSTART_ACTION_DELETE, comments=markers)
+
+
 # ── Argument parsing: fix-next CLI ────────────────────────────────────────
 
-COMMANDS = ("select", "start", "fixed", "close", "verify", "approve")
+COMMANDS = ("select", "start", "fixed", "close", "unstart", "verify", "approve")
 
 
 @dataclass
