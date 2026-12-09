@@ -3,7 +3,7 @@
 **Branch:** `04-X5.2`
 **Date:** 2026-12-09
 **Spec:** `docs/specs/04-workflows.md` §8.4 (the failed-batch strand and its operator-run recovery); `docs/specs/08-decisions.md` §17 Z102 (the settled mechanism, and its amendment of Z20's "`start --issue` is the recovery"); `docs/specs/03-gates-and-prompts.md` §7.2 (frozen comment bodies/labels and the strict-`==` comparison contract, untouched)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #284 — https://github.com/curiouslittledroid/aidt/pull/284
 
 ## Summary
 
