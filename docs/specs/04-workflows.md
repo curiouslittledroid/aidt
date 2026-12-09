@@ -617,7 +617,20 @@ preflight (PR exists, branch exists, its worktree is located, no other run activ
   source). `--max-iterations` bounds **iterations** (batches), not the number of fixes. `F1`
   **records** each fix and writes one closing comment body per issue; it does not mark any
   issue fixed and does not close any (below). A failed `F2`/`F3` fails the **whole batch**:
-  no `closed_issues` entry is recorded, so no issue in it is closed — never a subset.
+  no `closed_issues` entry is recorded, so no issue in it is closed — never a subset. Its
+  children stay `OPEN` carrying the exact `Status: in progress` comment `start` posted, so —
+  like the just-fixed children below — no later run's `select` offers them, and a fresh
+  `aidw fix --pr <n>` converges with nothing to fix. That strand is cleared by the operator,
+  never by the loop (X5.2, §17 Z102): `review_followup.py unstart --pr <n> --issue <m>`
+  deletes that one child's exact marker comment and prints the child and the comment it
+  cleared, so the next `select` — and the next `aidw fix --pr <n>` — offers it again; a child
+  with no marker is an idempotent no-op that says so, and there is no `--all` form, so one
+  invocation touches one child and names it. Three things are load-bearing: the loop is
+  **not** taught to clear a marker, because clearing it mid-run would re-expose the
+  just-rejected child to the same run's next `select` in native order and turn a rejected
+  round into a re-fix loop until `--max-iterations`; the marker grammar, the exact comment
+  bodies and the label names stay byte-identical (§7.2), so no marker migration is owed; and
+  nothing is auto-closed or auto-reopened (Z20).
 - Re-review uses the **fresh reviewer model** rule; if only one reviewer model is configured,
   AIDT warns and (under `--strict`) refuses.
 - **A published finding's identity includes the review that produced it** (X5.1, §17
