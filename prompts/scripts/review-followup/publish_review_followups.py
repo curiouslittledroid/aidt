@@ -17,6 +17,14 @@ bare-``F{n}`` child never absorbs a later review's finding. The parent table and
 are rebuilt from the parent's native children, each child's own marker supplying its id, so they
 carry every review's rows and cannot drift from GitHub.
 
+**What this publish did is recorded for the caller, not scraped from prose** (04-X5.1;
+docs/specs/04-workflows.md §8.3, docs/specs/08-decisions.md §17 Z101). When ``aidw`` sets
+:data:`REPORT_ENV_VAR` to a directory, a successful real publish writes
+``<manifest stem>.report.json`` there — the parent, the summary comment and one entry per child,
+keyed by the scoped id, with the same shape ``aidw/github.py`` reads. ``aidw`` therefore never has
+to parse the publisher agent's final message to learn what was published, and an unset variable
+means no side channel at all: a standalone publish still writes GitHub state and nothing else.
+
 Run with any Python 3.9+, no install step (``AIDW_SCRIPTS_DIR`` is the toolkit's
 absolute ``prompts/scripts`` directory, set by ``aidw`` for every stage):
   python3 "${AIDW_SCRIPTS_DIR:-<toolkit>/prompts/scripts}/review-followup/publish_review_followups.py" \\
@@ -25,6 +33,8 @@ absolute ``prompts/scripts`` directory, set by ``aidw`` for every stage):
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -76,6 +86,22 @@ from logic import (
 from proc import UsageError
 
 
+#: The environment variable ``aidw`` sets when it wants a machine-readable record of this
+#: publish (docs/specs/04-workflows.md §8.3, docs/specs/08-decisions.md §17 Z101). It names an
+#: existing **directory** — the run directory's ``artifacts/`` — and the publisher writes
+#: ``<manifest stem>.report.json`` there. A directory rather than a path because the manifest's
+#: own name already distinguishes the paths (``review-manifest`` for a review, ``iter2-review-
+#: manifest`` for a loop iteration), so one value serves every publish of a run; and unset rather
+#: than a defaulted path because a standalone publish must not leave files beside a user's
+#: manifest. ``aidw.paths.PUBLISH_REPORT_ENV_VAR`` is the same literal on the toolkit side.
+REPORT_ENV_VAR = "AIDW_PUBLISH_REPORT"
+
+#: The report's own schema marker. ``aidw.read_publish_report`` reads a document carrying this
+#: key and ignores one that does not, so a future shape can be added beside it instead of
+#: silently misreading an old file.
+REPORT_SCHEMA_VERSION = 1
+
+
 @dataclass
 class ChildRecord:
     """One finding as this publish resolved it: the identity it published under and the issue."""
@@ -84,6 +110,22 @@ class ChildRecord:
     scoped_id: str
     issue: GhIssue
     action: str  # "created" | "updated" | "preserved-open" | "preserved-closed"
+
+
+@dataclass
+class PublishOutcome:
+    """What one real publish wrote, in the terms :func:`report_document` records.
+
+    Returned rather than printed-and-forgotten because exactly two callers need it: the CLI,
+    which writes the report file when :data:`REPORT_ENV_VAR` names a directory, and the tests
+    that pin the report's content against the run state's shape.
+    """
+
+    repo: str
+    pr: PrInfo
+    parent: GhIssue
+    summary_comment: dict
+    records: list[ChildRecord]
 
 
 @dataclass
@@ -561,7 +603,12 @@ def update_parent_table(
 
 def update_summary(
     repo: str, pr: PrInfo, parent: GhIssue, rows: list[PublishedRow]
-) -> None:
+) -> dict:
+    """Create or update the single PR summary comment and return the verified comment.
+
+    The comment is returned because the publish record (Z101) reports its URL from the same
+    re-read that proves it exists exactly once — never from the value the create call echoed.
+    """
     body = summary_body(pr, parent, rows)
     marker = summary_marker(pr.url)
     matches = [
@@ -601,6 +648,7 @@ def update_summary(
         raise UsageError("Summary is missing the parent or PR link.")
 
     print(f"Summary comment: {verified[0].get('html_url')}")
+    return verified[0]
 
 
 # ── Commands ──────────────────────────────────────────────────────────────
@@ -637,7 +685,8 @@ def dry_run(repo: str, pr: PrInfo, manifest: Manifest) -> None:
     print(f"[dry-run] summary: {'create after children' if not parents else 'create or update'}")
 
 
-def publish(repo: str, pr: PrInfo, manifest: Manifest) -> None:
+def publish(repo: str, pr: PrInfo, manifest: Manifest) -> PublishOutcome:
+    """Publish the manifest and return what was written (never scanned back from stdout)."""
     ensure_labels(repo, False)
 
     parents = find_marked_issues(repo, parent_marker(pr.url))
@@ -693,8 +742,16 @@ def publish(repo: str, pr: PrInfo, manifest: Manifest) -> None:
                 f"#{record.issue.number}."
             )
 
-    update_summary(repo, pr, final_parent, rows)
+    summary_comment = update_summary(repo, pr, final_parent, rows)
     print(f"Parent issue: {final_parent.url}")
+
+    return PublishOutcome(
+        repo=repo,
+        pr=pr,
+        parent=final_parent,
+        summary_comment=summary_comment,
+        records=records,
+    )
 
 
 def reconcile_child(
@@ -713,6 +770,68 @@ def reconcile_child(
     if LABEL_DECISION_PENDING in labels_of(issue):
         return reconcile_pending_child(repo, pr, parent, target, issue), "updated"
     return issue, "preserved-open"
+
+
+# ── The publish record (Z101) ────────────────────────────────────────────
+
+
+def report_path(manifest_path: str) -> Path | None:
+    """Where this publish's record goes, or ``None`` when ``aidw`` did not ask for one.
+
+    Keyed on the manifest's **stem**, so a run's review publish and its loop iterations cannot
+    overwrite each other's records inside one ``artifacts/`` directory. ``-`` (a manifest on
+    stdin) has no stem to keep, so it gets the review manifest's name, which is the only name a
+    piped publish could mean.
+    """
+    directory = os.environ.get(REPORT_ENV_VAR, "").strip()
+    if not directory:
+        return None
+    stem = "review-manifest" if manifest_path == "-" else Path(manifest_path).stem
+    return Path(directory) / f"{stem}.report.json"
+
+
+def report_document(manifest: Manifest, outcome: PublishOutcome) -> dict:
+    """The JSON document ``aidw`` reads back, in the shape its run state already uses.
+
+    ``parent_issue``/``summary_comment``/``child_issues`` are the same three keys
+    ``aidw.github.parse_publish_output`` returns, so the report replaces that parse rather than
+    running beside it, and ``child_issues`` is keyed by the **scoped** id for Z99's reason: two
+    reviews' ``F1`` are two entries. A summary comment has no issue number — the text form's
+    ``number`` is ``None`` for a ``#issuecomment-`` URL — and it is filled the same way here, so
+    the two sources are interchangeable.
+    """
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "review_id": manifest.review_id,
+        "repository": outcome.repo,
+        "pr": outcome.pr.number,
+        "parent_issue": {
+            "number": outcome.parent.number,
+            "url": outcome.parent.url,
+        },
+        "summary_comment": {
+            "number": None,
+            "url": str(outcome.summary_comment.get("html_url") or ""),
+        },
+        "child_issues": {
+            record.scoped_id: {
+                "number": record.issue.number,
+                "url": record.issue.url,
+                "action": record.action,
+            }
+            for record in outcome.records
+        },
+    }
+
+
+def write_report(path: Path, document: dict) -> None:
+    """Write the record atomically, so a concurrent reader never sees a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.tmp")
+    partial.write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    os.replace(partial, path)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────
@@ -740,9 +859,23 @@ def main(argv: list[str]) -> int:
     print(f"Findings: {len(manifest.findings)}")
 
     if options.dry_run:
+        # A plan publishes nothing and therefore records nothing: a report file on a dry run
+        # would be a fabricated publication record (Z101, the same rule as `[dry-run]` output).
         dry_run(repo, pr, manifest)
-    else:
-        publish(repo, pr, manifest)
+        return 0
+
+    outcome = publish(repo, pr, manifest)
+    destination = report_path(options.input)
+    if destination is not None:
+        try:
+            write_report(destination, report_document(manifest, outcome))
+        except OSError as error:
+            # The GitHub writes are done and verified by this point. Failing the publish over an
+            # audit file would turn a completed publication into a red stage; the caller then
+            # falls back to its text parse, which is exactly what it did before Z101.
+            sys.stderr.write(
+                f"warning: could not write the publish report to {destination}: {error}\n"
+            )
     return 0
 
 

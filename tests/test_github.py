@@ -97,6 +97,150 @@ def test_parse_publish_output_keys_children_by_the_scoped_id() -> None:
     )
 
 
+#: The R2 agent's actual final message, verbatim from run `20261208T225434Z-pr-17-review`
+#: (04-X5.1's integration test, defect found in the A2 scenario): the publisher's lines arrive
+#: inside a Markdown table and the parent line carries bold. `_PARENT_LINE`/`_CHILD_LINE` were
+#: anchored at `^`, so this text parsed to nothing and a publish that created a parent and four
+#: children was recorded as having created none.
+OBSERVED_TABLE_REPORT = """Publication succeeded and verification passed.
+
+## Result
+
+**PR:** #17 \u2014 https://github.com/curiouslittledroid/aidt-itest/pull/17
+**Parent issue:** #18 \u2014 https://github.com/curiouslittledroid/aidt-itest/issues/18 ("Review follow-ups")
+**PR summary comment:** https://github.com/curiouslittledroid/aidt-itest/pull/17#issuecomment-7533912532
+
+**Review ID:** `20261208T225434Z-pr-17-review`
+
+### Child issues (publisher lines verbatim)
+
+| Scoped ID | Publisher action line | Priority | Conf | Title |
+|---|---|---|---|---|
+| `20261208T225434Z-pr-17-review:F1` | `20261208T225434Z-pr-17-review:F1: created #19 https://github.com/curiouslittledroid/aidt-itest/issues/19` | must-fix | 5 | SQL built by concatenation |
+| `20261208T225434Z-pr-17-review:F2` | `20261208T225434Z-pr-17-review:F2: created #20 https://github.com/curiouslittledroid/aidt-itest/issues/20` | should-fix | 5 | loadall never closes |
+"""
+
+
+def test_parse_publish_output_reads_a_markdown_report() -> None:
+    """Z101: a table cell must not hide the publisher's lines.
+
+    The fallback parse is no longer the primary source (the report file is), but it still has to
+    survive the presentation a real agent chose — otherwise an older checkout's publisher, which
+    writes no report, silently records nothing again.
+    """
+    parsed = github.parse_publish_output(OBSERVED_TABLE_REPORT)
+
+    assert parsed["parent_issue"] == {
+        "url": "https://github.com/curiouslittledroid/aidt-itest/issues/18",
+        "number": 18,
+    }
+    assert parsed["summary_comment"]["url"].endswith("issuecomment-7533912532")
+    assert set(parsed["child_issues"]) == {
+        "20261208T225434Z-pr-17-review:F1",
+        "20261208T225434Z-pr-17-review:F2",
+    }
+    # The table's first column repeats the id in a cell of its own; it must not become a second
+    # entry or steal the action from the real line.
+    assert parsed["child_issues"]["20261208T225434Z-pr-17-review:F1"] == {
+        "url": "https://github.com/curiouslittledroid/aidt-itest/issues/19",
+        "number": 19,
+        "action": "created",
+    }
+
+
+def test_a_marker_is_not_mistaken_for_a_publish_line() -> None:
+    """The child marker carries the same id; only `<id>: <action> #N <url>` is a publish line."""
+    marker = (
+        "<!-- mythical-forge-review-follow-up: "
+        "pr=https://github.com/o/r/pull/1 finding=20261208T105852Z-pr-1-review:F1 -->\n"
+    )
+    assert github.parse_publish_output(marker)["child_issues"] == {}
+
+
+def _report_document(children: dict, parent_number: int = 18) -> dict:
+    return {
+        "schema_version": 1,
+        "review_id": "20261208T225434Z-pr-17-review",
+        "repository": "o/r",
+        "pr": 17,
+        "parent_issue": {
+            "number": parent_number,
+            "url": f"https://github.com/o/r/issues/{parent_number}",
+        },
+        "summary_comment": {
+            "number": None,
+            "url": "https://github.com/o/r/pull/17#issuecomment-2",
+        },
+        "child_issues": children,
+    }
+
+
+def test_published_issues_prefers_the_publisher_report(tmp_path: Path) -> None:
+    """Z101: the report beats a transcript that says nothing usable."""
+    directory = tmp_path / "artifacts"
+    directory.mkdir()
+    manifest = directory / "review-manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    children = {
+        "20261208T225434Z-pr-17-review:F1": {
+            "number": 19,
+            "url": "https://github.com/o/r/issues/19",
+            "action": "created",
+        }
+    }
+    github.publish_report_path(directory, manifest).write_text(
+        json.dumps(_report_document(children)), encoding="utf-8"
+    )
+
+    published = github.published_issues(directory, manifest, "the agent said nothing")
+
+    assert published["parent_issue"]["number"] == 18
+    assert published["child_issues"] == children
+
+
+def test_published_issues_falls_back_to_the_transcript(tmp_path: Path) -> None:
+    """No report file (an older checkout's publisher) keeps Z100(e)'s text fallback."""
+    directory = tmp_path / "artifacts"
+    directory.mkdir()
+    manifest = directory / "review-manifest.json"
+    transcript = (
+        "20261208T225434Z-pr-17-review:F1: created #19 https://github.com/o/r/issues/19\n"
+        "Parent issue: https://github.com/o/r/issues/18\n"
+    )
+
+    published = github.published_issues(directory, manifest, transcript)
+
+    assert published["parent_issue"]["number"] == 18
+    assert list(published["child_issues"]) == ["20261208T225434Z-pr-17-review:F1"]
+
+
+def test_published_issues_falls_back_when_the_report_is_unusable(tmp_path: Path) -> None:
+    """A corrupt report must not fail a publish that already happened and was verified."""
+    directory = tmp_path / "artifacts"
+    directory.mkdir()
+    manifest = directory / "review-manifest.json"
+    github.publish_report_path(directory, manifest).write_text(
+        "{not json", encoding="utf-8"
+    )
+
+    published = github.published_issues(
+        directory, manifest, "Parent issue: https://github.com/o/r/issues/18\n"
+    )
+
+    assert published["parent_issue"]["number"] == 18
+
+
+def test_the_report_path_is_named_for_the_manifest(tmp_path: Path) -> None:
+    """One directory, one publish per manifest stem: a loop iteration cannot clobber another."""
+    directory = tmp_path / "artifacts"
+    review = github.publish_report_path(directory, Path("review-manifest.json"))
+    iteration = github.publish_report_path(directory, Path("iter2-review-manifest.json"))
+
+    assert review.name == "review-manifest.report.json"
+    assert iteration.name == "iter2-review-manifest.report.json"
+    assert review != iteration
+
+
 def test_pr_view_parses_gh_json(monkeypatch) -> None:
     payload = {
         "number": 7,

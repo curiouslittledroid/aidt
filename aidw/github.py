@@ -61,18 +61,49 @@ EXIT_CONFLICT = 4
 
 _PR_FIELDS = "number,url,state,isDraft,baseRefName,headRefName,title"
 
-_PARENT_LINE = re.compile(r"^Parent issue:\s*(\S+)", re.MULTILINE)
+#: A URL as a report may render it: schemed (a bare ``#18`` beside the link is a human
+#: reference, not the link), stopping at whitespace and at the punctuation Markdown wraps one in
+#: (``|`` for a table cell, a backtick for inline code). Without the trailing-boundary care the
+#: capture swallowed the closing pipe and the issue number came out as ``None``.
+_URL_TOKEN = r"https?://[^\s`|]+"
+
+#: The same token narrowed to an issue URL, preferred where a line may mention more than one link
+#: (``**Parent issue:** #18 — <issue url>``) so the PR or comment link cannot be picked instead.
+_ISSUE_URL_TOKEN = _URL_TOKEN + r"/issues/\d+"
+
+#: The parent and summary lines, **not anchored at the line start** and tolerant of the emphasis
+#: a model puts around a label (``**Parent issue:** #18 — <url>``, ``**PR summary comment:** <url>``).
+#: Anchoring was the Z101 defect's second half: a real publisher agent reported the lines inside a
+#: Markdown table, every line began with ``|``, and an anchored pattern matched nothing — so a
+#: publish that created a parent and four children was recorded as having created none.
+#: Deliberately *not* widened further: the report file (Z101) is the primary source, and this
+#: stays the fallback for a publisher run out of an older checkout (Z100(e)).
+_PARENT_LINE = re.compile(
+    r"\bParent issue:?[\s*]*[^\n]*?(" + _ISSUE_URL_TOKEN + r")", re.IGNORECASE
+)
+_PARENT_ANY_LINE = re.compile(
+    r"\bParent issue:?[\s*]*[^\n]*?(" + _URL_TOKEN + r")", re.IGNORECASE
+)
+_SUMMARY_LINE = re.compile(
+    r"\bsummary comment:?[\s*]*[^\n]*?(" + _URL_TOKEN + r"#issuecomment-\d+)",
+    re.IGNORECASE,
+)
+_SUMMARY_ANY_LINE = re.compile(
+    r"\bsummary comment:?[\s*]*[^\n]*?(" + _URL_TOKEN + r")", re.IGNORECASE
+)
 #: A publisher line: ``<scoped finding id>: <action> #<n> <url>``. The id is the review-scoped
 #: ``<reviewId>:<id>`` (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z99), so its
 #: colon belongs to the key: matched here and used verbatim as the run state's `child_issues`
 #: key, two reviews' `F1` are two distinct entries and a re-review's child is addressable beside
 #: the earlier review's. A bare legacy id still matches, so an older publisher's output parses.
+#: Not anchored either, for the same reason: a table cell, a bullet or a quote must not hide a
+#: published child. The left boundary keeps the id from being read out of a longer token (a
+#: marker's ``finding=<id>`` has ``=`` before it, never this), and ``#<n> <url>`` is required, so
+#: prose mentioning an id cannot be mistaken for a publish line.
 _CHILD_LINE = re.compile(
-    r"^([A-Za-z0-9][A-Za-z0-9._:-]*):\s*(created|updated|preserved-open|preserved-closed)"
-    r"\s+#(\d+)\s+(\S+)",
-    re.MULTILINE,
+    r"(?<![A-Za-z0-9._:/-])([A-Za-z0-9][A-Za-z0-9._:-]*):\s*"
+    r"(created|updated|preserved-open|preserved-closed)\s+#(\d+)\s+(" + _URL_TOKEN + r")"
 )
-_SUMMARY_LINE = re.compile(r"^Summary comment:\s*(\S+)", re.MULTILINE)
 #: The publisher's ``--dry-run`` parent verdict: ``create`` when no parent issue exists yet,
 #: ``reuse #N`` when the markers find the one a real run would have created. Deliberately
 #: matched on the dry-run line rather than on an issue number, because "create" is the only
@@ -413,10 +444,10 @@ def parse_publish_output(stdout: str) -> dict[str, object]:
     are two entries and a re-review's children are addressable beside an earlier review's.
     """
     result: dict[str, object] = {"parent_issue": None, "child_issues": {}, "summary_comment": None}
-    parent = _PARENT_LINE.search(stdout)
+    parent = _PARENT_LINE.search(stdout) or _PARENT_ANY_LINE.search(stdout)
     if parent:
         result["parent_issue"] = _issue_ref(parent.group(1))
-    summary = _SUMMARY_LINE.search(stdout)
+    summary = _SUMMARY_LINE.search(stdout) or _SUMMARY_ANY_LINE.search(stdout)
     if summary:
         result["summary_comment"] = _issue_ref(summary.group(1))
     children: dict[str, dict[str, object]] = {}
@@ -425,3 +456,58 @@ def parse_publish_output(stdout: str) -> dict[str, object]:
         children[finding_id] = {**_issue_ref(url), "action": action, "number": int(number)}
     result["child_issues"] = children
     return result
+
+
+#: The publisher's machine-readable record, written when ``AIDW_PUBLISH_REPORT`` names the run
+#: directory's ``artifacts/`` (Z101). One suffix, derived from the manifest's own stem, so a
+#: run's review publish and its loop iterations never overwrite each other.
+PUBLISH_REPORT_SUFFIX = ".report.json"
+
+
+def publish_report_path(directory: Path, manifest: Path) -> Path:
+    """The report the publisher was asked to write for ``manifest``, beside the manifest."""
+    return directory / f"{manifest.stem}{PUBLISH_REPORT_SUFFIX}"
+
+
+def read_publish_report(path: Path) -> dict[str, object] | None:
+    """Read a publish report, or answer ``None`` when it is absent or unusable.
+
+    Only the three keys :func:`parse_publish_output` also returns are read, so the report and the
+    text fallback are interchangeable for the run state. A file that is missing, unparseable,
+    not a document, or missing ``parent_issue`` is answered with ``None`` rather than an error:
+    the publication has already happened and been verified by then, and the caller's job is to
+    record it as well as it can, never to fail a completed publish over its audit trail.
+    """
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    if not isinstance(document.get("parent_issue"), dict):
+        return None
+    children = document.get("child_issues")
+    summary = document.get("summary_comment")
+    return {
+        "parent_issue": document["parent_issue"],
+        "child_issues": children if isinstance(children, dict) else {},
+        "summary_comment": summary if isinstance(summary, dict) else None,
+    }
+
+
+def published_issues(
+    directory: Path, manifest: Path, transcript: str
+) -> dict[str, object]:
+    """What a publish wrote: its own report when present, else the agent's final message.
+
+    The order is the point (Z101). The report is written by the component that performed the
+    writes, so it cannot be defeated by how the agent chose to present its summary — a Markdown
+    table, a bold label, a paraphrase, or an omission. ``transcript`` is the fallback for a
+    publisher run out of an older checkout, which reports nothing and writes no report
+    (Z100(e)); it is also what a broken report degrades to, rather than a red stage over an
+    audit file.
+    """
+    report = read_publish_report(publish_report_path(directory, manifest))
+    if report is not None:
+        return report
+    return parse_publish_output(transcript)

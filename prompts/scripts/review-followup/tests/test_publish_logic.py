@@ -938,3 +938,100 @@ def test_the_dry_run_mirrors_the_scoped_and_legacy_passes(
     assert fake.issues[scoped.number] == before[scoped.number]
     assert fake.issues[legacy.number] == before[legacy.number]
     assert fake.comments == []
+
+
+# ── The publish record (Z101) ─────────────────────────────────────────────
+
+
+def test_a_real_publish_writes_the_report_aidw_asked_for(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    """Z101: the record comes from the publisher, not from how an agent retells it.
+
+    ``AIDW_PUBLISH_REPORT`` names the run directory's ``artifacts/``; the file is named for the
+    manifest's stem and carries the same three keys ``aidw.github.parse_publish_output`` returns,
+    with ``child_issues`` keyed by the scoped id (so two reviews' ``F1`` stay two entries).
+    """
+    fake = FakeRepo()
+    patch_repo(monkeypatch, fake)
+    monkeypatch.setenv(publish_review_followups.REPORT_ENV_VAR, str(tmp_path))
+    patch_context(monkeypatch)
+    manifest_path = str(tmp_path / "review-manifest.json")
+    Path(manifest_path).write_text(json.dumps(manifest_obj()), encoding="utf-8")
+
+    code = publish_review_followups.main(["--pr", "276", "--input", manifest_path])
+
+    assert code == 0
+    destination = publish_review_followups.report_path(manifest_path)
+    assert destination is not None
+    assert destination.name == "review-manifest.report.json"
+    document = json.loads(destination.read_text(encoding="utf-8"))
+    assert document["schema_version"] == publish_review_followups.REPORT_SCHEMA_VERSION
+    assert document["review_id"] == REVIEW_ID
+    assert document["parent_issue"]["number"] == fake.parent.number
+    child = fake.children_of()[0]
+    assert document["child_issues"] == {
+        f"{REVIEW_ID}:F1": {
+            "number": child.number,
+            "url": child.url,
+            "action": "created",
+        }
+    }
+    assert document["summary_comment"]["url"] == (
+        f"{PR_URL}#issuecomment-{fake.comments[0]['id']}"
+    )
+    # Written in place, not left beside a partial file.
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "review-manifest.json",
+        destination.name,
+    ]
+
+
+def patch_context(monkeypatch) -> None:
+    """Stub the four ``gh`` reads ``main`` makes before it reads the manifest."""
+    monkeypatch.setattr(publish_review_followups, "assert_gh_authenticated", lambda: None)
+    monkeypatch.setattr(
+        publish_review_followups, "resolve_repo", lambda _repo: "mythical-forge/aidt"
+    )
+    monkeypatch.setattr(publish_review_followups, "resolve_pr", lambda _pr: pr_info())
+
+
+def test_the_report_path_is_named_for_the_manifest_so_iterations_do_not_collide(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv(publish_review_followups.REPORT_ENV_VAR, str(tmp_path))
+
+    review = publish_review_followups.report_path(str(tmp_path / "review-manifest.json"))
+    iteration = publish_review_followups.report_path(
+        str(tmp_path / "iter1-review-manifest.json")
+    )
+
+    assert review == tmp_path / "review-manifest.report.json"
+    assert iteration == tmp_path / "iter1-review-manifest.report.json"
+
+
+def test_no_report_is_written_without_the_handoff(monkeypatch, tmp_path) -> None:
+    """A standalone publish writes GitHub state and nothing else."""
+    monkeypatch.delenv(publish_review_followups.REPORT_ENV_VAR, raising=False)
+
+    assert publish_review_followups.report_path(str(tmp_path / "review-manifest.json")) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_dry_run_records_nothing(monkeypatch, capsys, tmp_path) -> None:
+    """Z101: a plan is not a publication, so it gets no report and no report directory."""
+    fake = FakeRepo()
+    patch_repo(monkeypatch, fake)
+    monkeypatch.setenv(
+        publish_review_followups.REPORT_ENV_VAR, str(tmp_path / "artifacts")
+    )
+    patch_context(monkeypatch)
+    manifest_path = tmp_path / "review-manifest.json"
+    manifest_path.write_text(json.dumps(manifest_obj()), encoding="utf-8")
+
+    code = publish_review_followups.main(
+        ["--pr", "276", "--input", str(manifest_path), "--dry-run"]
+    )
+
+    assert code == 0
+    assert not (tmp_path / "artifacts").exists()

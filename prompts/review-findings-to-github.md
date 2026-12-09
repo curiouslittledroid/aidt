@@ -144,7 +144,18 @@ After the real command succeeds, report:
 - every finding ID (the scoped `<reviewId>:<finding id>`), child issue number, browser URL,
   priority, confidence, and title — and, for each child, the publisher's own
   `<scoped id>: <action> #N <url>` line verbatim, so the caller can record which child is
-  which;
+  which. Print those lines **one per line, each starting its own line, with no table and no
+  surrounding backticks or bold**, in a plain fenced block:
+
+  ```text
+  20261208T105852Z-pr-276-review:F1: created #278 https://github.com/o/r/issues/278
+  Parent issue: https://github.com/o/r/issues/100
+  Summary comment: https://github.com/o/r/pull/276#issuecomment-999
+  ```
+
+  `aidw` records the run state from the publisher's own report file, so this block is the
+  fallback for a publisher that writes none — and a table hides the lines from it; do not
+  reformat, abbreviate, or summarise them;`
 - labels created or reused;
 - confirmation that native parent/child relationships and labels were verified;
 - confirmation that each body was re-read and validated;

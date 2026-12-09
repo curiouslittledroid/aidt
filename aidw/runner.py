@@ -32,6 +32,7 @@ from aidw.pi import PiResult, execute, write_meta
 from aidw.github import serialize_github_config
 from aidw.paths import (
     AIDW_POINTER_FILENAME,
+    PUBLISH_REPORT_ENV_VAR,
     REVIEW_FOLLOWUP_CONFIG_ENV_VAR,
     RUN_ID_ENV_VAR,
     SCRIPTS_DIR_ENV_VAR,
@@ -879,6 +880,13 @@ def run_stage(
         env.pop(REVIEW_FOLLOWUP_CONFIG_ENV_VAR, None)
     else:
         env[REVIEW_FOLLOWUP_CONFIG_ENV_VAR] = serialize_github_config(config)
+    # Where the bundled publisher may record what it published (04-X5.1; Z101). Same seam and
+    # same reason as the two handoffs above: the script an *agent* invokes runs in a subprocess
+    # and cannot know the run directory, and the alternative — parsing the agent's final message
+    # for the publisher's lines — is defeated by a Markdown table, which is how a real publish
+    # was recorded as having created nothing. Set on every stage because this seam has no notion
+    # of "the publish stage"; only ``publish_review_followups.py`` reads it.
+    env[PUBLISH_REPORT_ENV_VAR] = str(directory / "artifacts")
 
     # H2.1 req 5: record the rendered prompt's size — ``len(rendered)``, the very string
     # written to ``prompts/<stage>.rendered.md`` above — for the review loop's head stages

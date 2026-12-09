@@ -567,7 +567,17 @@ preflight (PR exists, targets the base branch, the PR head's worktree is located
   of planning to create one. An agent that stops, reports a blocker and exits 0 is not evidence
   that the GitHub writes happened (decision O1, the same rule as the approval stage's).
 - Output artifacts: `review_verdict`, `findings` (or none), `parent_issue`, `child_issues`
-  (keyed by each child's scoped finding id, §8.4).
+  (keyed by each child's scoped finding id, §8.4), `summary_comment`.
+- The publish record's **source is the publisher, not the agent's prose** (decision Z101): the
+  stage environment names the run directory's `artifacts/` in `AIDW_PUBLISH_REPORT`
+  (`docs/specs/06-configuration.md` §12.4), the publisher writes
+  `<manifest stem>.report.json` there — parent, summary comment and one entry per child keyed by
+  the scoped id — and `review` reads that file. Only when no report exists (a publisher run out
+  of an older checkout) does `aidw` fall back to matching the publisher's own printed lines in
+  `R2`'s final message, which is presentation-dependent and must never be the primary source: it
+  silently recorded a real publish as having created nothing when the agent reported the lines in
+  a Markdown table. A plan writes no report, and an earlier attempt's report is removed before
+  `R2` runs so a resume cannot inherit it.
 - Both successful exits write `pr.followups_published` into the run state — `true` only when
   `R2` published a parent issue, `false` for an approving review with nothing to publish — so
   the §8.6 chain can tell them apart by re-reading the state it just wrote instead of asking

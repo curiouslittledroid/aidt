@@ -150,6 +150,38 @@ an earlier review never matches, so a re-review's finding always gets its own ch
 parent table and the PR summary are rebuilt from the parent's native children, each child's
 own marker supplying its id.
 
+### The publish record (`AIDW_PUBLISH_REPORT`)
+
+When `aidw` sets `AIDW_PUBLISH_REPORT` to a directory, a successful **real** publish also
+writes `<manifest stem>.report.json` there:
+
+```json
+{
+  "schema_version": 1,
+  "review_id": "20261208T105852Z-pr-276-review",
+  "repository": "o/r",
+  "pr": 276,
+  "parent_issue": {"number": 100, "url": "https://github.com/o/r/issues/100"},
+  "summary_comment": {"number": null, "url": "https://github.com/o/r/pull/276#issuecomment-999"},
+  "child_issues": {
+    "20261208T105852Z-pr-276-review:F1": {"number": 278, "url": "https://github.com/o/r/issues/278", "action": "created"}
+  }
+}
+```
+
+It exists so `aidw` can record what a publish wrote **without parsing this script's output out
+of a model's prose**, which is presentation-dependent: a real publisher agent reported these
+lines inside a Markdown table and `aidw` recorded the run as having published nothing. The
+`parent_issue`/`child_issues`/`summary_comment` keys are exactly the ones `aidw`'s text parse
+returns, `child_issues` is keyed by the scoped id, and the file is named for the manifest so a
+run's review publish and its loop iterations cannot overwrite each other. A `--dry-run` writes
+no report. Unset, the variable means no report at all — a standalone publish writes GitHub
+state and nothing else.
+
+The publisher's stdout is unchanged and still human-first: `Repository:`, `PR: #N <url>`,
+`Findings: N`, one `<scoped id>: <action> #N <url>` per finding, then `Summary comment:` and
+`Parent issue:`. A caller that does parse it should read those lines verbatim, one per line.
+
 ## Safety model
 
 - Selection uses the parent's native `subIssues` relationship only — never

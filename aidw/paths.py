@@ -414,6 +414,17 @@ SCRIPTS_DIR_ENV_VAR = "AIDW_SCRIPTS_DIR"
 #: deliberate, because the scripts are copied into other repositories without ``aidw``.
 REVIEW_FOLLOWUP_CONFIG_ENV_VAR = "AIDW_REVIEW_FOLLOWUP_CONFIG"
 
+#: Environment variable telling the bundled publisher where to write its **machine-readable
+#: publish record** (04-X5.1; docs/specs/04-workflows.md §8.3, docs/specs/08-decisions.md §17
+#: Z101). The value is the run directory's ``artifacts/`` directory, and the publisher writes
+#: ``<manifest stem>.report.json`` there; ``review`` then reads that file for its run state's
+#: ``parent_issue``/``child_issues``/``summary_comment`` instead of scraping the publisher
+#: agent's final message, which a Markdown table defeats silently. Set on every stage (the
+#: stage seam has no notion of "publish"), read only by the publisher.
+#: ``prompts/scripts/review-followup/publish_review_followups.py`` owns the other copy of the
+#: literal, for the same reason as the config handoff above.
+PUBLISH_REPORT_ENV_VAR = "AIDW_PUBLISH_REPORT"
+
 #: Environment variables the stage runner sets so a gate the *agent* runs lands in the
 #: right run state (EXTRACTION.md E4.8). ``aidw gate run`` reads them to record an
 #: outcome against the run and stage that produced it, which is what lets a later stage
