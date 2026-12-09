@@ -418,7 +418,7 @@ clear. Neither is loud — both runs exit 0 and print `succeeded`.
     the closed child, which would reverse the "preserve decided children" contract the
     publisher's prompt states.
 
-- [ ] **X5.2. A rejected fix iteration must not strand its child in `Status: in progress`**
+- [x] **X5.2. A rejected fix iteration must not strand its child in `Status: in progress`**
   Iteration 1 of run `20261208T105852Z-pr-276-fix` fixed #278 and iteration 2 fixed #279; both
   re-reviews returned `Request changes`, so the loop recorded no `closed_issues` entry, closed
   neither child, and both kept the exact `Status: in progress` comment `start` posts. That is

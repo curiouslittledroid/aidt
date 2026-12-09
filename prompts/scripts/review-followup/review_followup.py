@@ -8,6 +8,7 @@ Subcommands:
   start    Post the exact ``Status: in progress`` comment (idempotent).
   fixed    Post the exact ``Status: fixed`` comment and close the issue.
   close    The deferred close: the same action, for one named issue, no selection.
+  unstart  Clear a stranded ``Status: in progress`` comment on one named child.
   verify   Assert closed, marked fixed, and labels intact.
   approve  Apply the human approval to every open child (idempotent).
 
@@ -60,10 +61,12 @@ from gh import (
     assert_gh_authenticated,
     close_issue,
     create_label,
+    delete_comment,
     edit_issue,
     find_parent_issues,
     get_issue,
     label_list,
+    list_comments,
     list_native_children,
     parent_marker,
     resolve_pr,
@@ -73,10 +76,12 @@ from logic import (
     CLOSE_ACTION_NOOP,
     CLOSE_REFUSAL_MISSING_LABELS,
     CLOSE_REFUSAL_NOT_OPEN,
+    UNSTART_ACTION_NOOP,
     ApprovalPlan,
     BatchSelection,
     ChildIssue,
     ClosePlan,
+    IssueComment,
     ParsedArgs,
     Selection,
     approval_plan,
@@ -85,10 +90,12 @@ from logic import (
     closing_body_repeats_status,
     is_approved,
     parse_args,
+    parse_comments,
     priority_label,
     select_available,
     select_first_available,
     status_flags,
+    unstart_plan,
 )
 from proc import CommandError, UsageError, git_branch
 
@@ -496,6 +503,90 @@ def cmd_close(args: ParsedArgs) -> int:
     return apply_close(context, target, close_plan(target), body, args)
 
 
+# ── unstart ───────────────────────────────────────────────────────────────
+
+
+def comment_json(comment: IssueComment) -> dict:
+    return {"id": comment.id, "body": comment.body}
+
+
+def cmd_unstart(args: ParsedArgs) -> int:
+    """Delete one **named** child's exact ``Status: in progress`` comment (04-X5.2, Z102).
+
+    A failed ``F2``/``F3`` fails the whole batch, so no ``closed_issues`` entry is recorded
+    and its children stay ``OPEN`` carrying the marker ``start`` posted — which is exactly
+    what keeps ``select`` from offering them, so a fresh ``aidw fix --pr <n>`` converges with
+    nothing to fix (docs/specs/04-workflows.md §8.4). The operator clears that strand here,
+    never the loop: clearing a marker mid-run would re-expose the just-rejected child to the
+    same run's next ``select`` and turn a rejection into a re-fix loop until
+    ``--max-iterations`` (Z102(2)).
+
+    ``--issue`` is required and is the **only** selector — the stranded child is in flight,
+    not first-available, so ``resolve_target``'s native-order guard would refuse it or demand
+    an override. ``close`` establishes that shape; this mirrors it. There is deliberately no
+    ``--all``: one invocation touches one child and names it, so the blast radius is one
+    child and each clear is confirmed (Z102(3)).
+
+    The delete is the exact-match rule of :func:`logic.unstart_plan` (strict ``==``, §7.2),
+    keyed on the comment ``id`` from ``list_comments``. A child with no marker is an
+    idempotent no-op that says so and exits 0. After the delete the issue is re-read and a
+    surviving marker fails with exit 1: an exit-0 ``gh`` call is not evidence the write
+    happened (the O1 precedent, as in :func:`apply_close`).
+    """
+    if args.issue is None:
+        raise UsageError(
+            "Missing --issue <number>. `unstart` clears exactly one named child's "
+            f'"{STATUS_IN_PROGRESS}" comment; it never re-derives a selection.'
+        )
+    context = resolve_context(require_pr(args))
+    assert_processable(context, args.allow_branch_mismatch)
+    parent = find_single_parent(context.repo, context.pr.url)
+    children = load_children(context.repo, parent)
+    target = find_child(children, args.issue)
+    plan = unstart_plan(parse_comments(list_comments(context.repo, target.number)))
+
+    if plan.action == UNSTART_ACTION_NOOP:
+        emit(
+            {
+                "action": "none",
+                "reason": "NO_STATUS_IN_PROGRESS",
+                "clearedComments": [],
+                "issue": summarize(target),
+            }
+        )
+        return EXIT_OK
+
+    if args.dry_run:
+        emit(
+            {
+                "action": "dry-run",
+                "wouldDelete": [comment_json(comment) for comment in plan.comments],
+                "issue": summarize(target),
+            }
+        )
+        return EXIT_OK
+
+    for comment_id in plan.comment_ids:
+        delete_comment(context.repo, comment_id)
+
+    after = get_issue(context.repo, target.number)
+    emit(
+        {
+            "action": "unstarted",
+            "clearedComments": [comment_json(comment) for comment in plan.comments],
+            "issue": summarize(after),
+        }
+    )
+
+    if status_flags(after.comment_bodies).in_progress:
+        sys.stderr.write(
+            f'error: the exact "{STATUS_IN_PROGRESS}" comment on #{target.number} survived '
+            "the delete; inspect the issue above.\n"
+        )
+        return EXIT_VERIFY_FAILED
+    return EXIT_OK
+
+
 # ── approve ───────────────────────────────────────────────────────────────
 
 
@@ -677,6 +768,7 @@ Usage:
   review_followup.py start   --pr <number-or-url> [--issue <n>] [--dry-run]
   review_followup.py fixed   --pr <number-or-url> --body-file <path> [--issue <n>] [--dry-run]
   review_followup.py close   --pr <number-or-url> --issue <n> --body-file <path> [--dry-run]
+  review_followup.py unstart --pr <number-or-url> --issue <n> [--dry-run]
   review_followup.py verify  --pr <number-or-url> [--issue <n>]
   review_followup.py approve --pr <number-or-url> [--dry-run]
 
@@ -690,10 +782,17 @@ Notes:
   comment). It cannot bypass the "first available in native sub-issue order"
   rule.
 
-  `close` is the exception and requires --issue: it names exactly the issue the
-  fix workflow recorded as fixed, which is in flight rather than first available
-  by the time the fix has been pushed. `fixed` keeps selection for callers that
-  are not the fix workflow; both share the same guards and the same close.
+  `close` and `unstart` are the exceptions and both require --issue: `close`
+  names exactly the issue the fix workflow recorded as fixed, and `unstart`
+  names exactly one child a rejected fix batch stranded with its
+  "Status: in progress" comment — both are in flight rather than first
+  available, so a selection step would refuse them. `fixed` keeps selection for
+  callers that are not the fix workflow; `fixed` and `close` share the same
+  guards and the same close.
+
+  `unstart` deletes only an exact "Status: in progress" comment (strict equality),
+  clears nothing else, has no --all form, and is an idempotent no-op (exit 0)
+  when the child carries no marker.
 
 Exit codes: 0 ok, 1 verification failed, 2 usage/GitHub error,
             3 no available child, 4 workflow conflict.
@@ -713,6 +812,8 @@ def main(argv: list[str]) -> int:
         return cmd_fixed(args)
     if args.command == "close":
         return cmd_close(args)
+    if args.command == "unstart":
+        return cmd_unstart(args)
     if args.command == "verify":
         return cmd_verify(args)
     if args.command == "approve":

@@ -76,6 +76,11 @@ scripts_dir="${AIDW_SCRIPTS_DIR:-/path/to/toolkit/prompts/scripts}"
 # (`aidw fix` runs this after the fix has been pushed)
 "$scripts_dir/review-followup/review_followup.py" close --pr 174 --issue 176 --body-file ./close-body.md [--dry-run]
 
+# Operator recovery: clear one stranded child's exact "Status: in progress" comment
+# (a rejected fix batch leaves its children OPEN carrying that marker, so no later
+# run's `select` offers them; one named child per call, idempotent no-op)
+"$scripts_dir/review-followup/review_followup.py" unstart --pr 174 --issue 176 [--dry-run]
+
 # Read-only: assert closed, marked fixed, labels intact
 "$scripts_dir/review-followup/review_followup.py" verify --pr 174 --issue 176
 
@@ -115,15 +120,45 @@ the "first available child in native `subIssues` order" rule, and it does not
 authorise a later untouched child. `verify` is exempt from the guard, because
 its main use is re-reading the child that was just closed.
 
-`close` is the second exception, and it **requires** `--issue`: by the time the
-fix has been pushed, the just-fixed child is in flight (`Status: in progress`),
-not first-available, so re-running `fixed`'s selection step would refuse every
-close after the first with exit `4`. `close` therefore resolves the child by
-`--issue` alone and never re-derives a selection; it closes exactly one issue per
-call. Its guards and its write are `fixed`'s own (`logic.close_plan` +
+`close` and `unstart` are the other two exceptions, and both **require** `--issue`.
+`close` resolves the child by `--issue` alone and never re-derives a selection; it
+closes exactly one issue per call. By the time the fix has been pushed the
+just-fixed child is in flight (`Status: in progress`), not first-available, so
+re-running `fixed`'s selection step would refuse every close after the first with
+exit `4`. Its guards and its write are `fixed`'s own (`logic.close_plan` +
 `apply_close`): the `review-follow-up`/`approve-fix` label guard, refuse-to-reopen,
 a closing body that must not repeat `Status: fixed`, and post-close verification
 that returns `1` when the labels or the closed state did not survive.
+
+`unstart` is in the same position for the same reason: the child a rejected fix
+batch stranded is in flight, not first-available. It deletes that one child's
+exact `Status: in progress` comment(s) — strict `==` on the body, never a mention
+— and prints the child and the comment it cleared, so the next `select` offers the
+child again. A child with no exact marker is an idempotent no-op that says so and
+exits `0`; there is no `--all` form, so one invocation touches one child. After the
+delete the issue is re-read, and a surviving marker exits `1` rather than reporting
+a success it cannot prove.
+
+### Clearing a stranded child by hand (last resort)
+
+`unstart` replaces the one-off manual delete operators used before it existed. If
+the script cannot run (a broken checkout, an interrupted toolbox), the same delete
+by hand, on the numeric comment id from the REST endpoint, is:
+
+```bash
+# 1. Find the child's comments; the id is the `id` field of the exact
+#    "Status: in progress" comment, not the issue number.
+gh api --paginate "repos/{owner}/{repo}/issues/<issue>/comments" \
+  --jq '.[] | "\(.id)\t\(.body)"'
+
+# 2. Delete exactly that comment by id.
+gh api --method DELETE "repos/{owner}/{repo}/issues/comments/<comment_id>"
+```
+
+The script's `gh.delete_comment` runs the same endpoint through an argument array
+(no shell). The manual form is the fallback, not the supported path: it skips the
+exact-match rule, the child/comment report and the post-delete re-read that fails
+when the marker survives.
 
 ## `publish_review_followups.py`
 
@@ -189,8 +224,12 @@ The publisher's stdout is unchanged and still human-first: `Repository:`, `PR: #
   inspected.
 - Availability uses strict equality on comment bodies, so a prose comment that
   merely mentions a status cannot mark an issue.
-- Every write is idempotent: repeating `start`, `fixed`, or `approve` does not
-  duplicate status or decision comments.
+- Every write is idempotent: repeating `start`, `fixed`, `unstart` or `approve` does
+  not duplicate status or decision comments, and `unstart` on a marker-less child
+  is a reported no-op rather than an error.
+- `unstart` deletes only an exact `Status: in progress` comment, keyed on the
+  comment id `list_comments` returned; it never deletes a prose mention, never
+  touches a second child, and has no `--all` form.
 - `--issue` cannot skip ahead: an explicit child must either be the one
   native-order selection chose or be the workflow's in-flight child (open, with
   an exact `Status: in progress` comment).
@@ -209,10 +248,11 @@ The publisher's stdout is unchanged and still human-first: `Repository:`, `PR: #
 | `logic.py` | Pure selection logic, argument parsing, and manifest validation (unit tested) |
 | `proc.py` | Shell-free process helper |
 | `gh.py` | All `gh` access and JSON shapes |
-| `review_followup.py` | `select`/`start`/`fixed`/`close`/`verify`/`approve` CLI entry point |
+| `review_followup.py` | `select`/`start`/`fixed`/`close`/`unstart`/`verify`/`approve` CLI entry point |
 | `publish_review_followups.py` | Publisher CLI entry point |
-| `tests/test_logic.py` | Unit tests for selection and close-plan logic |
+| `tests/test_logic.py` | Unit tests for selection, close-plan and unstart-plan logic |
 | `tests/test_close.py` | Unit tests for the `close`/`fixed` CLI tail (no real `gh`) |
+| `tests/test_unstart.py` | Unit tests for the `unstart` CLI (no real `gh`) |
 | `tests/test_publish_logic.py` | Unit tests for manifest validation, publisher arguments, and the scoped/legacy publish passes (in-memory GitHub) |
 
 `constants.py` holds the label names, exact status and decision comment text,

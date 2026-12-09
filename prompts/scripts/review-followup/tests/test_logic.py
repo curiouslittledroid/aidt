@@ -18,12 +18,16 @@ from logic import (
     CLOSE_ACTION_NOOP,
     CLOSE_REFUSAL_MISSING_LABELS,
     CLOSE_REFUSAL_NOT_OPEN,
+    UNSTART_ACTION_DELETE,
+    UNSTART_ACTION_NOOP,
     ApprovalPlan,
     BatchSelection,
     ChildIssue,
     ClosePlan,
+    IssueComment,
     ParsedArgs,
     Selection,
+    UnstartPlan,
     approval_plan,
     availability,
     can_override_selection,
@@ -33,10 +37,12 @@ from logic import (
     is_approved,
     is_in_flight,
     parse_args,
+    parse_comments,
     priority_label,
     select_available,
     select_first_available,
     status_flags,
+    unstart_plan,
 )
 from proc import UsageError
 
@@ -447,6 +453,18 @@ def test_parses_a_close_invocation() -> None:
         parse_args(["closes"])
 
 
+def test_parses_an_unstart_invocation() -> None:
+    """04-X5.2 (Z102): `unstart` parses like `close`, and `--all` is not a flag at all."""
+    assert parse_args(["unstart", "--pr", "174", "--issue", "176"]) == ParsedArgs(
+        command="unstart", pr="174", issue=176
+    )
+    assert parse_args(["unstart", "--pr", "174", "--issue", "176", "--dry-run"]).dry_run
+    assert "unstart" in logic.COMMANDS
+    # There is deliberately no `--all` form (Z102(3)): one invocation, one named child.
+    with pytest.raises(UsageError, match='Unknown flag "--all"'):
+        parse_args(["unstart", "--pr", "174", "--issue", "176", "--all"])
+
+
 # ── closePlan ────────────────────────────────────────────────────────────
 
 
@@ -543,6 +561,171 @@ def test_close_plan_is_a_total_pure_rule_property() -> None:
             assert not (state.upper() != "OPEN" and marked_fixed), case
         if first.action == CLOSE_ACTION_NOOP:
             assert state.upper() != "OPEN" and marked_fixed, case
+
+
+# ── unstartPlan (04-X5.2, docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z102) ──
+
+
+def test_unstart_plan_deletes_only_the_exact_marker_comment_by_id() -> None:
+    """Hand-calculated: one prose comment, one exact marker → exactly the marker's id."""
+    plan = unstart_plan(
+        [
+            IssueComment(id=41, body="Looking at this now."),
+            IssueComment(id=42, body="Status: in progress"),
+            IssueComment(id=43, body="Status: fixed"),
+        ]
+    )
+
+    assert plan.action == UNSTART_ACTION_DELETE
+    assert plan.comment_ids == [42]
+    assert plan.comments == [IssueComment(id=42, body="Status: in progress")]
+
+
+def test_unstart_plan_clears_a_duplicated_marker_in_list_order() -> None:
+    plan = unstart_plan(
+        [
+            IssueComment(id=7, body="Status: in progress"),
+            IssueComment(id=8, body="Status: in progress"),
+        ]
+    )
+    assert plan.action == UNSTART_ACTION_DELETE
+    assert plan.comment_ids == [7, 8]
+
+
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        [],
+        ["still looking at it"],
+        ["Status: in progress was recorded"],
+        ["Status: in progress "],
+        ["status: in progress"],
+        ["Status: fixed"],
+    ],
+)
+def test_unstart_plan_is_the_no_op_without_an_exact_marker(bodies: list[str]) -> None:
+    """A marker-less child is the idempotent no-op, never an error (Z102(3), §7.2)."""
+    plan = unstart_plan(
+        [IssueComment(id=index + 1, body=body) for index, body in enumerate(bodies)]
+    )
+    assert plan == UnstartPlan()
+    assert plan.action == UNSTART_ACTION_NOOP
+    assert plan.comment_ids == []
+
+
+def test_unstart_plan_agrees_with_the_availability_marker_rule() -> None:
+    """The plan deletes exactly when an exact marker is what blocks availability.
+
+    The spec examples are the child shapes: ``comment_bodies=["Status: in progress"]``
+    clears one comment, ``[]`` and ``["still looking at it"]`` clear none. Both rules read
+    the same frozen body through strict ``==``, so they cannot disagree.
+    """
+    for bodies in (
+        ["Status: in progress"],
+        [],
+        ["still looking at it"],
+        ["Status: in progress", "Status: in progress"],
+    ):
+        target = child(comment_bodies=list(bodies))
+        plan = unstart_plan(
+            [
+                IssueComment(id=index + 1, body=body)
+                for index, body in enumerate(bodies)
+            ]
+        )
+        assert (plan.action == UNSTART_ACTION_DELETE) is status_flags(
+            target.comment_bodies
+        ).in_progress
+        assert len(plan.comment_ids) == bodies.count("Status: in progress")
+
+
+def test_unstart_plan_is_pure_and_deterministic() -> None:
+    comments = [IssueComment(id=1, body="ok"), IssueComment(id=2, body="Status: in progress")]
+    before = [(comment.id, comment.body) for comment in comments]
+
+    first = unstart_plan(comments)
+    second = unstart_plan(comments)
+
+    assert first == second
+    # The returned list is the plan's own: a caller cannot mutate the input through it.
+    assert first.comments is not comments
+    first.comments.clear()
+    assert [(comment.id, comment.body) for comment in comments] == before
+
+
+#: Pinned seed and run count (AGENTS.md "Tests": pytest only, no ``hypothesis``).
+UNSTART_PROPERTY_SEED = 2604
+UNSTART_PROPERTY_RUNS = 64
+
+
+def test_unstart_plan_is_a_total_pure_rule_property() -> None:
+    """Seeded property run (seed/runs pinned above): the rule is total, pure, exact.
+
+    For any comment set the plan is exactly one of delete/no-op; it plans exactly the
+    comments whose body is the frozen marker, in input order, keyed by their own id; it
+    agrees with the availability marker rule; and neither the input nor the objects in it
+    are mutated.
+    """
+    rng = random.Random(UNSTART_PROPERTY_SEED)
+    bodies = [
+        "Status: in progress",
+        "Status: in progress ",
+        "Status: in progress was recorded",
+        "Status: fixed",
+        "Decision: approve-fix",
+        "still looking at it",
+        "",
+    ]
+
+    for case in range(UNSTART_PROPERTY_RUNS):
+        comments = [
+            IssueComment(id=index + 1, body=rng.choice(bodies))
+            for index in range(rng.randint(0, 6))
+        ]
+        before = [(comment.id, comment.body) for comment in comments]
+
+        first = unstart_plan(comments)
+        second = unstart_plan(comments)
+
+        assert first == second, case
+        assert [(comment.id, comment.body) for comment in comments] == before, case
+        assert first.action in (UNSTART_ACTION_DELETE, UNSTART_ACTION_NOOP), case
+        assert (first.action == UNSTART_ACTION_DELETE) is has_exact_comment(
+            [comment.body for comment in comments], "Status: in progress"
+        ), case
+        assert first.comment_ids == [
+            comment.id for comment in comments if comment.body == "Status: in progress"
+        ], case
+        assert all(
+            comment.body == "Status: in progress" for comment in first.comments
+        ), case
+        if first.action == UNSTART_ACTION_NOOP:
+            assert first.comments == [], case
+
+
+# ── parse_comments ────────────────────────────────────────────────────────
+
+
+def test_parse_comments_keeps_the_numeric_id_and_the_verbatim_body() -> None:
+    assert parse_comments(
+        [{"id": 17, "body": "Status: in progress"}, {"id": 18}]
+    ) == [
+        IssueComment(id=17, body="Status: in progress"),
+        IssueComment(id=18, body=""),
+    ]
+    assert parse_comments([]) == []
+
+
+@pytest.mark.parametrize("value", ["17", 17.0, None, True, [17]])
+def test_parse_comments_refuses_a_record_without_a_numeric_id(value: object) -> None:
+    """A comment the delete cannot key on fails closed instead of being skipped silently."""
+    with pytest.raises(UsageError, match="no numeric `id`"):
+        parse_comments([{"id": value, "body": "Status: in progress"}])
+
+
+def test_parse_comments_refuses_a_non_object_record() -> None:
+    with pytest.raises(UsageError, match="not a JSON object"):
+        parse_comments(["Status: in progress"])
 
 
 # ── approvalPlan ──────────────────────────────────────────────────────────
