@@ -293,6 +293,95 @@ def test_from_forces_rerun(tmp_path: Path, monkeypatch) -> None:
     assert "impliment-task" not in recorder.names
 
 
+def _seed_a_failed_i1_run(control: Path) -> Path:
+    """A run whose I1 is ``failed`` and whose work is already in the tree (X6.1)."""
+    runs_dir = _runs_root(control)
+    state = create_run(
+        runs_dir, control, "implement", label="03-E4.1", branch="03-E4.1"
+    )
+    directory = run_dir(runs_dir, state.run_id)
+    state.record_stage(
+        StageRecord(
+            name="impliment-task",
+            agent="implementer",
+            model="m",
+            status=FAILED,
+            error="the implementation stage reported success but changed nothing",
+        )
+    )
+    state.status = FAILED
+    state.resume = {"next_stage": "impliment-task"}
+    save(directory, state)
+    return directory
+
+
+def test_resume_from_test_skips_a_failed_i1(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """X6.1 / Z103 decision 1: the hinted route reaches I2 from a failed I1.
+
+    The state both stop messages describe: I1 is `failed` and the work is already in the
+    tree, so a plain `--resume` re-runs it and re-fails the Z59 postcondition. On a resume
+    `--from test` starts at I2, so I1 is `[skipped]` and the run reaches I2 — and the skip
+    records nothing, leaving I1's one historical `failed` record in place.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    directory = _seed_a_failed_i1_run(control)
+    runs_dir = _runs_root(control)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        resume=True,
+        from_stage="test",
+        approve_all=True,
+    )
+
+    assert code == 0
+    assert recorder.names[0] == "test"
+    assert "impliment-task" not in recorder.names
+    assert "stage:  I1 impliment-task [skipped]" in capsys.readouterr().out
+    resumed = implement_workflow.list_runs(runs_dir)[-1]
+    assert resumed.run_id == directory.name
+    i1_records = [
+        record for record in resumed.stages if record.name == "impliment-task"
+    ]
+    assert len(i1_records) == 1
+    assert i1_records[0].status == FAILED
+
+
+def test_a_fresh_from_test_still_runs_a_failed_i1(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """X6.1 / Z103 decision 2: the skip-before rule is resume-only.
+
+    Without `--resume` a `--from test` forces only the named stage onward, so an earlier
+    stage whose record is not `SUCCEEDED` still runs — naming a later stage never silently
+    drops the implementation stage without a recorded failure.
+    """
+    control, _worktree, prompt = _located_layout(tmp_path)
+    _patch(monkeypatch)
+    _seed_a_failed_i1_run(control)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(implement_workflow, "run_stage", recorder)
+
+    code = implement_workflow.run(
+        task_prompt_path=prompt,
+        **_roots(control),
+        from_stage="test",
+        approve_all=True,
+    )
+
+    assert code == 0
+    assert recorder.names[0] == "impliment-task"
+    assert "test" in recorder.names[recorder.names.index("impliment-task") + 1 :]
+
+
 def test_resume_declined_leaves_no_worktree(tmp_path: Path, monkeypatch, capsys) -> None:
     """F2 (PR #49 review follow-up): declining the ``--resume`` confirmation
     must leave no worktree behind — the confirm happens before branch setup,

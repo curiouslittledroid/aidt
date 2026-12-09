@@ -487,7 +487,7 @@ command that cannot work in the state that printed it, and the state is reachabl
 already in the tree, the tree is clean, and the stage the hint names is not the one that
 failed.
 
-- [ ] **X6.1. A resume hint must name a working path, and `--from` must be able to skip a failed stage**
+- [x] **X6.1. A resume hint must name a working path, and `--from` must be able to skip a failed stage**
   Both `TEST_VERDICT_RESUME_HINT` and I1's Z59 postcondition tell the operator to run
   `aidw implement <task-prompt> --resume --from test`. Both are false when I1 is the failed
   stage: `_should_run` forces only the stages at or after the named plan index and otherwise

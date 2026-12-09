@@ -332,19 +332,159 @@ def test_should_run_honours_from_and_completed_stages() -> None:
     state = _run_state({"impliment-task": SUCCEEDED, "test": FAILED})
     stages_before = list(state.stages)
 
-    # No --from: an already-succeeded stage is skipped, a failed or absent one runs.
-    assert not implement_workflow._should_run(state, None, 0, "impliment-task")
-    assert implement_workflow._should_run(state, None, 1, "test")
-    assert implement_workflow._should_run(state, None, 2, "update-traceability")
+    # No --from: an already-succeeded stage is skipped, a failed or absent one runs. The
+    # resume flag cannot change that: without a named stage there is no earlier position.
+    for resume in (False, True):
+        assert not implement_workflow._should_run(
+            state, None, 0, "impliment-task", resume=resume
+        )
+        assert implement_workflow._should_run(state, None, 1, "test", resume=resume)
+        assert implement_workflow._should_run(
+            state, None, 2, "update-traceability", resume=resume
+        )
 
     # --from test force-runs its own position and everything after it, succeeded or not;
     # an earlier succeeded stage keeps its skip, so `--from test` does not re-run I1.
-    assert not implement_workflow._should_run(state, 1, 0, "impliment-task")
-    assert implement_workflow._should_run(state, 1, 1, "test")
-    assert implement_workflow._should_run(state, 1, 8, "pr")
+    for resume in (False, True):
+        assert not implement_workflow._should_run(
+            state, 1, 0, "impliment-task", resume=resume
+        )
+        assert implement_workflow._should_run(state, 1, 1, "test", resume=resume)
+        assert implement_workflow._should_run(state, 1, 8, "pr", resume=resume)
 
     # Purity: the rule reads the run state and never rewrites it.
     assert state.stages == stages_before
+
+
+def test_should_run_skip_before_from_is_resume_only() -> None:
+    """Hand-calculated Z103 matrix: resume × ``--from`` × recorded status (§9.4).
+
+    The state is the one both stop messages describe: I1 ``failed`` and the work already in
+    the tree. On a resume, ``--from test`` starts at I2, so the earlier failed I1 is skipped
+    whatever its record says; a **fresh** ``--from test`` keeps the fail-closed reading and
+    re-runs it, so naming a later stage never silently drops the implementation stage.
+    """
+    state = _run_state(
+        {
+            "impliment-task": FAILED,
+            "test": SUCCEEDED,
+            "update-traceability": FAILED,
+        }
+    )
+    state.resume = {"next_stage": "impliment-task"}
+    stages_before = list(state.stages)
+    resume_before = dict(state.resume)
+
+    # --resume --from test: every earlier position is skipped despite `failed`; the named
+    # position and everything after it are forced, even a recorded success.
+    assert not implement_workflow._should_run(
+        state, 1, 0, "impliment-task", resume=True
+    )
+    assert implement_workflow._should_run(state, 1, 1, "test", resume=True)
+    assert implement_workflow._should_run(
+        state, 1, 2, "update-traceability", resume=True
+    )
+    assert implement_workflow._should_run(state, 1, 8, "pr", resume=True)
+
+    # The universal rule: a resume naming `pr` (or any later stage) skips the same earlier
+    # failed I1 the main-loop route skips (§9.4 "every earlier stage").
+    assert not implement_workflow._should_run(
+        state, 8, 0, "impliment-task", resume=True
+    )
+
+    # Fresh --from test (no --resume): the earlier failed I1 still runs.
+    assert implement_workflow._should_run(
+        state, 1, 0, "impliment-task", resume=False
+    )
+    # …while an earlier *succeeded* stage keeps its skip either way.
+    assert not implement_workflow._should_run(state, 2, 1, "test", resume=False)
+    assert not implement_workflow._should_run(state, 2, 1, "test", resume=True)
+
+    # A plain resume (`from_index=None`) is untouched by the flag.
+    for resume in (False, True):
+        assert implement_workflow._should_run(
+            state, None, 0, "impliment-task", resume=resume
+        )
+        assert not implement_workflow._should_run(
+            state, None, 1, "test", resume=resume
+        )
+        assert implement_workflow._should_run(
+            state, None, 2, "update-traceability", resume=resume
+        )
+
+    # Purity: the skip writes nothing — no new record, no `state.resume` change.
+    assert state.stages == stages_before
+    assert state.resume == resume_before
+
+
+#: Pinned property-sweep parameters (``hypothesis`` is not a dependency — docs/specs/07-quality.md §15,
+#: AGENTS.md — so the sweep is a fixed seed and an explicit run count).
+SHOULD_RUN_PROPERTY_SEED = 7_103
+SHOULD_RUN_PROPERTY_NUM_RUNS = 96
+
+
+def test_property_should_run_is_the_spec_rule_on_every_resume_from_combination() -> None:
+    """Seeded sweep (``seed``/``numRuns`` pinned above) over the whole decision matrix.
+
+    The sampled decision is compared against the rule written out independently of the
+    function: a named stage forces its own position onward; on a resume an earlier position
+    is skipped whatever its status, while a fresh run falls through to the succeeded-skip.
+    Two calls agree and neither mutates the state — the purity half.
+    """
+    rng = random.Random(SHOULD_RUN_PROPERTY_SEED)
+    names = list(REGISTRY_PLAN)
+    for _ in range(SHOULD_RUN_PROPERTY_NUM_RUNS):
+        statuses = {
+            name: rng.choice([SUCCEEDED, FAILED])
+            for name in rng.sample(names, rng.randint(0, len(names)))
+        }
+        state = _run_state(statuses)
+        stages_before = list(state.stages)
+        resume = rng.choice([True, False])
+        from_index = rng.choice([None, *range(len(names))])
+        index = rng.randrange(len(names))
+        status = statuses.get(names[index])
+
+        if from_index is not None and index >= from_index:
+            expected = True
+        elif from_index is not None and resume:
+            expected = False
+        else:
+            expected = status != SUCCEEDED
+
+        first = implement_workflow._should_run(
+            state, from_index, index, names[index], resume=resume
+        )
+        second = implement_workflow._should_run(
+            state, from_index, index, names[index], resume=resume
+        )
+        assert first is expected
+        assert second is first
+        assert state.stages == stages_before
+
+
+def test_every_should_run_call_site_threads_the_resume_flag() -> None:
+    """X6.1 req 3: all four dispatch sites pass ``planned.request.resume``.
+
+    The `pr`/post-PR sites cannot be told apart by a behaviour test here (no *registry*
+    stage is declared after I6, so ``--from`` cannot name one), but they are inside §9.4's
+    universal rule: forgetting the flag there would re-run a failed earlier `pr`/post-PR
+    stage while every main-loop stage skips. The structural check is their contract.
+    """
+    parameter = inspect.signature(implement_workflow._should_run).parameters["resume"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+    calls = [
+        node
+        for node in ast.walk(_source())
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_should_run"
+    ]
+    assert len(calls) == 4
+    for call in calls:
+        assert [keyword.arg for keyword in call.keywords] == ["resume"]
+        assert ast.unparse(call.keywords[0].value) == "planned.request.resume"
 
 
 def test_forced_by_from_matches_the_plan_index_not_a_registry_position() -> None:
