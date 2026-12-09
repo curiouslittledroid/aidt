@@ -14,6 +14,8 @@ from aidw.log import NullLogger
 from aidw.paths import ToolkitPaths
 from aidw.state import (
     BLOCKED,
+    FAILED,
+    RunState,
     StageRecord,
     create_run,
     load,
@@ -94,6 +96,43 @@ def test_parse_test_verdict_with_no_declaration_is_none() -> None:
     assert (
         implement_workflow._parse_test_verdict("Criterion: AC-1\nResult: Fail\n")
         is None
+    )
+
+
+def test_the_resume_hint_names_a_path_should_run_takes() -> None:
+    """X6.1 / Z103: the hint's text and ``_should_run`` are pinned together (§8.2).
+
+    The message keeps its byte-identical text — the literal backticked command it names is
+    asserted whole, `<task-prompt>` placeholder included, so a reword fails here — and that
+    command is a route `_should_run` really takes: on a resume `--from test` starts at I2,
+    so the `failed` I1 before it is skipped. Without `--resume` the same `--from` re-runs I1,
+    the fail-closed half the message must not promise away (Z103 decisions 1–2).
+    """
+    assert (
+        "`aidw implement <task-prompt> --resume --from test`"
+        in implement_workflow.TEST_VERDICT_RESUME_HINT
+    )
+
+    state = RunState(
+        run_id="20260101T000000Z-03-E4.1-implement",
+        workflow="implement",
+        created_at="2026-01-01T00:00:00Z",
+        repo_root="/repo",
+    )
+    state.record_stage(
+        StageRecord(
+            name=implement_workflow.IMPLEMENT_STAGE_NAME,
+            agent="implementer",
+            model="m",
+            status=FAILED,
+        )
+    )
+    # I1 is plan position 0; `--from test` is position 1 (the registry order this run uses).
+    assert not implement_workflow._should_run(
+        state, 1, 0, implement_workflow.IMPLEMENT_STAGE_NAME, resume=True
+    )
+    assert implement_workflow._should_run(
+        state, 1, 0, implement_workflow.IMPLEMENT_STAGE_NAME, resume=False
     )
 
 

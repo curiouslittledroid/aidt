@@ -1908,7 +1908,11 @@ def _run_parallel_group(
         member
         for member in members
         if _should_run(
-            planned.state, planned.from_index, index_of[member.name], member.name
+            planned.state,
+            planned.from_index,
+            index_of[member.name],
+            member.name,
+            resume=planned.request.resume,
         )
     ]
     for member in members:
@@ -2020,22 +2024,44 @@ def _phase_tick_settle(
     )
 
 
-def _should_run(state: RunState, from_index: int | None, index: int, name: str) -> bool:
+def _should_run(
+    state: RunState,
+    from_index: int | None,
+    index: int,
+    name: str,
+    *,
+    resume: bool,
+) -> bool:
     """Whether the stage at plan position ``index`` should run (resume / ``--from``).
 
     ``--from`` wins over the succeeded-skip from its position onwards, using the plan index
     re-derived from the run-path plan (E4.5b); otherwise an already-``SUCCEEDED`` stage is
-    skipped. Pure: it reads the run state and never mutates it.
+    skipped. On a **resume** the named stage is where the run starts, so every earlier stage
+    is skipped whatever its recorded status — the chain layer's skip-before rule (§8.6, Z64)
+    applied to the stage layer, which is what makes the `--resume --from test` route both
+    stop messages name reachable from a failed I1 (§9.4, §17 Z103 decision 1). Without
+    ``--resume`` an earlier stage keeps the fail-closed succeeded-skip, so a fresh
+    ``--from test`` never drops the implementation stage (Z103 decision 2). The skip writes
+    nothing (Z103 decision 3). Pure: it reads the run state and never mutates it.
     """
-    if from_index is not None and index >= from_index:
-        return True
+    if from_index is not None:
+        if index >= from_index:
+            return True
+        if resume:
+            return False
     record = state.stage(name)
     return not (record is not None and record.status == SUCCEEDED)
 
 
 def _execute_stage(planned: _Planned, entry: StageSpec, index: int) -> bool:
     """Run one stage unless it already succeeded or is withheld; return its success."""
-    if not _should_run(planned.state, planned.from_index, index, entry.name):
+    if not _should_run(
+        planned.state,
+        planned.from_index,
+        index,
+        entry.name,
+        resume=planned.request.resume,
+    ):
         print(f"stage:  {entry.id} {entry.name} [skipped]")
         return True
     if _withhold_stage(planned, entry, index):
@@ -2205,7 +2231,11 @@ def _phase_pr(planned: _Planned) -> _Stop | None:
         print(f"gate:   {GATE} [{outcome.mechanism}]")
 
     if not _should_run(
-        state, planned.from_index, planned.pr_index, planned.pr_plan.name
+        state,
+        planned.from_index,
+        planned.pr_index,
+        planned.pr_plan.name,
+        resume=planned.request.resume,
     ):
         print(f"stage:  {planned.pr_plan.id} {planned.pr_plan.name} [skipped]")
         return None
@@ -2254,7 +2284,11 @@ def _phase_post_pr(planned: _Planned) -> _Stop | None:
     """
     for offset, spec in enumerate(planned.post_pr, start=1):
         if not _should_run(
-            planned.state, planned.from_index, planned.pr_index + offset, spec.name
+            planned.state,
+            planned.from_index,
+            planned.pr_index + offset,
+            spec.name,
+            resume=planned.request.resume,
         ):
             print(f"stage:  {spec.id} {spec.name} [skipped]")
             continue
