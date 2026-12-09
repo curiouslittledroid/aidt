@@ -1,7 +1,7 @@
 id: task-author
 description: Authors an agent-ready task prompt from one roadmap task.
 provider: deepseek
-model: deepseek-v4-pro
+model:  qwen4-max
 thinking: high
 agents_md: agents/task-author/AGENTS.md
 tools:

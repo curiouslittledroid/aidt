@@ -1,7 +1,7 @@
 id: preflight
 description: Preflights one roadmap entry against the spec sections it cites and writes its preflight report.
 provider: deepseek
-model: deepseek-v4-pro
+model:  qwen4-max
 thinking: high
 agents_md: agents/preflight/AGENTS.md
 tools:
