@@ -7,4 +7,4 @@ of the Mythical Forge product and creates no AWS resources.
 See ``docs/specs/index.md`` for the full design (split by section under ``docs/specs/``).
 """
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
