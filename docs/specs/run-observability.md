@@ -47,6 +47,16 @@ corrupt-DB replacement (§4, §9), `last_sync_at`'s ISO-8601 start-time form (§
 repo-level delete scope (§4.1) and `gate_outcomes.command`'s JSON encoding (§5). The decision
 row is §17 **Z92**; the implementation task is OB2.1 in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB2.2 preflight).** The query functions' seams are fixed here rather than left to
+the task that writes them: purity is literal over a caller-owned connection and the four views
+return frozen dataclasses (Z105(a)–(b)); `summary`'s recent failures are the last seven UTC
+days (Z105(c)); `failures` covers every outcome carrying a reason and never `running`
+(Z105(d)), returns per-reason rows naming the failing stage/gate and filters by
+`reason`/`since`/`until`/`repo` (Z105(e)); `since`/`until` are inclusive UTC calendar dates
+(Z105(f)); and every returned structure is deterministically ordered (Z105(g)). §7.1 is the
+one place the API is fixed. The decision row is §17 **Z105**; the implementation task is OB2.2
+in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -439,7 +449,7 @@ aidw runs stats --by model|day|workflow
                   [--metric cost|tokens|duration|all]   # default all
                   [--since <date>] [--until <date>] [--repo <slug>]
                   [--json]
-aidw runs failures [--reason <r>] [--since <date>] [--json]
+aidw runs failures [--reason <r>] [--since <date>] [--until <date>] [--json]
 aidw runs sync [--full]
 ```
 
@@ -480,11 +490,45 @@ model: a viewer does not get write tools until it earns them.
 - **By day:** `GROUP BY date(created_at)` over `runs` (run-scoped: runs, cost, failures) and over `stages` (stage-scoped: cost/tokens by model).
 - **By workflow:** `GROUP BY workflow` — the actionable "implement vs fix vs prompt" split.
 - **Trends:** the same groups over a `--since/--until` window, so cost-per-day and failure-rate-per-day are one query each.
-- **Failures:** `runs` filtered to non-`succeeded` outcomes, grouped by `reason`, with the failing stage/gate named from `stages`/`gate_outcomes`.
+- **Failures:** `runs` filtered to the outcomes that carry a reason — `failed`, `blocked`, `aborted` and `interrupted`, never `succeeded` or `running` (§3.2) — grouped by `reason`, with the failing stage/gate named from `stages`/`gate_outcomes` and the `reason`/`since`/`until`/`repo` filters optional.
 - **Active runs:** `runs` with `is_active`, across every repo in the state root.
 
 All three metrics (cost, tokens, duration) are always available; `--metric` just selects
 which to print.
+
+### 7.1 The query functions
+
+The four views are four pure read functions in `aidw/observability.py`, and they are the only
+query path: the CLI (§6.2), the TUI (§6.3) and the HTTP view (§6.4) each render one of these
+structures, so no surface queries the tables itself and "one rendering of the data" (§6.3) is
+the returned shape rather than a convention.
+
+| Function | Answers | Filters |
+|---|---|---|
+| `summary` | today's outcome counts, active runs, recent failures (the last seven UTC calendar days, uncapped), today's cost | — |
+| `stats` | the By model / By day / By workflow aggregations over cost, tokens and duration | `since`, `until`, `repo` |
+| `failures` | the Failures bullet above, grouped by reason with each group naming its failing stage/gate | `reason`, `since`, `until`, `repo` |
+| `active` | the Active runs bullet above | — |
+
+- **Purity is literal.** Every function takes a caller-owned `sqlite3.Connection` and only
+  SELECTs: no `open_db`, no mkdir, no schema creation and no write. `open_db` is a write path
+  (§4's whole-file corrupt-DB replacement), so a read never calls it; §9's "query commands
+  rebuild it" rule and the lazy sync (§4.1) stay with the commands that own them (Z105(a)).
+- **The containers are frozen dataclasses**, one per view, with primitive and
+  list-of-frozen-dataclass fields and a deterministic dict form for `--json` — the same
+  "returned rather than printed" reason `Outcome` (§3) and `SyncResult` (§4) are frozen
+  (Z105(b)).
+- **`failures` carries its detail and its filters**, because §6.3's one-rendering rule and the
+  Failures bullet above put the failing stage/gate and the `reason`/`since`/`until`/`repo`
+  selection in the shared structure rather than in each consumer (Z105(e)).
+- **`since` and `until` are inclusive UTC calendar-date bounds on the run's `created_at` day**
+  (`since <= day <= until`), date strings, either optional, so `--until 2026-12-08` includes
+  that day (Z105(f)).
+- **Ordering is deterministic**: stat groups ascend by group key (model name, ISO day or
+  workflow), and the failure lists (`summary`'s recent failures and `failures`' groups) and
+  `active`'s rows are newest-first by `created_at` with `(repo_slug, run_id)` breaking ties, so
+  equal inputs return byte-equal structures and a presentation layer re-sorts without
+  re-querying (Z105(g)).
 
 ## 8. Active runs and interruptions
 
@@ -590,7 +634,7 @@ with the index about whether a lock is live.
 
 - `AC-1`: `aidw runs summary` on an empty state root prints a stable "no runs" form and exits 0; with runs present it prints today's outcome counts, active runs, recent failures and today's cost.
 - `AC-2`: `aidw runs stats --by model --metric cost` aggregates cost per model across every repo in the state root; `--by day` and `--by workflow` aggregate the same; `--json` emits the identical numbers.
-- `AC-3`: `aidw runs failures` groups non-success runs by taxonomy `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
+- `AC-3`: `aidw runs failures` groups the runs that carry a taxonomy `reason` — `failed`, `blocked`, `aborted` and `interrupted`, never `succeeded` or `running` — by that `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
 - `AC-4`: a `running` record with its worktree lock held is listed under "active"; the same record with the lock absent is classified `interrupted` and appears in failures, never under active.
 - `AC-5`: deleting `<state root>/observability.db` and re-running any query reproduces identical results; no `state.json` byte is ever modified by any command in this design.
 - `AC-6`: `aidw runs list`/`show` and the workflow final status line name the same `outcome (reason)` the summary views do, for the same run: `list`/`show` print it in place of the bare `status` word using §3.3's literal rendering (the parenthetical exactly when `reason` is not `None`, so `succeeded`/`running` are bare and `aborted`/`interrupted` print `aborted (aborted)`/`interrupted (interrupted)`), a `running` record's `lock_held` comes from the read-only `is_held` probe, and each `state.json`-writing workflow prints one new `status: <outcome> (<reason>)` line on every terminal exit with its existing success and stderr lines unchanged.
@@ -616,6 +660,13 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   `gate_outcomes.command` — delete-on-rescan at run and repo level, skip-when-unchanged (and
   the ISO-8601 `last_sync_at` start stamp it reads), corrupt-DB whole-file rebuild, and
   one-damaged-run-does-not-block. `tests/test_observability.py`.
+- The query functions: over a seeded index, the four views' aggregation correctness, the
+  seven-UTC-day recent window at both edges, `running` absent from `failures` while
+  `failed`/`blocked`/`aborted`/`interrupted` are grouped with their failing stage/gate named,
+  the inclusive `since`/`until` day bounds and the `reason`/`repo` filters, each structure's
+  deterministic order, and that every function is pure over a caller-owned connection — a call
+  creates no file, no schema and no row, and changes neither the index nor a `state.json`.
+  `tests/test_observability.py`.
 - The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
   `summary`/`stats`/`failures`/`sync` text and `--json` shapes, and the `runs list`/`show`
   taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the

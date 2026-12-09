@@ -165,18 +165,58 @@ Verdict: READY
 - decision 6 :: A — §6.2's `<date>` placeholders and the UTC-day Notes imply inclusive calendar-date bounds
 - decision 7 :: A — key-sorted groups and newest-first rows make equal inputs produce byte-equal structures, which is what "stable" must mean for tests and `--json`
 
+## Applied
+
+Applied the seven answers in `## Decision` (all recommended defaults, 1A–7A) on 2026-12-10, and
+nothing else.
+
+- **Decision 1 (A).** `docs/specs/run-observability.md` §7.1 (new) records the four functions as
+  pure over a caller-owned `sqlite3.Connection`, SELECT-only, with `open_db`'s write path, §9's
+  rebuild rule and the lazy sync left to the commands that own them. §6.2's `failures` synopsis
+  gains the `--until <date>` its own consumer's done-condition already names (the OB3.2 drift in
+  the findings).
+- **Decision 2 (A).** §7.1's containers are one frozen dataclass per view, with a deterministic
+  dict form for `--json` — the `Outcome`/`SyncResult` precedent.
+- **Decision 3 (A).** §7.1's `summary` row fixes "recent failures" as the last seven UTC
+  calendar days, uncapped, with the newest-first order in the ordering bullet.
+- **Decision 4 (A).** §7's Failures bullet and §11's AC-3 now name the reason-carrying predicate
+  (`failed`/`blocked`/`aborted`/`interrupted`, never `succeeded` or `running`), replacing the
+  ambiguous "non-`succeeded`"/"non-success" wording so both readings can no longer stand.
+- **Decision 5 (A).** §7.1's `failures` row and bullet put the per-reason run rows, the
+  failing-stage/gate detail and the `reason`/`since`/`until`/`repo` filters in the shared
+  function; `stats` takes the same bounds plus `repo`.
+- **Decision 6 (A).** §7.1 fixes `since`/`until` as inclusive UTC calendar-date bounds on the
+  run's `created_at` day, typed as date strings, either optional.
+- **Decision 7 (A).** §7.1 fixes the order: stat groups ascending by group key, failure and
+  active rows newest-first by `created_at` with `(repo_slug, run_id)` breaking ties.
+- **Design of record.** §12 gains the query-function test bullet, and the header gains the
+  matching *Amended (10-OB2.2 preflight)* paragraph — that document's own convention for a
+  preflight amendment.
+- **Decision log.** `docs/specs/08-decisions.md` §17 gains **Z105** — the next free id after
+  Z104, appended, nothing renumbered — recording all seven answers with the alternative each
+  rejected.
+- **Roadmap.** `docs/tasks/10 - Run observability.md` OB2.2's `Done when`, `Tests` and `Notes`
+  state the settled readings and name `run-observability.md` §7 with §17 Z105 as their home.
+  Nothing else in the entry moved.
+- **Not applied, per the report's own instruction.** `docs/specs/07-quality.md`:75's state cell
+  and `run-observability.md`'s status header stay for a task PR, and the entry keeps its
+  `docs/specs/07-quality.md` §16 citation (the finding calls a direct citation a future entry's
+  job).
+- The `## Coverage` fragments below were re-synced to the new `Done when` block and verified with
+  the repo's own checker (`aidw.workflows.citations._preflight_report_gaps`), not by eye.
+
 ## Coverage
 
-- entry ::   - Done when: 
-- decision 1 :: `aidw/observability.py` exposes pure read functions
-- entry ::  — summary (today's outcome⏎    counts, active runs, 
-- decision 3 :: recent failures
-- entry :: , today's cost), stats (group by model/day/workflow⏎    over cost/tokens/duration, with 
-- decision 6 :: `--since`/`--until`
-- entry ::  and repo filters), failures⏎    (non-
-- decision 4 :: `succeeded`
-- decision 5 ::  grouped by reason
-- entry :: ), and active (all `is_active` rows across repos) — each⏎    returning 
-- decision 7 :: a stable 
-- decision 2 :: structure the CLI and the TUI/web share
-- entry :: ; and the new tests are green.
+- entry ::   - Done when: `aidw/observability.py` exposes pure read functions that take a caller-owned⏎
+- decision 1 ::     `sqlite3.Connection` and only SELECT — no `open_db`, mkdir, schema creation or write, because⏎    the missing/corrupt-DB rebuild and the lazy sync stay with the query commands that own them —⏎    summary (today's outcome
+- decision 3 ::  counts, active runs, the last seven UTC days of failures newest⏎    first, today's cost)
+- entry :: , stats (group by model/day/workflow over cost/tokens/duration, with⏎
+- decision 6 ::     inclusive UTC calendar-date `since`/`until` filters and a `repo` filter
+- entry :: ), failures (the⏎
+- decision 4 ::     outcomes carrying a reason — `failed`/`blocked`/`aborted`/`interrupted`, never `running` —⏎    grouped by reason
+- decision 5 :: , each group naming its failing stage/gate from `stages`/`gate_outcomes`,⏎    with `reason`/`since`/`until`/`repo` filters
+- entry :: ) and active (all `is_active` rows across⏎    repos) — each returning 
+- decision 2 :: a frozen dataclass of primitives and lists of frozen dataclasses
+- entry ::  the⏎    CLI and the TUI/web share, ordered deterministically (
+- decision 7 :: stat groups ascending by group key;⏎    failure and active rows newest first by `created_at`, `(repo_slug, run_id)` breaking ties
+- entry :: );⏎    and the new tests are green.

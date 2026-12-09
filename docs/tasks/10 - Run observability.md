@@ -189,16 +189,34 @@ Two citation traps, worth stating once:
     and `gate_outcomes.command`'s JSON encoding. Implement them; do not re-decide one locally.
 
 - [ ] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
-  - Done when: `aidw/observability.py` exposes pure read functions — summary (today's outcome
-    counts, active runs, recent failures, today's cost), stats (group by model/day/workflow
-    over cost/tokens/duration, with `--since`/`--until` and repo filters), failures
-    (non-`succeeded` grouped by reason), and active (all `is_active` rows across repos) — each
-    returning a stable structure the CLI and the TUI/web share; and the new tests are green.
+  - Done when: `aidw/observability.py` exposes pure read functions that take a caller-owned
+    `sqlite3.Connection` and only SELECT — no `open_db`, mkdir, schema creation or write, because
+    the missing/corrupt-DB rebuild and the lazy sync stay with the query commands that own them —
+    summary (today's outcome counts, active runs, the last seven UTC days of failures newest
+    first, today's cost), stats (group by model/day/workflow over cost/tokens/duration, with
+    inclusive UTC calendar-date `since`/`until` filters and a `repo` filter), failures (the
+    outcomes carrying a reason — `failed`/`blocked`/`aborted`/`interrupted`, never `running` —
+    grouped by reason, each group naming its failing stage/gate from `stages`/`gate_outcomes`,
+    with `reason`/`since`/`until`/`repo` filters) and active (all `is_active` rows across
+    repos) — each returning a frozen dataclass of primitives and lists of frozen dataclasses the
+    CLI and the TUI/web share, ordered deterministically (stat groups ascending by group key;
+    failure and active rows newest first by `created_at`, `(repo_slug, run_id)` breaking ties);
+    and the new tests are green.
   - Tests: `tests/test_observability.py` — aggregation correctness on a seeded index
-    (cost/token/duration sums, day bucketing, reason grouping, active set).
+    (cost/token/duration sums, day bucketing, reason grouping, active set), the seven-UTC-day
+    recent-failures window at both edges, `running` absent from `failures` while
+    `failed`/`blocked`/`aborted`/`interrupted` are grouped with their failing stage/gate
+    named, the inclusive `since`/`until` day bounds and the `reason`/`repo` filters, each
+    structure's deterministic order, and that a call only SELECTs: no file, schema, row or
+    `state.json` is created or changed.
   - Deliverable: `aidw/observability.py` query functions plus their tests.
   - Notes: days are UTC from `runs.created_at`; `model` comes from `stages.model`
-    (`qualified_model`). No materialized tables.
+    (`qualified_model`). No materialized tables. Every seam this entry left open is fixed in
+    `run-observability.md` §7 and `docs/specs/08-decisions.md` §17 Z105 — purity over a
+    caller-owned connection with the rebuild and the lazy sync left to the commands, the frozen
+    dataclasses, the seven-UTC-day recent window, the reason-carrying failures predicate with its
+    stage/gate detail and filters, the inclusive date bounds, and the deterministic ordering.
+    Implement them; do not re-decide one locally.
 
 ## Epic OB3: CLI views
 
