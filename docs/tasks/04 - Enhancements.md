@@ -431,28 +431,52 @@ clear. Neither is loud — both runs exit 0 and print `succeeded`.
   names `start --issue` as the recovery, so this task must either make that reachable from a
   new run or amend Z20 with the mechanism that replaces it — and it must not introduce the
   auto-close/auto-reopen Z20 rules out.
-  Open decision to settle in this task's preflight: (a) a new `review_followup.py` subcommand
-  (`unstart`/`reopen`) that the loop calls when a round is rejected, (b) run-scoped identity in
-  the marker, so only the run that posted it treats it as in flight, (c) treating
-  `STATUS_IN_PROGRESS` as unavailable only for *this* record's in-flight child and available
-  otherwise, or (d) replacing the marker with a label. (a) and (c) are the smallest; (b) and
-  (d) move the frozen marker contract (§7.2 of `docs/specs/03-gates-and-prompts.md`).
-  - Deliverable: `prompts/scripts/review-followup/review_followup.py` (the command or the
-    availability rule), `prompts/scripts/review-followup/logic.py`,
-    `prompts/scripts/review-followup/README.md`, `aidw/workflows/fix.py` (the call site, and
-    the stop/close paths that must stay ordered), `docs/specs/04-workflows.md` §8.4,
-    `docs/specs/workflow-stages.md` (`F1`), a §17 row that amends Z20, and the tests below.
+  Settled in this task's preflight (`docs/implementation-results/04-X5.2/preflight-report.md`,
+  verdict READY) and recorded as `docs/specs/08-decisions.md` §17 Z102, which amends Z20's "the
+  existing resume path (`start --issue`) is the recovery": the recovery is a new
+  `review_followup.py unstart --pr <n> --issue <m>` subcommand that deletes that one child's
+  exact `Status: in progress` comment and prints the child and the comment it cleared. The
+  **operator** runs it after the run, never the loop: clearing a marker mid-loop would
+  re-expose the just-rejected child to the *same* run's next `select` in native order — turning
+  a rejected round into a re-fix loop until `--max-iterations` — and would break the invariant
+  that `Status: in progress` is what keeps a child out of the next `select`. The command is
+  `--issue`-scoped like every other subcommand, is an idempotent no-op that says so on a child
+  with no marker, and has no `--all` form. Rejected: run-scoped identity in the marker and a
+  label replacing the marker, because both move the frozen §7.2 contract (the three comment
+  bodies and the six labels) and owe the out-of-scope marker migration; and "unavailable only
+  for *this* record's in-flight child", which is not executable as worded — the marker carries
+  no run identity and `select` runs in a subprocess with no run state, so its coherent forms
+  either collapse into run-scoped identity or drop the same-run skip §8.4's loop depends on.
+  The comment-body and label literals stay byte-identical, and nothing is auto-closed or
+  auto-reopened.
+  - Deliverable: `prompts/scripts/review-followup/review_followup.py` (the `unstart`
+    subcommand), `prompts/scripts/review-followup/logic.py`,
+    `prompts/scripts/review-followup/gh.py` (the comment delete `unstart` needs — it has no
+    delete call today), `prompts/scripts/review-followup/README.md`,
+    `aidw/workflows/fix.py` (the stop/close paths that must stay ordered; the loop gains no
+    clearing call site), `docs/specs/04-workflows.md` §8.4, `docs/specs/workflow-stages.md`
+    (`F1`), a §17 row that amends Z20, and the tests below.
   - Done when: a run that leaves a child in progress after a `Request changes` re-review can
-    be followed by one documented `aidw fix --pr <n>` that selects that child again without an
-    operator touching GitHub, or by one documented command that clears the marker and says so
-    in its output; the fail-closed ordering (nothing is closed before the push, nothing is
-    auto-closed or auto-reopened) is unchanged; and `uv run --frozen pytest` is green.
-  - Tests: `prompts/scripts/review-followup/tests/test_logic.py`, `test_close.py`,
-    `tests/test_fix_workflow_*.py` (the rejected-iteration and resumed-run pair), and
-    `tests/test_design_doc.py` for the §17 row if it is pinned there.
+    be followed by one documented `review_followup.py unstart --pr <n> --issue <m>` that
+    deletes that child's exact `Status: in progress` comment and names the child and the
+    cleared comment in its output, is an idempotent no-op that says so on a child with no
+    marker, and leaves the next `aidw fix --pr <n>` selecting that child again without an
+    operator touching GitHub; the fail-closed ordering (nothing is closed before the push,
+    nothing is auto-closed or auto-reopened) is unchanged; and `uv run --frozen pytest` is
+    green.
+  - Tests: `prompts/scripts/review-followup/tests/test_logic.py` (the `unstart` subcommand and
+    its idempotent no-op), `test_close.py`, `tests/test_fix_workflow_*.py` (the rejected
+    iteration that strands its children, and the run after `unstart` that selects them again),
+    and `tests/test_design_doc.py` for the §17 row if it is pinned there.
   - Notes: an operator's hand repair is what unblocked PR #276 — deleting the two comments with
     `gh api -X DELETE` — and it should stay possible, documented in the script's README as the
-    manual fallback rather than the only path. Ordered after X5.1 on purpose: `aidw prompt`
+    manual fallback rather than the only path. `unstart` is that fallback made official, so the
+    hand-run delete stays a last resort; it resolves the child by `--issue` alone, which the
+    existing `--issue` guard already admits because an open child carrying the exact marker is
+    its named in-flight exception. The loop and the marker are unchanged, so `F1`'s arguments
+    and `prompts/fix-next-review-followup.md`'s "Resuming after an interrupted run" section
+    (same child, same working tree, otherwise report and stop) stay true and are not edited.
+    Ordered after X5.1 on purpose: `aidw prompt`
     refuses to author an entry while an earlier entry in this file is unticked, and the
     publisher's identity is what decides whether a child exists to recover at all.
 
