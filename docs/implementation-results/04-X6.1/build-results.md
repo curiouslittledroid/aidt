@@ -3,7 +3,7 @@
 **Branch:** `04-X6.1`
 **Date:** 2026-12-09
 **Spec:** `docs/specs/05-run-state.md` §9.4 (`Resumability`); `docs/specs/04-workflows.md` §8.2 (`aidw implement <task-prompt-path> [--pr <n>]`); `docs/specs/08-decisions.md` §17 Z103 (the settled decision this task executes)
-**Pull request:** not yet opened — the /pr stage records it here once the PR exists
+**Pull request:** #286 — https://github.com/curiouslittledroid/aidt/pull/286
 
 ## Summary
 
