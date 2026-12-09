@@ -325,6 +325,16 @@ preflight (target config + compatibility, declared stage-list validity,
   leaves both unchanged is recorded `failed`. An agent can exit 0 having done nothing — an
   implementer that stopped to ask a question is exactly that case — and `verify` is the existing
   seam for it (§10). A repo-declared `verify` on the stage is never replaced.
+- **Both stop messages name a command `--from` really takes** (04-X6.1, §17 Z103):
+  `TEST_VERDICT_RESUME_HINT` and `I1`'s postcondition message both name
+  `aidw implement <task-prompt> --resume --from test`, and on a resume `--from` starts at the
+  named stage — every earlier stage is skipped whatever its recorded status (§9.4) — so from a
+  run whose `I1` is `failed` and whose work is already in the tree that one command reaches
+  `I2` without re-running `I1`. The text of the two messages is therefore unchanged: the rule
+  was what made them false, not the wording. Without `--resume` an earlier non-`SUCCEEDED` `I1`
+  still runs, so naming a stage never silently drops the implementation stage, and the skip
+  writes no record (§9.4). The hint's text and `_should_run` are pinned together by a test, so a
+  later change to one cannot leave the other promising a bypass it does not have.
 - **`--dry-run` creates no run** (W1.2, §9.4): it prints the plan it always printed — every stage
   in its run position with its resolved agent and model, the planned
   `approve-implementation-pr` gate, and the planned worktree/branch-setup command when the task

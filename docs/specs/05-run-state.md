@@ -314,7 +314,18 @@ treating the stage as done.
   and the derived branch, print the completed stages, and ask before continuing (skippable with
   `--yes`). `aidw fix` has no resume in v1.
 - Completed stages are never re-run implicitly. `--from <stage>` forces a stage (and everything
-  after it) to run again, recording the override.
+  after it) to run again.
+- **On a resume, `--from <stage>` starts at that stage** (04-X6.1, §17 Z103): every earlier
+  stage is skipped whatever its recorded status, so a `failed` earlier stage does not re-run
+  under a `--from` that names a later one. This is the chain layer's rule (§8.6, Z64) applied
+  to the stage layer, and it is what makes the `--resume --from test` route a stop message
+  names (§8.2) reachable from a failed `I1`. A fresh invocation **without** `--resume` keeps
+  the fail-closed reading: only the named stage and every stage after it are forced, and an
+  earlier stage whose record is not `SUCCEEDED` still runs — a fresh `--from test` never drops
+  the implementation stage. The skip **records nothing**: the earlier stage keeps its own
+  historical record, `state.resume` is untouched, and the skip is the `[skipped]` line
+  `--resume` already prints, because `_should_run` writes no record for a stage it decides not
+  to run. A terminal success leaves no pending stage (`resume.next_stage: null`).
 - Gates already approved are not re-asked; a gate can be re-decided with `--gate <name> --yes|--no`.
 - `aidw prompt --resume` continues a **failed** run at `state.resume.next_stage` in the same
   worktree and the same run id, appending later stages to the same `state.json`. The loop's
