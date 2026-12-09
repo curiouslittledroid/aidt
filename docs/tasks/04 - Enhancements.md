@@ -508,19 +508,27 @@ failed.
     `TEST_VERDICT_RESUME_HINT`, the Z59 postcondition message),
     `docs/specs/05-run-state.md` §9.4, `docs/specs/04-workflows.md` §8.2, a §17 row, and the
     tests below.
-  - Done when: from a run whose I1 is `failed` and whose work is already in the tree, one
-    documented command reaches I2 (the hint's own text, or the `--from` rule), and a test
-    asserts that the hint names a path `_should_run` actually takes for that state; the
-    existing fail-closed case — a stage that reports success without changing the worktree —
-    still fails; and `uv run --frozen pytest` is green.
+  - Done when: from a run whose I1 is `failed` and whose work is already in the tree, the
+    command both hints already print — `aidw implement <task-prompt> --resume --from test` —
+    reaches I2, because on a resume `--from <stage>` skips every earlier stage whatever its
+    recorded status, and a test asserts that this hint text is a path `_should_run` takes for
+    that state; a fresh `--from test` without `--resume` still runs the earlier non-`succeeded`
+    I1, and the skip writes no record (the earlier stage keeps its own); the existing
+    fail-closed case — a stage that reports success without changing the worktree — still
+    fails; and `uv run --frozen pytest` is green.
   - Tests: `tests/test_implement_workflow_resume.py`,
     `tests/test_implement_workflow_test_verdict.py`,
     `tests/test_implement_workflow_phases.py`.
   - Notes: ordered after X5.1/X5.2 because an unticked earlier entry refuses authoring; the
     rule itself is independent of them and may be implemented in any order once this entry is
-    reachable. The chain layer's `--from` is already "skip everything before the named step" (Z64),
-    so aligning the workflow layer with it is the smaller and more consistent of the two
-    readings; `aidw prompt`'s `--from` is a different namespace (the loop's stage-name grammar)
-    and must be checked before any rule is generalised. Rejected in advance: making the hint
-    say "resume the previous run" without a way to select one — `--resume` adopts the newest
-    record for the branch, which is the failed one.
+    reachable. The preflight for this task (verdict READY) put the entry's two-sided seam to the
+    owner and settled all three answers as §17 Z103: the chain layer's skip-before reading wins
+    (its `--from` is already "skip everything before the named step", Z64), so the workflow layer
+    is aligned with it; the skip is **resume-only**, because a fresh `--from` skipping I1 would
+    silently drop the implementation stage; and nothing is recorded for the skip, so the
+    "recording the override" above is withdrawn rather than owed — neither the chain layer nor
+    the existing resume-skip writes a record. `aidw prompt`'s `--from` is a different namespace
+    (the loop's stage-name grammar) and is not changed by the rule; `aidw/cli.py`'s `--from` help
+    ("Re-run from this stage onward.") stays accurate and is not edited. Rejected in advance:
+    making the hint say "resume the previous run" without a way to select one — `--resume` adopts
+    the newest record for the branch, which is the failed one.
