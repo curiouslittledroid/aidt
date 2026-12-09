@@ -663,8 +663,18 @@ def _phase_review(
     )
     if decision is not None:
         return decision
+    # The manifest carries the **review identity** every published finding is scoped by
+    # (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98(2)): a single `review` run re-runs
+    # its ids at `F1`, so the run id is the whole identity here. `fix`'s re-review adds its loop
+    # iteration on top (`<run id>:iter<N>`) — one run re-reviews once per iteration, so the run
+    # id alone would collide inside it.
     planned.manifest_path.write_text(
-        json.dumps(findings_mod.to_manifest(parsed), indent=2) + "\n", encoding="utf-8"
+        json.dumps(
+            findings_mod.to_manifest(parsed, review_id=planned.state.run_id),
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
     )
     print(f"findings: {len(parsed)} (manifest: {planned.manifest_path})")
     return _Reviewed(verdict=verdict)
@@ -750,6 +760,7 @@ def _phase_publish(
         if not _run_spec(spec, preflight=preflight, planned=planned):
             return 1
 
+    _clear_publish_report(planned)
     rec2 = run_stage(
         planned.r2,
         repo_root=preflight.repo.root,
@@ -767,7 +778,7 @@ def _phase_publish(
         save(planned.directory, planned.state)
         return 1
 
-    published = github.parse_publish_output(_read_out(rec2) or "")
+    published = _published(planned, rec2)
     planned.state.pr.update(
         {
             "verdict": reviewed.verdict,
@@ -804,6 +815,30 @@ def _phase_publish(
         print(f"parent: {parent['url']}")
     print("human action: decide each open pending child on GitHub before `aidw fix`.")
     return 0
+
+
+def _clear_publish_report(planned: _Planned) -> None:
+    """Drop any earlier attempt's report, so R2 can only be read back from its own write (Z101).
+
+    A resumed or re-run publish phase shares one run directory; leaving the previous attempt's
+    file in place would record that attempt's children as this one's.
+    """
+    github.publish_report_path(
+        planned.directory / "artifacts", planned.manifest_path
+    ).unlink(missing_ok=True)
+
+
+def _published(planned: _Planned, record) -> dict[str, object]:
+    """What R2 published: the publisher's own report, else its agent's final message (Z101).
+
+    Scraping the message is what recorded a real publish — parent #18 and children #19–#22 — as
+    ``parent_issue: null, child_issues: {}``, because the agent reported the publisher's lines
+    inside a Markdown table. The transcript stays the fallback for a publisher out of an older
+    checkout, which writes no report (`docs/specs/08-decisions.md` §17 Z100(e)).
+    """
+    return github.published_issues(
+        planned.directory / "artifacts", planned.manifest_path, _read_out(record) or ""
+    )
 
 
 def _run_spec(spec: StageSpec, *, preflight: _Preflight, planned: _Planned) -> bool:

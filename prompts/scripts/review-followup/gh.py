@@ -107,6 +107,41 @@ def summary_marker(pr_url: str) -> str:
     return _render_marker(_MARKER_TEMPLATES, "summary", pr_url=pr_url)
 
 
+#: The child template's finding-id field. A child's published identity is read back by
+#: splitting the **effective** template around this placeholder, never by re-deriving a marker
+#: from a guessed id: the marker on the issue is what says which review's finding it is.
+CHILD_FINDING_PLACEHOLDER = "{finding_id}"
+
+
+def child_marker_value(pr_url: str, body: str) -> str | None:
+    """The finding id a child body's own marker carries, or ``None`` when it carries none.
+
+    The parent table and the PR summary are rebuilt from the parent's **native children**, each
+    child's own marker supplying its scoped id (docs/specs/04-workflows.md §8.4,
+    docs/specs/08-decisions.md §17 Z98(5)) — so a row cannot drop an earlier review's finding and
+    cannot drift from GitHub. Both the scoped ``<reviewId>:<id>`` and a pre-scoping bare
+    ``F{n}`` are returned verbatim; classifying one belongs to ``logic.is_legacy_finding_id``.
+
+    A resolved ``child`` template that omits ``{finding_id}`` is allowed (it still renders, E6.1
+    req 5) but carries no id, so every body answers ``None``; the publisher refuses that state
+    explicitly rather than writing rows it cannot key. Pure: no I/O, no mutation.
+    """
+    template = _MARKER_TEMPLATES["child"]
+    prefix, placeholder, suffix = template.partition(CHILD_FINDING_PLACEHOLDER)
+    if not placeholder or CHILD_FINDING_PLACEHOLDER in suffix:
+        return None
+    opening = prefix.format(pr_url=pr_url)
+    closing = suffix.format(pr_url=pr_url)
+    start = body.find(opening)
+    if start < 0:
+        return None
+    start += len(opening)
+    end = body.find(closing, start)
+    if end < 0:
+        return None
+    return body[start:end] or None
+
+
 @dataclass
 class PrInfo:
     number: int

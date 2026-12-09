@@ -322,13 +322,52 @@ def parse_review_findings(text: str) -> tuple[list[ParsedFinding], list[str]]:
     return findings, problems
 
 
-def to_manifest(findings: list[ParsedFinding]) -> dict[str, Any]:
+#: The manifest's required top-level review identity (docs/specs/04-workflows.md §8.4,
+#: docs/specs/08-decisions.md §17 Z99(1)): one non-empty string, no whitespace, and a colon only as the
+#: ``:iter<N>`` suffix a ``fix`` re-review adds. A finding's ``id`` stays the bare ``F{n}``.
+#:
+#: The same pattern lives in ``prompts/scripts/review-followup/logic.py``
+#: (``REVIEW_ID_RE``) for the same reason the D5 marker literals have two homes: the bundled
+#: scripts are copied into target repos and cannot import ``aidw``, and the wheel ships only
+#: the ``aidw`` package, so it cannot import ``prompts/``. ``tests/test_findings.py`` pins the
+#: two equal, exactly as ``tests/test_target_config.py`` pins the marker templates.
+REVIEW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter\d+)?$")
+
+
+def to_manifest(
+    findings: list[ParsedFinding], *, review_id: str
+) -> dict[str, Any]:
     """The exact JSON shape the bundled publisher validates.
+
+    ``review_id`` is the **review identity** every published finding is scoped by
+    (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98/Z99): ``state.run_id`` for a single
+    ``review`` and ``<state.run_id>:iter<N>`` for a ``fix`` re-review, because one run
+    re-reviews once per iteration (run id alone collides inside a run) while two runs'
+    iteration 1 differ only by run id (``iter{N}`` alone collides across runs). Every review
+    restarts its ids at ``F1``, so the identity is what tells a re-review's finding from an
+    earlier review's — the defect PR #276 hit, where two new findings were matched onto
+    closed children and published nothing.
+
+    The scope is **not** fused into the per-entry ``id``: ``<reviewId>:<id>`` is composed once
+    by the publisher, so ``to_manifest_entry``'s shape (and ``logic.py``'s ``_ID_RE`` and
+    sequential check) are unchanged and no manifest ever stores a scoped value (Z99(2)).
 
     ``kind`` is deliberately absent from every entry (G1.1): the manifest is §8.3's contract
     and its shape does not change for a prompt-review-only classification.
+
+    Fails closed (``ValueError``) on an identity ``validate_manifest`` would refuse, rather
+    than writing a manifest the publisher cannot publish — the same cite-or-stop rule the
+    rest of this module follows.
     """
-    return {"findings": [f.to_manifest_entry(i) for i, f in enumerate(findings, start=1)]}
+    if not REVIEW_ID_RE.match(review_id or ""):
+        raise ValueError(
+            f"invalid review identity {review_id!r}: expected "
+            "^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter<N>)?$"
+        )
+    return {
+        "reviewId": review_id,
+        "findings": [f.to_manifest_entry(i) for i, f in enumerate(findings, start=1)],
+    }
 
 
 def finding_title(finding: ParsedFinding) -> str:

@@ -134,6 +134,7 @@ Environment variables AIDW reads (all optional):
 | `AIDW_NONINTERACTIVE` | Non-interactive gate handling (unapproved gates fail closed). |
 | `AIDW_SCRIPTS_DIR` | Runner-provided absolute path to the toolkit's `prompts/scripts` — how a prompt finds a bundled script. |
 | `AIDW_REVIEW_FOLLOWUP_CONFIG` | Runner-provided JSON handoff of `github.markers`/`github.labels` to the bundled scripts (§7.2). |
+| `AIDW_PUBLISH_REPORT` | Runner-provided directory the bundled publisher writes its machine-readable publish record to (`<manifest stem>.report.json`); `review` reads it back for the run state (docs/specs/04-workflows.md §8.3, decision Z101). Unset means the publisher writes none. |
 | `AIDW_RUN_ID`, `AIDW_STAGE` | Runner-provided run/stage identity for `aidw gate run` inside a stage. |
 
 Secrets/credentials are **never** stored in the toolkit or in the target repo: Pi provider

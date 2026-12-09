@@ -62,6 +62,7 @@ manifest_file="$(mktemp)"
 trap 'rm -f "$manifest_file"' EXIT
 cat > "$manifest_file" <<'EOF'
 {
+  "reviewId": "20261208T105852Z-pr-276-fix:iter2",
   "findings": [
     {
       "id": "F1",
@@ -79,9 +80,20 @@ cat > "$manifest_file" <<'EOF'
 EOF
 ```
 
-The manifest must contain exactly these fields:
+The manifest must contain exactly these top-level fields:
 
-- `id`: sequential `F1`, `F2`, ... in review order;
+- `reviewId`: the identity of the review that produced these findings — `aidw review` writes the
+  run id, and a `fix` re-review writes `<run id>:iter<N>`. It must be a non-empty string
+  matching `^[A-Za-z0-9][A-Za-z0-9._-]*(?::iter\d+)?$`: no whitespace, and a colon only as its
+  own `:iter<N>` suffix. When `aidw` supplies the manifest, copy this value verbatim — it is what
+  makes a re-review's finding its own child issue instead of a match on an earlier review's;
+- `findings`: a non-empty array of finding objects; each object carries exactly the fields
+  below.
+
+Each finding object must contain exactly these fields:
+
+- `id`: sequential `F1`, `F2`, ... in review order — the bare, review-local id. Never prefix it
+  with `reviewId`: the publisher composes `<reviewId>:<id>` itself;
 - `priority`: one of `must-fix`, `should-fix`, or `could-fix`;
 - `confidence`: integer from 0 to 5;
 - `title`, `whatFound`, `whyItMatters`, `triggerAndEffect`, `where`, and `suggestedFix`: non-empty strings.
@@ -94,18 +106,30 @@ The script uses these exact browser-URL markers:
 
 ```text
 <!-- mythical-forge-review-followups: pr=<canonical PR URL> -->
-<!-- mythical-forge-review-follow-up: pr=<canonical PR URL> finding=F1 -->
+<!-- mythical-forge-review-follow-up: pr=<canonical PR URL> finding=<reviewId>:F1 -->
 <!-- mythical-forge-review-follow-ups-summary: pr=<canonical PR URL> -->
 ```
+
+The child marker's `finding=` value is the scoped id the publisher composes once from the
+manifest's `reviewId` and the finding's `id` (for example
+`20261208T105852Z-pr-276-fix:iter2:F3`). A marker value matching a bare `F1`-style id is a child
+published before that scoping existed; one containing a colon is scoped.
 
 It will:
 
 - reuse exactly one existing parent for the PR, or create one;
 - stop if duplicate parents or duplicate child markers exist;
-- create missing children as native GitHub sub-issues;
+- match each finding on its scoped id first, then, on a miss, reconcile an **open** child that
+  still carries a bare `finding=<F{n}>` marker — so a still-open finding is not duplicated, while
+  a **closed** child of an earlier review never matches and never absorbs a new finding;
+- create missing children as native GitHub sub-issues, so a re-review's finding always gets its
+  own child issue;
 - update open children that still have `decision-pending`;
-- preserve closed children and open children with an existing decision;
-- keep the parent table and PR summary synchronized;
+- preserve closed children and open children with an existing decision; a closed child is only
+  reported as preserved when the same scoped id is published again;
+- keep the parent table and PR summary synchronized, as the union of the parent's native
+  children — one row per finding per review, each child's own marker supplying its id, with a
+  legacy child keeping its bare `F{n}` row;
 - preserve human decisions rather than reopening or rewriting decided children;
 - stop if an existing child is not a native sub-issue of the selected parent.
 
@@ -117,11 +141,27 @@ After the real command succeeds, report:
 
 - PR number and canonical browser URL;
 - parent issue number and browser URL;
-- every finding ID, child issue number, browser URL, priority, confidence, and title;
+- every finding ID (the scoped `<reviewId>:<finding id>`), child issue number, browser URL,
+  priority, confidence, and title — and, for each child, the publisher's own
+  `<scoped id>: <action> #N <url>` line verbatim, so the caller can record which child is
+  which. Print those lines **one per line, each starting its own line, with no table and no
+  surrounding backticks or bold**, in a plain fenced block:
+
+  ```text
+  20261208T105852Z-pr-276-review:F1: created #278 https://github.com/o/r/issues/278
+  Parent issue: https://github.com/o/r/issues/100
+  Summary comment: https://github.com/o/r/pull/276#issuecomment-999
+  ```
+
+  `aidw` records the run state from the publisher's own report file, so this block is the
+  fallback for a publisher that writes none — and a table hides the lines from it; do not
+  reformat, abbreviate, or summarise them;`
 - labels created or reused;
 - confirmation that native parent/child relationships and labels were verified;
 - confirmation that each body was re-read and validated;
 - confirmation that the PR summary comment exists exactly once;
+- the scoped id (`<reviewId>:<finding id>`) of every child, so a re-review's children are
+  distinguishable from an earlier review's;
 - any preserved closed or previously decided children;
 - the required human action: decide each open pending child with `Decision: approve-fix`, `Decision: accepted-risk`, or `Decision: not-a-bug`.
 

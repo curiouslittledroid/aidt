@@ -83,6 +83,7 @@ class _FakeStages:
         *,
         honour_verify: bool = False,
         fail_name: str | None = None,
+        publish_report: dict | None = None,
     ) -> None:
         self.names: list[str] = []
         self.repo_roots: list[Path] = []
@@ -90,6 +91,14 @@ class _FakeStages:
         self.review_text = review_text
         self.honour_verify = honour_verify
         self.fail_name = fail_name
+        #: When set, the publish stage also writes this document where ``run_stage`` tells the
+        #: publisher to (`AIDW_PUBLISH_REPORT` → `<run dir>/artifacts/<stem>.report.json`), which
+        #: is the Z101 primary source. ``None`` models an older checkout's publisher: no report,
+        #: so the workflow falls back to the transcript.
+        self.publish_report = publish_report
+        #: The publish stage's final message. ``None`` keeps the default plain-line text; tests
+        #: that need the shape a real agent produced (a Markdown table) set it.
+        self.publish_transcript: str | None = None
 
     def __call__(self, spec, **kwargs):
         self.names.append(spec.name)
@@ -110,11 +119,19 @@ class _FakeStages:
             out.write_text(self.review_text, encoding="utf-8")
         else:
             out.write_text(
-                "F1: created #101 https://github.com/o/r/issues/101\n"
-                "Parent issue: https://github.com/o/r/issues/100\n"
-                "Summary comment: https://github.com/o/r/pull/7#issuecomment-1\n",
+                self.publish_transcript
+                if self.publish_transcript is not None
+                else (
+                    "F1: created #101 https://github.com/o/r/issues/101\n"
+                    "Parent issue: https://github.com/o/r/issues/100\n"
+                    "Summary comment: https://github.com/o/r/pull/7#issuecomment-1\n"
+                ),
                 encoding="utf-8",
             )
+            if self.publish_report is not None:
+                report = directory / "artifacts" / "review-manifest.report.json"
+                report.parent.mkdir(parents=True, exist_ok=True)
+                report.write_text(json.dumps(self.publish_report), encoding="utf-8")
         status, error = SUCCEEDED, None
         if spec.name == self.fail_name:
             status, error = FAILED, "test failure"
@@ -479,6 +496,9 @@ def test_blocked_does_not_publish(worktree_repo, monkeypatch, capsys) -> None:
     )
     assert recorded["verdict"] == "Blocked"
     assert not (directory / "artifacts" / "review-manifest.json").exists()
+    # The evidence artifact keeps its bare ids and gains no review identity
+    # (docs/specs/08-decisions.md §17 Z99(2)): the publisher never reads it.
+    assert "reviewId" not in recorded
 
 
 def test_approved_without_findings_stops(worktree_repo, monkeypatch) -> None:
@@ -517,7 +537,89 @@ def test_request_changes_publishes_and_records(worktree_repo, monkeypatch, capsy
     assert manifest["findings"][0]["priority"] == "must-fix"
     assert manifest["findings"][0]["id"] == "F1"
     recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    # 04-X5.1 (docs/specs/04-workflows.md §8.4, docs/specs/08-decisions.md §17 Z98(2)): one write site, one
+    # identity — a single `review` passes the run id, scoped onto the bare `F{n}` by the
+    # publisher. The manifest is the only place the identity is written.
+    assert manifest["reviewId"] == recorded["run_id"]
     assert recorded["pr"][review_workflow.PR_FOLLOWUPS] is True
+
+
+def test_the_publish_record_comes_from_the_publishers_report(
+    worktree_repo, monkeypatch
+) -> None:
+    """Z101: the run state reads the publisher's report, not the agent's prose.
+
+    The integration test found the defect this pins: the R2 agent reported the publisher's lines
+    inside a Markdown table, the anchored regex matched nothing, and a review that created parent
+    #18 and children #19–#22 recorded ``parent_issue: null, child_issues: {}``. Here the transcript
+    says nothing usable at all and the report still has to land in both ``state.json`` and
+    ``artifacts/review.json``.
+    """
+    _patch(monkeypatch)
+    report = {
+        "schema_version": 1,
+        "review_id": "20261208T225434Z-pr-7-review",
+        "parent_issue": {"number": 100, "url": "https://github.com/o/r/issues/100"},
+        "summary_comment": {
+            "number": None,
+            "url": "https://github.com/o/r/pull/7#issuecomment-1",
+        },
+        "child_issues": {
+            "20261208T225434Z-pr-7-review:F1": {
+                "number": 101,
+                "url": "https://github.com/o/r/issues/101",
+                "action": "created",
+            }
+        },
+    }
+    stages = _FakeStages(FINDINGS_REVIEW, publish_report=report)
+    # The stage's final message is the table shape a real agent produced.
+    stages.publish_transcript = None
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 0
+
+    directory = next(_runs_root(worktree_repo.control).iterdir())
+    recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    artifact = json.loads(
+        (directory / "artifacts" / "review.json").read_text(encoding="utf-8")
+    )
+    for published in (recorded["pr"], artifact):
+        assert published["parent_issue"] == {
+            "number": 100,
+            "url": "https://github.com/o/r/issues/100",
+        }
+        assert set(published["child_issues"]) == {"20261208T225434Z-pr-7-review:F1"}
+        assert published["summary_comment"]["url"].endswith("issuecomment-1")
+
+
+def test_a_publish_with_only_a_table_shaped_transcript_still_records_children(
+    worktree_repo, monkeypatch
+) -> None:
+    """The fallback path: an older checkout's publisher writes no report.
+
+    Its lines arrive inside a table, so the run state has to read them there — otherwise the
+    same silent empty record returns for every publisher run without the report handoff.
+    """
+    _patch(monkeypatch)
+    stages = _FakeStages(FINDINGS_REVIEW, publish_report=None)
+    stages.publish_transcript = (
+        "Publication succeeded.\n\n"
+        "**Parent issue:** #100 https://github.com/o/r/issues/100\n"
+        "| Scoped ID | Line |\n|---|---|\n"
+        "| `F1` | `F1: created #101 https://github.com/o/r/issues/101` |\n"
+    )
+    monkeypatch.setattr(review_workflow, "run_stage", stages)
+
+    assert review_workflow.run(pr=7, **_roots(worktree_repo.control)) == 0
+
+    directory = next(_runs_root(worktree_repo.control).iterdir())
+    recorded = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    assert recorded["pr"]["parent_issue"]["number"] == 100
+    assert set(recorded["pr"]["child_issues"]) == {"F1"}
+    assert not (
+        directory / "artifacts" / "review-manifest.report.json"
+    ).exists()
 
 
 def test_the_publisher_is_told_an_absolute_manifest_path(

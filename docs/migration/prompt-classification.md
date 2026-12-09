@@ -18,14 +18,18 @@ strings, and `task-prompt.md` in bucket (iii) even though it named the toolkit's
 `tests/test_prompt_classification.py` asserts both halves of that partition — the files present
 Class `(v)` is the post-cutover **re-classification**: a file §4.2 placed in bucket (i)
 "generic, ship as-is" that a later task had to edit, so it can no longer honestly be called
-byte-frozen. Two files carry it. `code-review.md` left the freeze in C1.3, which inlines the
+byte-frozen. Three files carry it. `code-review.md` left the freeze in C1.3, which inlines the
 repo's resolved gate commands into the five prompts that record gate outcomes (docs/specs/03-gates-and-prompts.md §7.3
 step 5): its review-order step 6 now names the injected `## Resolved gate commands` block,
-`aidw gate run`, and both conventions sources. `task-review.md` left it in G1.1, which adds the
+`aidw gate run`, and both conventions sources. `review-findings-to-github.md` left it in
+04-X5.1, which adds the manifest's required top-level `reviewId` — the review identity each
+published finding is scoped by — to its key list and its heredoc example (docs/specs/04-workflows.md §8.4,
+docs/specs/08-decisions.md §17 Z98/Z99); the marker templates and label names it documents are
+unchanged, so no published issue moves. `task-review.md` left it in G1.1, which adds the
 required `Kind:` classification line and the full-re-read rule to the task-prompt review (docs/specs/04-workflows.md §8.1, docs/specs/08-decisions.md §17 Z18). A freeze is a contract about a file nobody edits; leaving a file edited while
-still calling it byte-frozen would make the guard disagree with the tree. Neither is folded
+still calling it byte-frozen would make the guard disagree with the tree. None is folded
 into bucket (ii) — §4.2 fixes that bucket's five product-neutralised files, and these
-edits are neither path nor tooling-name neutralisations — and neither is bucket (iv), which
+edits are neither path nor tooling-name neutralisations — and none is bucket (iv), which
 means "added after the cutover" and would misstate its provenance. The spec's own bucket (i)
 list is still asserted verbatim, with these deliberate exceptions stated here and in the table.
 
@@ -57,7 +61,7 @@ fails there rather than after the next release.
 | `approve-review-followups.md` | (i) | ship as-is | toolkit `prompts/` |
 | `code-review.md` | (v) | re-classified out of (i) after the cutover | toolkit `prompts/` |
 | `git-update.md` | (i) | ship as-is | toolkit `prompts/` |
-| `review-findings-to-github.md` | (i) | ship as-is | toolkit `prompts/` |
+| `review-findings-to-github.md` | (v) | re-classified out of (i) after the cutover | toolkit `prompts/` |
 | `task-review-fixes.md` | (i) | ship as-is | toolkit `prompts/` |
 | `task-review.md` | (v) | re-classified out of (i) after the cutover | toolkit `prompts/` |
 | `fix-next-review-followup.md` | (ii) | neutralised in E7.2 | toolkit `prompts/` |
@@ -115,8 +119,9 @@ no toolkit prompt carries it any more.
 - the four sets partition §4.2's own named lists (6 / 5 / 3 / 17 = 31), read from
   `docs/migration/EXTRACTION.md` rather than re-derived;
 - bucket (i) is byte-identical to the pre-E7.1 baseline revision, so "ship as-is" keeps meaning it
-  — except `code-review.md`, re-classified as `(v)` by C1.3 and therefore outside the freeze, with
-  every other bucket-(i) file still byte-frozen;
+  — except `code-review.md` (C1.3), `review-findings-to-github.md` (04-X5.1) and `task-review.md`
+  (G1.1), re-classified as `(v)` and therefore outside the freeze, with every other bucket-(i)
+  file still byte-frozen;
 - the three retained defaults render at the positional arity their stages pass (`$1 $2 $3` for the
   author stage, `$1` for traceability, `$1 $2` for architecture), and
   `tests/test_prompt_neutrality.py` asserts their rendered text names no package manager, product
