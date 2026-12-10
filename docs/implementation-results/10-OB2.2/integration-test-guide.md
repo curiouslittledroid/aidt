@@ -108,9 +108,14 @@ uv run --frozen aidw gate run suite -- uv run --frozen pytest
 
 **How to tell pass from fail.** Each command is discriminated by exit status and its own
 count: the suite by `3629 passed` (any `failed`/`error` line is a failure), `doctor` by
-`0 failed` (two warnings are the recorded state), `prompts check` and `agents validate` by
-`0 error(s)` and `0 warning(s)`. Silence from `git diff --check` is a pass; any output names
-the offending line.
+`0 failed`, `prompts check` and `agents validate` by `0 error(s)` and `0 warning(s)`. Silence
+from `git diff --check` is a pass; any output names the offending line.
+
+**The `doctor` warning count depends on the tree, and only `0 failed` is a pass.** The
+recorded `2 warning(s)` is the *dirty-working-tree* state the prerequisites describe. A
+checkout whose changes are all committed drops that warning, so the same command then prints
+`26 checks: 0 failed, 1 warning(s)` with `missing .mcp.json` the only one. Both are green;
+neither is a deviation, and a third warning — or any `failed` — is not.
 
 **Cost, permission or destructive warning.** none. `aidw gate run` writes run state under the
 toolkit's `runs/` tree, which `AGENTS.md` records as machine-local and never committed.
@@ -209,7 +214,8 @@ def seed(slug, run_id, created_at, status, gate=None):
             name="I1", agent="implementer", model=MODEL,
             status=FAILED if gate else SUCCEEDED,
             duration_seconds=10.0, cost_usd=0.25,
-            usage={"input_tokens": 100, "output_tokens": 200, "cost_usd": 0.25},
+            usage={"input_tokens": 100, "output_tokens": 200,
+                   "total_tokens": 300, "cost_usd": 0.25},
         )],
         gate_outcomes=[] if gate is None else [gate],
     )
@@ -255,7 +261,12 @@ PY
 - `stats.by_day` keys ascend as `["2026-12-02", "2026-12-03", "2026-12-09"]`, each
   `cost_usd: 0.25`, `total_tokens: 300`, `duration_seconds: 10.0`. `by_model` has one group
   (`anthropic/claude-opus-4`: `0.75` / `900` / `30.0`) and `by_workflow` one
-  (`implement`: `0.75` / `900` / `30.0`).
+  (`implement`: `0.75` / `900` / `30.0`). Those token counts are the stage record's
+  `usage["total_tokens"]` counter, which is why the seed carries it: `sync` sums that one
+  counter and never adds `input_tokens` to `output_tokens` (`run-observability.md` §4.1, "the
+  sum of the run's stage `usage` counters named `total_tokens`"). A record seeded without
+  that key indexes `total_tokens: 0` in every group — the correct answer for that record,
+  not a `stats` fault.
 - `failures` with no filters has exactly one group, reason `gate-red`, holding **both** blocked
   runs newest-first (`2026-12-03` before `2026-12-02`). Neither the `succeeded` run nor any
   `running` row appears.
@@ -429,6 +440,16 @@ base is `WorkspacePaths.resolve(TargetRepo.resolve(...)).state_root.parent`. If 
 ever run here, the index is empty; the assertions below still hold, only the printed counts are
 zero. The one write is `sync`'s own (`observability.db`, a rebuildable cache —
 `docs/specs/run-observability.md` §4, Z84(b)).
+
+**Known blocker on a populated root (not this branch's).** `sync` cannot index a history that
+contains a multi-command gate group — several `gate_outcomes` sharing one `(key, tree, at)`,
+which the `pr` stage's `lint` gate produces (`aidw doctor`, `aidw agents validate --strict`,
+`aidw prompts check`; two land in the same second). Such a run raises
+`sqlite3.IntegrityError` on the index's primary key, the whole transaction rolls back and the
+cache stays empty, so this scenario cannot run at all. That is a **pre-existing index defect**
+from OB2.1, tracked as roadmap task `OB2.1a`, and nothing in this branch touches it — see that
+entry before reading a failure here as a regression. On a root with no such group the scenario
+runs as written.
 
 **Command(s) or steps.**
 
