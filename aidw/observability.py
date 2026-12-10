@@ -23,6 +23,11 @@ Three rules keep the cache from becoming a second truth:
   :func:`aidw.outcome.classify_run`, ``is_active`` from the read-only
   :func:`aidw.lock.is_held` probe (never ``acquire``, which *takes* the lock — Z92(c)), and
   §4.1's eight ``runs`` totals columns are computed here rather than left NULL (Z92(a)).
+  ``gate_outcomes.ordinal`` is the outcome's **0-based** position in the record's
+  append-ordered list, recomputed on every rescan and never stored back into the record or
+  autoincremented: two outcomes that differ only in ``command``/``summary`` are two rows
+  instead of one identity collision, which is why the key is ``(repo_slug, run_id,
+  ordinal)`` (10-OB2.1a, §5, Z106(a)).
 
 Incremental sync compares each ``state.json`` ``mtime`` against ``meta.last_sync_at``, an
 ISO-8601 UTC :func:`aidw.state.utcnow_iso` stamp taken at sync **start**: a file modified
@@ -95,7 +100,7 @@ DB_LOCK_FILENAME = "observability.db.lock"
 #: The index's own schema version, stored as a ``meta`` row (§5's DDL comment). It is not
 #: ``aidw.state.SCHEMA_VERSION``: the index and the run record move independently, because
 #: the index is a rebuildable cache and the record is the evidence.
-INDEX_SCHEMA_VERSION = "1"
+INDEX_SCHEMA_VERSION = "2"
 
 #: §5's three ``meta`` keys: the index schema version, the walked state root, and the
 #: ISO-8601 UTC start stamp the mtime skip reads (Z92(g)).
@@ -174,6 +179,10 @@ _STAGES = (
 _GATE_OUTCOMES = (
     ("repo_slug", "TEXT"),
     ("run_id", "TEXT"),
+    # The run's append-ordered list index, immediately after the run identity so the
+    # columns read like the primary key (Z106(b)). ``key``/``tree``/``at`` are ordinary
+    # columns now: they order the failures detail, they no longer identify the row.
+    ("ordinal", "INTEGER"),
     ("key", "TEXT"),
     ("command", "TEXT"),
     ("tree", "TEXT"),
@@ -209,7 +218,10 @@ _PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "repos": ("slug",),
     "runs": ("repo_slug", "run_id"),
     "stages": ("repo_slug", "run_id", "name"),
-    "gate_outcomes": ("repo_slug", "run_id", "key", "tree", "at"),
+    # A multi-command gate group repeats ``(key, tree, at)`` — the ``lint`` gate at stage
+    # ``pr`` runs three commands, two of them in the same second — so the identity is the
+    # record's list position, which is total for any record ``load`` accepts (§5, Z106(a)).
+    "gate_outcomes": ("repo_slug", "run_id", "ordinal"),
 }
 
 _COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -338,6 +350,24 @@ def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
     return None if row is None else str(row[0])
 
 
+def _index_tables_exist(conn: sqlite3.Connection) -> bool:
+    """Whether any of §5's tables already exists — the "not a fresh DB" half of §9.
+
+    :func:`_stored_schema_version` answers ``None`` for **both** a genuinely fresh DB (no
+    tables yet) and the meta-less cache a rolled-back first sync leaves, so the two are told
+    apart here rather than by the version alone. A fresh DB must pass untouched; a file whose
+    tables already exist without a ``meta.schema_version`` row is §9's second replacement
+    trigger (Z106(d)) and is replaced whole by :func:`open_db`.
+    """
+    placeholders = ", ".join("?" for _ in TABLES)
+    row = conn.execute(
+        f"SELECT 1 FROM sqlite_master WHERE type = 'table'"
+        f" AND name IN ({placeholders}) LIMIT 1",
+        list(TABLES),
+    ).fetchone()
+    return row is not None
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     with conn:
         for statement in SCHEMA_STATEMENTS:
@@ -349,9 +379,13 @@ def _connect(path: Path) -> sqlite3.Connection:
 
     Raises :class:`sqlite3.DatabaseError` for the two conditions §4 calls corruption — an
     error while opening the file (sqlite's own "file is not a database") and a failing
-    ``PRAGMA quick_check`` — and also for a DB written by an incompatible *index* schema
-    version, which is the same situation from the cache's point of view: unusable and
-    rebuildable. :func:`open_db` answers all three by replacing the file.
+    ``PRAGMA quick_check`` — and also for the two cache states §9 says rebuild whole, because
+    from the cache's point of view they are the same situation: unusable and rebuildable — a
+    DB written by an incompatible *index* schema version, and a DB whose tables exist but
+    whose ``meta`` table carries no ``schema_version`` row at all (Z106(d)), which is what a
+    failed first sync leaves when its ``meta`` rows roll back after the DDL committed.
+    :func:`open_db` answers all of them by replacing the file whole; there is no migration
+    path (§4, Z92(f)).
     """
     conn = sqlite3.connect(str(path))
     try:
@@ -360,7 +394,17 @@ def _connect(path: Path) -> sqlite3.Connection:
         if check is None or check[0] != "ok":
             raise sqlite3.DatabaseError(f"{path.name} failed PRAGMA quick_check")
         stored = _stored_schema_version(conn)
-        if stored is not None and stored != INDEX_SCHEMA_VERSION:
+        if stored is None:
+            # §9's second trigger (Z106(d)). The two ``None`` cases are distinguished by
+            # whether the tables exist, never by the version alone: a fresh DB has none and
+            # must pass untouched, while an interrupted first build left the DDL committed
+            # and only the ``meta`` rows rolled back.
+            if _index_tables_exist(conn):
+                raise sqlite3.DatabaseError(
+                    f"{path.name} has the index tables but no "
+                    f"{META_SCHEMA_VERSION!r} row"
+                )
+        elif stored != INDEX_SCHEMA_VERSION:
             raise sqlite3.DatabaseError(
                 f"{path.name} was written by index schema {stored!r}, "
                 f"expected {INDEX_SCHEMA_VERSION!r}"
@@ -375,12 +419,14 @@ def _connect(path: Path) -> sqlite3.Connection:
 def open_db(state_root: Path) -> sqlite3.Connection:
     """Open (creating, or replacing a corrupt) ``<state root>/observability.db``.
 
-    The one entry point both the writer and the future readers use. A corrupt file is
-    deleted whole and recreated rather than repaired (Z92(f)): one of the two triggers §4
-    names is a :class:`sqlite3.DatabaseError` (which covers sqlite's "file is not a
-    database" on open), the other a failing ``PRAGMA quick_check``. The retry is a single
-    one — a replacement that still fails raises, because a DB that cannot be created is a
-    real error, not corruption.
+    The one entry point both the writer and the future readers use. A corrupt or unusable
+    file is deleted whole and recreated rather than repaired (Z92(f)): one of the two
+    corruption triggers §4 names is a :class:`sqlite3.DatabaseError` (which covers sqlite's
+    "file is not a database" on open), the other a failing ``PRAGMA quick_check``, and §9
+    adds the two cache states that rebuild whole for the same delete-safe reason — an
+    incompatible stored ``meta.schema_version`` and the meta-less table set an interrupted
+    first sync leaves (Z106(d)). The retry is a single one — a replacement that still fails
+    raises, because a DB that cannot be created is a real error, not corruption.
     """
     path = db_path(state_root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -756,12 +802,17 @@ def _write_run(
             ),
         )
 
-    for gate in record.gate_outcomes:
+    # ``ordinal`` is the outcome's **0-based** position in the record's append-ordered list,
+    # recomputed here on every rescan (``_delete_run`` above already dropped the old rows) —
+    # never read back from the DB and never autoincremented (§5, Z106(a)). ``enumerate``'s
+    # default is the list index, so no offset constant exists to drift (§5's "0-based").
+    for ordinal, gate in enumerate(record.gate_outcomes):
         conn.execute(
             _insert_sql("gate_outcomes"),
             (
                 slug,
                 run_id,
+                ordinal,
                 gate.key,
                 _command_json(gate),
                 gate.tree,
@@ -838,13 +889,20 @@ def _walk_repo(
             conn.execute("SAVEPOINT per_run")
             try:
                 _write_run(conn, slug, run_id, record, state_root=slug_dir.parent)
-            except ValueError:
+            except (ValueError, sqlite3.IntegrityError):
                 # §9 / Z96: one run's data refusals, never a code defect. Every bind value
                 # goes through ``_text``/``_real``/``_sqlite_int``/``_float``, which raise
-                # this one class for *data* damage — including a value SQLite itself would
-                # refuse to bind (it raises ``ProgrammingError``, which is deliberately left
-                # to escape so a wrong statement or placeholder count is never mistaken for
-                # damaged evidence, Z94's rule).
+                # the one ``ValueError`` class for *data* damage.
+                #
+                # Z106(b): ``sqlite3.IntegrityError`` joins it — a constraint the record
+                # violates but ``load`` cannot refuse, most visibly two stages of one name,
+                # which Z95's entry validation accepts because it validates each entry's
+                # shape rather than their uniqueness. It is a constraint/data class that
+                # boundary validation cannot prevent every instance of, so one such run is
+                # one ``unreadable`` with its rows intact instead of an aborted sync.
+                # ``sqlite3.ProgrammingError`` (and every other class) is deliberately left
+                # to escape: a wrong statement or placeholder count raises exactly it, and a
+                # code defect must never be reported as damaged evidence (Z94/Z97).
                 conn.execute("ROLLBACK TO per_run")
                 result = _bump(result, unreadable=1)
             else:
@@ -1360,16 +1418,21 @@ def _gate_details(
     """The failing gate per run: a ``gate_outcomes`` row whose ``status`` is not ``passed``.
 
     A red gate beats a failing stage (§3.2's rank-1 ``gate-red`` rationale: "the gate verdict
-    is the more actionable fact", Z105(e)). When a run has several, the smallest key wins and
-    ``(key, tree, at)`` ascending makes even that choice deterministic — ``at`` is in the
-    primary key, so one key can legitimately have two rows.
+    is the more actionable fact", Z105(e)). When a run has several, the smallest key wins,
+    then the smallest ``tree``, then the smallest ``at``, and a ``(key, tree, at)`` tie breaks
+    on the smallest ``ordinal`` — the row recorded first (Z106(c)). ``ordinal`` is the final
+    term because it is the only column that identifies the row: the identity is
+    ``(repo_slug, run_id, ordinal)``, so ``key``/``tree``/``at`` are ordinary columns and a
+    multi-command gate group legitimately repeats them (§5). The order is total, so which of
+    two identical-looking red gates is named is guaranteed by the SQL rather than left to
+    whatever order the sorter emitted.
     """
     rows = conn.execute(
         "SELECT g.repo_slug, g.run_id, g.key, g.status"
         " FROM gate_outcomes AS g"
         " JOIN runs AS r ON r.repo_slug = g.repo_slug AND r.run_id = g.run_id"
         f" WHERE {where} AND g.status <> ?"
-        " ORDER BY g.key ASC, g.tree ASC, g.at ASC",
+        " ORDER BY g.key ASC, g.tree ASC, g.at ASC, g.ordinal ASC",
         [*params, PASSED],
     ).fetchall()
     found: dict[tuple[str, str], FailureDetail] = {}

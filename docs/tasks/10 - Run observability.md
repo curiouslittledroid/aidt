@@ -218,7 +218,7 @@ Two citation traps, worth stating once:
     stage/gate detail and filters, the inclusive date bounds, and the deterministic ordering.
     Implement them; do not re-decide one locally.
 
-- [ ] **OB2.1a. Fix the `gate_outcomes` identity so a multi-command gate group can be indexed** (docs/specs/run-observability.md §4, §5, §9, docs/specs/08-decisions.md §17)
+- [x] **OB2.1a. Fix the `gate_outcomes` identity so a multi-command gate group can be indexed** (docs/specs/run-observability.md §4, §5, §9, docs/specs/08-decisions.md §17)
   - Done when: `gate_outcomes`'s primary key is `(repo_slug, run_id, ordinal)` — `ordinal`
     being the outcome's 0-based position in the run's append-ordered `gate_outcomes` list and
     the column immediately after `run_id` — with `key`, `tree` and `at` kept as ordinary
