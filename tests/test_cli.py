@@ -4575,14 +4575,21 @@ def test_property_the_views_render_the_shipped_query_functions(
 def test_runs_help_and_unknown_action_name_the_observability_actions(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Requirement 1: the flat command advertises both actions and diagnoses unknown ones."""
-    help_result = runner.invoke(app, ["runs", "--help"])
-    assert help_result.exit_code == 0, help_result.output
-    assert "list | show | resume | summary | stats" in help_result.stdout
-    assert "--by" in help_result.stdout
-    assert "--metric" in help_result.stdout
-    assert "--since" in help_result.stdout
-    assert "--until" in help_result.stdout
+    """Requirement 1: the flat command advertises both actions and diagnoses unknown ones.
+
+    The help is read through :func:`_plain_help`, never raw: Typer forces its rich console
+    into terminal mode when it sees ``GITHUB_ACTIONS``/``FORCE_COLOR`` (``rich_utils``), and
+    painted output splits an option spelling across escapes
+    (``\x1b[1m-\x1b[0m\x1b[1m-by``), so a raw ``"--by" in stdout`` assertion passes on a
+    laptop and fails in CI (PR #292's check).
+    """
+    help_text = _plain_help(["runs"])
+    assert "list | show | resume | summary | stats" in help_text
+    assert "--by" in help_text
+    assert "--metric" in help_text
+    assert "--since" in help_text
+    assert "--until" in help_text
+    assert "--json" in help_text
 
     _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
     unknown = _invoke(alpha, "nonsense")
