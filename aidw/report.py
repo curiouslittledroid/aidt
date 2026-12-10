@@ -9,6 +9,13 @@ The two run-outcome renderers (:func:`outcome_line`, :func:`final_status_line`) 
 the same reason: docs/specs/run-observability.md §3.3 requires **one** formatter for every
 surface that prints a classified run, so ``aidw runs list``/``show``, each workflow's final
 status line and the later OB3 views cannot word the same outcome differently (Z88(a)).
+
+So do the two run-observability text views, :func:`summary_lines` and :func:`stats_lines`
+(10-OB3.1, docs/specs/run-observability.md §6.2, §7, §7.1): they render the query functions'
+frozen containers and own the whole text form — column selection, labels and number
+formatting — so a CLI, a TUI and an HTTP view print the same thing from the same
+structure (Z105(b), Z107(c)). Rounding here is *presentation only*: the stored aggregates
+are never re-rounded into each other (Z105(iii)).
 """
 
 from __future__ import annotations
@@ -17,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from aidw.cost import is_unpriced, total_tokens
+from aidw.observability import StatGroup, StatsView, SummaryView
 from aidw.outcome import Outcome, classify_run
 from aidw.state import (
     PLANNED,
@@ -27,6 +35,21 @@ from aidw.state import (
     RunState,
     StageRecord,
 )
+
+#: §7's three aggregations, keyed by the `aidw runs stats --by` value (§6.2). The value is
+#: the ``StatsView`` field it renders, so the selection is a *lookup* and never a branch on
+#: the CLI's spelling. One vocabulary for the CLI's validation and this renderer.
+STATS_GROUPINGS: dict[str, str] = {
+    "model": "by_model",
+    "day": "by_day",
+    "workflow": "by_workflow",
+}
+
+#: §7's metrics in the order `--metric all` prints them; `--metric` selects columns only.
+STATS_METRICS: tuple[str, ...] = ("cost", "tokens", "duration")
+
+#: The value of `--metric` that means "every column" (§6.2's default).
+STATS_METRIC_ALL = "all"
 
 #: Field order for the one-line usage summary.
 _USAGE_FIELDS = (
@@ -233,3 +256,95 @@ def print_stage(
 ) -> None:
     for line in stage_lines(record, repo_root=repo_root, prefix=prefix):
         print(line)
+
+
+# --------------------------------------------------------------------------- #
+# The run-observability text views (10-OB3.1, run-observability §6.2/§7/§7.1)
+# --------------------------------------------------------------------------- #
+
+
+def _selected_metrics(metric: str) -> tuple[str, ...]:
+    """The columns one `--metric` selection prints.
+
+    ``all`` is every column in :data:`STATS_METRICS`' order; anything else is that one
+    column. An unknown value is a programming error here because the CLI validates it
+    before rendering (Z107(a)) — failing closed beats silently printing nothing.
+    """
+    if metric == STATS_METRIC_ALL:
+        return STATS_METRICS
+    if metric not in STATS_METRICS:
+        expected = " | ".join((*STATS_METRICS, STATS_METRIC_ALL))
+        raise ValueError(f"unknown metric: {metric} (expected {expected})")
+    return (metric,)
+
+
+def _metric_cell(group: StatGroup, name: str) -> str:
+    """One metric column of one stat group: ``cost=$0.1500``, ``tokens=18``.
+
+    Formatting is presentation and stays here: cost to four decimals (the `usage_line`
+    convention) and duration as ``%g`` seconds. The stored aggregate is passed through
+    untouched — re-rounding it in order to sum it again is what corrupted five
+    ``0.0000003`` stage costs into ``0.000002`` (Z105(iii)).
+    """
+    if name == "cost":
+        return f"cost=${group.cost_usd:.4f}"
+    if name == "tokens":
+        return f"tokens={group.total_tokens}"
+    return f"duration={group.duration_seconds:g}s"
+
+
+def stats_lines(view: StatsView, *, by: str, metric: str = STATS_METRIC_ALL) -> list[str]:
+    """The ``aidw runs stats`` text for one `--by` grouping and `--metric` selection (§7).
+
+    ``by``/``metric`` select the **rendering only**: ``view`` already carries all three
+    groupings and every metric (§7.1, Z107(c)), so nothing here queries or re-derives. The
+    header names the grouping, then one line per group in the structure's own order
+    (ascending by key, Z105(g)) with only the selected columns. An empty grouping prints
+    ``none`` rather than an empty table, so a filtered-to-nothing window is legible.
+
+    Pure: the frozen view in, lines out — no I/O, no mutation, deterministic.
+    """
+    if by not in STATS_GROUPINGS:
+        expected = " | ".join(STATS_GROUPINGS)
+        raise ValueError(f"unknown grouping: {by} (expected {expected})")
+    columns = _selected_metrics(metric)
+    groups = getattr(view, STATS_GROUPINGS[by])
+    lines = [f"by {by}"]
+    if not groups:
+        lines.append("  none")
+        return lines
+    for group in groups:
+        cells = "  ".join(_metric_cell(group, name) for name in columns)
+        lines.append(f"  {group.key}  {cells}")
+    return lines
+
+
+def summary_lines(view: SummaryView) -> list[str]:
+    """The ``aidw runs summary`` text: today's picture and the week's failures (§6.2, AC-1).
+
+    Every line is derived from the frozen :class:`SummaryView` alone, so the renderer
+    cannot disagree with the query (§7.1) and ``--json``/the TUI/HTTP consumers see the
+    same numbers (Z107(h)). The failure rows are printed through :func:`outcome_line`, the
+    one §3.3 formatter, so ``summary`` words an outcome exactly as ``runs list`` does.
+
+    Pure: the view in, lines out — no I/O, no mutation, deterministic.
+    """
+    counts = " ".join(
+        f"{count.outcome}={count.count}" for count in view.outcome_counts
+    )
+    lines = [
+        f"today {view.today}",
+        f"outcomes: {counts or 'none'}",
+        f"cost: ${view.cost_usd_today:.4f}",
+        f"active runs: {len(view.active_runs)}",
+    ]
+    lines.extend(
+        f"  {run.repo_slug}  {run.run_id}  {run.workflow}" for run in view.active_runs
+    )
+    lines.append(f"recent failures: {len(view.recent_failures)}")
+    lines.extend(
+        f"  {failure.repo_slug}  {failure.run_id}  "
+        f"{outcome_line(Outcome(failure.outcome, failure.reason))}"
+        for failure in view.recent_failures
+    )
+    return lines

@@ -259,7 +259,7 @@ Two citation traps, worth stating once:
 
 ## Epic OB3: CLI views
 
-- [ ] **OB3.1. Ship `aidw runs summary` and `stats`** (docs/specs/06-configuration.md §14)
+- [x] **OB3.1. Ship `aidw runs summary` and `stats`** (docs/specs/06-configuration.md §14)
   - Done when: `aidw runs summary` prints the summary and exits 0 (on an empty root the
     literal `no runs` line `runs list` prints); `aidw runs stats --by
     model|day|workflow --metric cost|tokens|duration|all --since/--until --repo --json`

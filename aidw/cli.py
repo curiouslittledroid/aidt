@@ -16,7 +16,7 @@ import os
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import typer
 from typer.core import TyperGroup
@@ -26,7 +26,9 @@ from aidw import (
     git,
     inventory,
     lock as lock_mod,
+    observability,
     pi as pi_mod,
+    report,
     runner as runner_mod,
     state as state_mod,
 )
@@ -92,6 +94,9 @@ from aidw.workflows import implement as implement_workflow
 from aidw.workflows import preflight as preflight_workflow
 from aidw.workflows import prompt as prompt_workflow
 from aidw.workflows import review as review_workflow
+
+if TYPE_CHECKING:  # `_view_connection`'s return type only; the type stays out of the CLI
+    import sqlite3
 
 # Exit codes (docs/specs/06-configuration.md §14).
 EXIT_OK = 0
@@ -219,6 +224,34 @@ def subcommand_position(
     return None
 
 
+def corrected_placement_message(
+    spelling: str,
+    *,
+    token: str,
+    value: Optional[str],
+    command_tokens: Sequence[str],
+) -> str:
+    """The exit-2 text for a global option given *after* the subcommand (X3.2 req 1).
+
+    One formatter for the two sites that must say the same thing: the pre-dispatch
+    misplaced-global guard, and ``runs`` itself, which declares ``--repo`` as ``stats``'s
+    slug filter and therefore owns the non-``stats`` diagnosis the guard can no longer make
+    (docs/specs/run-observability.md §6.2, §17 Z107(b)). ``value=None`` keeps the
+    documented metavar (``<path>``) so the correction stays copyable; ``command_tokens``
+    are the subcommand and everything that trails it. Pure.
+    """
+    option, _name, _inline = global_option_form(spelling)
+    flag = [spelling]
+    if option is not None and option.takes_value:
+        flag.append(value if value is not None else (option.metavar or "<value>"))
+    corrected = ["aidw", *flag, *command_tokens]
+    return (
+        f"No such option: {token}. `{spelling}` is a global option of design "
+        "§14's `# global` block, so it goes before the subcommand:\n"
+        f"  {' '.join(corrected)}"
+    )
+
+
 def misplaced_global_option(
     argv: Sequence[str], accepted: Mapping[str, Mapping[str, bool]]
 ) -> Optional[str]:
@@ -247,25 +280,23 @@ def misplaced_global_option(
             return None
         option, spelling, inline = global_option_form(token)
         if option is not None and spelling is not None and spelling not in declared:
-            flag: list[str] = [spelling]
             end = index + 1
+            value: Optional[str] = None
             if option.takes_value:
                 # `--repo <path>` and `--repo=<path>` become the one corrected form; a
                 # missing value keeps the documented metavar so the hint stays copyable.
                 if inline is not None:
-                    flag.append(inline)
+                    value = inline
                 elif end < len(argv) and not argv[end].startswith("-"):
-                    flag.append(argv[end])
+                    value = argv[end]
                     end += 1
-                else:
-                    flag.append(option.metavar or "<value>")
             # The corrected invocation: the global flag (with its value) before the
             # subcommand, the subcommand and its own arguments in their original order.
-            corrected = ["aidw", *flag, *argv[subcommand_index:index], *argv[end:]]
-            return (
-                f"No such option: {token}. `{spelling}` is a global option of design "
-                "§14's `# global` block, so it goes before the subcommand:\n"
-                f"  {' '.join(corrected)}"
+            return corrected_placement_message(
+                spelling,
+                token=token,
+                value=value,
+                command_tokens=[*argv[subcommand_index:index], *argv[end:]],
             )
         # A declared option consumes its value, which must not be read as a flag.
         index += 2 if declared.get(token) and "=" not in token else 1
@@ -309,6 +340,12 @@ class GlobalOptionsGroup(TyperGroup):
         **extra: object,
     ) -> object:
         argv = list(sys.argv[1:] if args is None else args)
+        # The argv Click is about to parse is the evidence `runs`'s body-level `--repo`
+        # refusal (Z107(b)) rebuilds its copyable correction from: the guard below exempts
+        # `runs`'s declared spellings, so that diagnosis happens after dispatch, in the
+        # command body, where no other copy of the typed tokens exists (review follow-up
+        # #298).
+        _state["argv"] = argv
         accepted = {
             name: _declared_options(command) for name, command in self.commands.items()
         }
@@ -1708,21 +1745,217 @@ def _run_outcome(record: state_mod.RunState, state_root: Path) -> Outcome:
     return classify_run(record, lock_held=lock_held)
 
 
+#: `aidw runs`'s actions. `summary`/`stats` are the run-observability views OB3.1 ships;
+#: they are flat on this command (the `gate` precedent) rather than a sub-app, so
+#: `GlobalOptionsGroup`'s top-level-only option map needs no rework (§6.2, Z107(a)).
+RUNS_VIEW_ACTIONS: tuple[str, ...] = ("summary", "stats")
+
+#: `aidw runs stats --by`'s vocabulary — the keys of :data:`aidw.report.STATS_GROUPINGS`,
+#: which is also the renderer's lookup, so the two cannot spell a grouping differently.
+RUNS_STATS_GROUPINGS: tuple[str, ...] = tuple(report.STATS_GROUPINGS)
+
+#: `aidw runs stats --metric`'s vocabulary: the three metrics plus the `all` column set.
+RUNS_STATS_METRICS: tuple[str, ...] = (*report.STATS_METRICS, report.STATS_METRIC_ALL)
+
+
+def _runs_refused_command_tokens(action: str, run_id: Optional[str]) -> list[str]:
+    """The `command_tokens` for :func:`_runs_refuse_repo`, from the argv the group parsed.
+
+    The same shape :func:`misplaced_global_option` builds for the guard: the subcommand
+    and every trailing token the operator typed, minus the misplaced `--repo` and its
+    value — so a copyable correction keeps `--json`/`--by`/… instead of silently dropping
+    them (review follow-up #298). The walk is the guard's own (a declared option consumes
+    its value; `--repo` is declared here, so it is found *before* the skip line), over the
+    argv :class:`GlobalOptionsGroup` stashed, the exact tokens Click dispatched on. A
+    direct callback invocation outside the group has no stash and falls back to the
+    subcommand and its positional alone: still correct, just less helpful.
+    """
+    fallback = ["runs", action, *([run_id] if run_id else [])]
+    argv = _state.get("argv")
+    if not isinstance(argv, list):
+        return fallback
+    position = subcommand_position(argv, ("runs",))
+    if position is None:
+        return fallback
+    start, _subcommand = position
+    declared = _declared_options(typer.main.get_command(app).commands["runs"])
+    index = start + 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            return fallback
+        option, spelling, inline = global_option_form(token)
+        if option is not None and spelling == "--repo":
+            # The offending flag and its value are excised together, as the guard does;
+            # `--repo=<slug>` is one token, so there is no second token to skip.
+            end = index + 1
+            if inline is None and end < len(argv) and not argv[end].startswith("-"):
+                end += 1
+            return [*argv[start:index], *argv[end:]]
+        # A declared option consumes its value, which must not be read as the flag.
+        index += 2 if declared.get(token) and "=" not in token else 1
+    return fallback
+
+
+def _runs_refuse_repo(action: str, run_id: Optional[str]) -> None:
+    """`runs`'s own exit-2 diagnosis for a `--repo` on a non-`stats` action (Z107(b)).
+
+    `runs` now *declares* `--repo` as `stats`'s slug filter, and the pre-dispatch guard
+    exempts a command's declared options — so the token never reaches
+    :func:`misplaced_global_option` and the command owns the diagnosis. The text is that
+    function's own, from the one formatter, so the two sites cannot drift; the command
+    tokens are the guard's own shape too — the subcommand and every trailing token the
+    operator typed, minus the misplaced flag and its value (#298) — while the metavar is
+    kept and the slug is not echoed as a path, because a slug is exactly what the global
+    spelling would misread here.
+    """
+    typer.echo(
+        corrected_placement_message(
+            "--repo",
+            token="--repo",
+            value=None,
+            command_tokens=_runs_refused_command_tokens(action, run_id),
+        ),
+        err=True,
+    )
+    raise typer.Exit(EXIT_USAGE)
+
+
+def _runs_stats_selection(by: Optional[str], metric: str) -> str:
+    """Validate `stats`'s two presentation selectors, returning the grouping (Z107(a)).
+
+    Checked here, in the body, rather than by a Typer ``Choice``: `--by`/`--metric` are
+    declared on the shared `runs` command, so a parse-time constraint would fail bare
+    `runs`, `list`, `show`, `resume` and `summary` before the action branch runs. An
+    invalid or absent selector is §14's usage error (exit 2) with a message naming the
+    vocabulary, never a traceback.
+    """
+    if by is None:
+        typer.echo(
+            f"`runs stats` requires --by {' | '.join(RUNS_STATS_GROUPINGS)}", err=True
+        )
+        raise typer.Exit(EXIT_USAGE)
+    if by not in RUNS_STATS_GROUPINGS:
+        typer.echo(
+            f"invalid --by: {by} (expected {' | '.join(RUNS_STATS_GROUPINGS)})",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+    if metric not in RUNS_STATS_METRICS:
+        typer.echo(
+            f"invalid --metric: {metric} (expected {' | '.join(RUNS_STATS_METRICS)})",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+    return by
+
+
+def _view_connection(base: Path) -> sqlite3.Connection:
+    """The read connection `summary`/`stats` render from, after the lazy sync (§9).
+
+    The sync runs iff the index is missing or stale — :func:`aidw.observability.is_stale`
+    is §4.1's mtime rule as one pure read — over the **whole-root base**
+    (``WorkspacePaths.state_root.parent``), never the slugged root (Z92(b), Z107(d)).
+
+    Both failure notes are stderr and change neither stdout nor ``--json``:
+
+    * a peer holding the sync lock past the bounded wait means *read*, not fail: the DB is
+      opened read-only and the numbers may lag that peer's sync (§9, Z107(e));
+    * a sync that skipped damaged runs names the count, so an aggregate excluding them is
+      never silent (§9, Z107(f)).
+
+    The connection is read-only in every case: :func:`aidw.observability.open_db` is the
+    write path — it replaces a corrupt file whole — and must not run under a peer's sync
+    lock, nor on a plain read (§7.1, Z105(a)). A DB that cannot be opened at all is the one
+    condition §9 exits 1 for.
+    """
+    lagging = False
+    try:
+        if observability.is_stale(base):
+            # The module constant is read at call time so a test can bound the wait; the
+            # production value is the one §4/Z93(d) fixes.
+            result = observability.sync(
+                base, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
+            )
+            if result.unreadable:
+                typer.echo(
+                    f"note: {result.unreadable} run(s) could not be read and are left "
+                    "out of the index",
+                    err=True,
+                )
+    except observability.SyncLockTimeout:
+        # A peer is mid-sync: the designed reader path is to read the WAL snapshot, not to
+        # rebuild behind a lock this process does not hold (§9, Z107(e)). The note is
+        # printed only once the read actually succeeds, so it never promises numbers that
+        # do not exist.
+        lagging = True
+    try:
+        conn = observability.open_db_readonly(base)
+    except observability.IndexUnavailable as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(EXIT_STAGE_FAILURE)
+    if lagging:
+        typer.echo(
+            "note: another sync holds the index lock; showing the last synced numbers, "
+            "which may lag it",
+            err=True,
+        )
+    return conn
+
+
 @_command()
 def runs(
-    action: str = typer.Argument("list", help="list | show | resume"),
+    action: str = typer.Argument(
+        "list", help="list | show | resume | summary | stats"
+    ),
     run_id: Optional[str] = typer.Argument(None, help="Run id for `show`/`resume`."),
+    by: Optional[str] = typer.Option(
+        None,
+        "--by",
+        help=f"`stats` grouping: {' | '.join(RUNS_STATS_GROUPINGS)} (required).",
+    ),
+    metric: str = typer.Option(
+        report.STATS_METRIC_ALL,
+        "--metric",
+        help=f"`stats` columns: {' | '.join(RUNS_STATS_METRICS)}.",
+    ),
+    since: Optional[str] = typer.Option(
+        None, "--since", help="`stats`: inclusive UTC start date (YYYY-MM-DD)."
+    ),
+    until: Optional[str] = typer.Option(
+        None, "--until", help="`stats`: inclusive UTC end date (YYYY-MM-DD)."
+    ),
+    repo_slug: Optional[str] = typer.Option(
+        None, "--repo", help="`stats`: select one repo slug (not a path)."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="`stats`: emit one JSON object instead of text."
+    ),
 ) -> None:
-    """List, inspect, or resume workflow runs.
+    """List, inspect, resume, or aggregate workflow runs.
 
     A run id is ``<utc-stamp>-<label>-<workflow>`` (docs/specs/01-overview.md §2, docs/specs/06-configuration.md §14): the UTC stamp comes
     first so a directory listing sorts chronologically, the label is the task id (for
     example ``03-E4.1``) or ``pr-<n>``, and the workflow trails it so sibling runs of one
     task — ``...-03-E4.1-prompt`` and ``...-03-E4.1-implement`` — are distinguishable
     without opening each ``state.json``.
+
+    ``summary`` renders today's picture and ``stats`` the by-model/by-day/by-workflow
+    aggregations of docs/specs/run-observability.md §6.2/§7 — both from the derived index,
+    synced lazily first when it is missing or stale (§4.1, Z107(d)). `stats`'s options are
+    declared here on the shared command (the `gate` precedent) and checked per action in
+    the body, so bare ``runs`` and the other actions parse unchanged (Z107(a)).
     """
     repo, _aidt, workspace = _roots()
     runs_root = workspace.state_root / "runs"
+
+    # Z107(b): `--repo` on this command is `stats`'s slug filter (a redeclaration of the
+    # global spelling, like `exec`'s `--retry-transient`). Every other action still leaves
+    # the token an exit-2 usage error naming the global placement — and because the
+    # pre-dispatch guard exempts a command's declared options, this command is where that
+    # diagnosis now has to be made.
+    if repo_slug is not None and action != "stats":
+        _runs_refuse_repo(action, run_id)
 
     if action == "list":
         states = state_mod.list_runs(runs_root)
@@ -1803,8 +2036,116 @@ def runs(
         )
         raise typer.Exit(EXIT_USAGE)
 
-    typer.echo(f"unknown action: {action} (expected list | show | resume)", err=True)
+    if action in RUNS_VIEW_ACTIONS:
+        if action == "summary":
+            # Z107(h): `summary` is text-only in OB3; `--json` is `stats`'s (and, in
+            # OB3.2, `failures`/`list`/`show`'s). Refusing beats silently ignoring a
+            # flag a script might be relying on.
+            if json_output:
+                typer.echo(
+                    "`runs summary` is text-only; use `runs stats --json` for a JSON "
+                    "view",
+                    err=True,
+                )
+                raise typer.Exit(EXIT_USAGE)
+            _print_summary(workspace.state_root.parent)
+            return
+
+        grouping = _runs_stats_selection(by, metric)
+        _print_stats(
+            workspace.state_root.parent,
+            by=grouping,
+            metric=metric,
+            since=since,
+            until=until,
+            repo=repo_slug,
+            json_output=json_output,
+        )
+        return
+
+    typer.echo(
+        f"unknown action: {action} (expected list | show | resume | summary | stats)",
+        err=True,
+    )
     raise typer.Exit(EXIT_USAGE)
+
+
+def _exit_unreadable(error: observability.IndexUnavailable) -> None:
+    """§9's exit-1 refusal for an index that cannot be read (Z107(e), Z108(b)).
+
+    One site for both views, the ``corrected_placement_message`` precedent (Z108(f)): the
+    probe's refusals and :func:`aidw.observability.read_guard`'s render-time ones reach the
+    operator as the same message and the same exit code, and the two views cannot drift.
+    """
+    typer.echo(str(error), err=True)
+    raise typer.Exit(EXIT_STAGE_FAILURE)
+
+
+def _print_summary(base: Path) -> None:
+    """`aidw runs summary`: today's picture, or the literal ``no runs`` (§6.2, AC-1).
+
+    "Empty root" is Z107(g)'s *zero indexed runs* — :func:`aidw.observability.run_count` —
+    not an empty :class:`SummaryView`: a root whose runs are all older than seven days has
+    an empty today-picture and must print it, not ``no runs``. The literal line is
+    `runs list`'s own string and the exit stays 0.
+    """
+    conn = _view_connection(base)
+    try:
+        with observability.read_guard(base):
+            if observability.run_count(conn) == 0:
+                typer.echo("no runs")
+                return
+            for line in report.summary_lines(observability.summary(conn)):
+                typer.echo(line)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
+    finally:
+        conn.close()
+
+
+def _print_stats(
+    base: Path,
+    *,
+    by: str,
+    metric: str,
+    since: Optional[str],
+    until: Optional[str],
+    repo: Optional[str],
+    json_output: bool,
+) -> None:
+    """`aidw runs stats`: the selected text table, or the **full** view as JSON (§7.1).
+
+    ``--json`` is :meth:`StatsView.to_dict` whole — all three groupings, every metric —
+    whatever ``--by``/``--metric`` select, so two invocations differing only in those flags
+    emit identical bytes (Z107(c), AC-2). ``--by``/``--metric`` therefore choose the text
+    rendering only, and the JSON has one shape a script can parse.
+
+    ``since``/``until`` are normalized inside :func:`aidw.observability.stats`, whose
+    ``ValueError`` for a malformed date is §14's usage error: caught here so a bad bound is
+    exit 2, never a traceback.
+    """
+    conn = _view_connection(base)
+    try:
+        with observability.read_guard(base):
+            try:
+                view = observability.stats(conn, since=since, until=until, repo=repo)
+            except ValueError as error:
+                typer.echo(str(error), err=True)
+                raise typer.Exit(EXIT_USAGE)
+            if json_output:
+                typer.echo(json.dumps(view.to_dict()))
+                return
+            if observability.run_count(conn) == 0:
+                # Z107(g)'s one empty-root vocabulary: the text form says `no runs` exactly
+                # as `runs list` and `runs summary` do. `--json` above keeps its shape.
+                typer.echo("no runs")
+                return
+            for line in report.stats_lines(view, by=by, metric=metric):
+                typer.echo(line)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
+    finally:
+        conn.close()
 
 
 @_command(

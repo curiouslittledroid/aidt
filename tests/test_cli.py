@@ -1,20 +1,32 @@
-"""Phase 0 tests for the AIDW CLI surface, plus E1.4 run-location tests."""
+"""Phase 0 tests for the AIDW CLI surface, plus E1.4 run-location tests.
+
+The last section is the 10-OB3.1 `runs summary`/`runs stats` surface: its text views,
+its `--json` shape, the per-action option validity and the §4.1/§9 lazy sync
+(docs/specs/run-observability.md §6.2, §7, §7.1, §9, §11 AC-1/AC-2/AC-5, §17 Z107).
+"""
 
 from __future__ import annotations
 
+import dataclasses
+import fcntl
 import json
+import os
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
+import time
 from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from typer.testing import CliRunner
 
-from aidw import __version__, github, inventory, lock
+from aidw import __version__, github, inventory, lock, report
+from aidw import observability as obs
 from aidw.config import ERROR, Issue
 from aidw import state as state_mod
 from aidw.chain_registry import ChainDefinition, ChainFieldError, ChainInput
@@ -3416,3 +3428,1265 @@ def test_property_the_misplacement_rule_is_pure_and_leaves_good_argv_alone() -> 
         # Every other token keeps its order behind the subcommand (a consumed `--repo`
         # value is re-emitted next to its flag, which is still that order).
         assert [token for token in corrected if token in tail] == tail
+
+
+# --------------------------------------------------------------------------- #
+# 10-OB3.1: `aidw runs summary` and `aidw runs stats`
+# (docs/specs/run-observability.md §6.2, §7, §7.1, §9, §11 AC-1/AC-2/AC-5, §17 Z107)
+# --------------------------------------------------------------------------- #
+
+#: Two exactly-representable stage costs (binary fractions), so every aggregate below is
+#: hand-checkable *and* independent of SQLite's summation order: no float noise is asserted
+#: away and the JSON comparison is exact.
+OPUS = "anthropic/claude-opus-4.5"
+HAIKU = "anthropic/claude-haiku-4.5"
+
+
+def _utc_day(offset: int = 0) -> str:
+    """The UTC calendar date ``offset`` days from now — the day `summary` answers for."""
+    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+def _view_stage(
+    name: str,
+    *,
+    model: str,
+    cost: float,
+    tokens: int,
+    duration: float,
+    day: str,
+) -> state_mod.StageRecord:
+    """One stage with hand-set usage: ``cost``/``tokens``/``duration`` are the only inputs
+    §4.1's derived totals and §7's aggregations read."""
+    return state_mod.StageRecord(
+        name=name,
+        agent="implementer",
+        model=model,
+        status=state_mod.SUCCEEDED,
+        exit_code=0,
+        stop_reason="stop",
+        attempts=1,
+        started_at=f"{day}T09:00:00Z",
+        ended_at=f"{day}T09:00:10Z",
+        duration_seconds=duration,
+        usage={
+            "input_tokens": tokens,
+            "output_tokens": 0,
+            "cost_usd": cost,
+            "total_tokens": tokens,
+        },
+    )
+
+
+def _red_gate() -> state_mod.GateOutcome:
+    """A non-`passed` gate outcome — §3.2's rank-1 `gate-red`."""
+    return state_mod.GateOutcome(
+        key="suite",
+        command=["uv", "run", "--frozen", "pytest"],
+        tree="tree-ob31",
+        status=state_mod.GATE_FAILED,
+        stage="record",
+        at="2026-12-08T09:30:00Z",
+        exit_code=1,
+    )
+
+
+def _seed_run(
+    repo: Path,
+    *,
+    label: str,
+    workflow: str,
+    created_at: str,
+    stages: Sequence[state_mod.StageRecord] = (),
+    status: str = state_mod.SUCCEEDED,
+    gate_outcomes: Sequence[state_mod.GateOutcome] = (),
+) -> state_mod.RunState:
+    """Publish one run the way a workflow does: `<base>/<slug>/runs/<run-id>/state.json`.
+
+    ``create_run``/``save`` are the real writers, so the bytes `sync` parses are the bytes a
+    workflow publishes (§9.1's layout, §2's "no new data capture").
+    """
+    runs_root = _runs_root(repo)
+    record = state_mod.create_run(runs_root, repo, workflow, label=label, branch=label)
+    record = dataclasses.replace(
+        record,
+        created_at=created_at,
+        status=status,
+        stages=list(stages),
+        gate_outcomes=list(gate_outcomes),
+    )
+    state_mod.save(runs_root / record.run_id, record)
+    return record
+
+
+def _seed_view_tree(
+    tmp_path: Path, monkeypatch
+) -> tuple[Path, Path, Path, dict[str, state_mod.RunState]]:
+    """Two repos in one state root, four runs across three days and two models.
+
+    ``alpha`` has a succeeded ``implement`` run today (opus 0.125 + haiku 0.0625) and a
+    ``fix`` run two days ago (haiku 0.0625); ``beta`` has a gate-red ``review`` run today
+    (opus 0.25) and an ``implement`` run ten days ago (opus 0.5), outside the seven-day
+    recent-failure window. Every number the tests assert is a sum of those five figures.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    beta = _view_repo(tmp_path / "beta")
+    today, two_days, ten_days = _utc_day(0), _utc_day(-2), _utc_day(-10)
+    runs = {
+        "a1": _seed_run(
+            alpha,
+            label="10-OB3.1-a1",
+            workflow="implement",
+            created_at=f"{today}T09:00:00Z",
+            stages=[
+                _view_stage(
+                    "impliment-task", model=OPUS, cost=0.125, tokens=100, duration=10.0, day=today
+                ),
+                _view_stage(
+                    "test", model=HAIKU, cost=0.0625, tokens=20, duration=5.0, day=today
+                ),
+            ],
+        ),
+        "b1": _seed_run(
+            beta,
+            label="10-OB3.1-b1",
+            workflow="review",
+            created_at=f"{today}T10:00:00Z",
+            status=state_mod.FAILED,
+            stages=[
+                _view_stage(
+                    "task-reviewer", model=OPUS, cost=0.25, tokens=300, duration=30.0, day=today
+                )
+            ],
+            gate_outcomes=[_red_gate()],
+        ),
+        "a2": _seed_run(
+            alpha,
+            label="10-OB3.1-a2",
+            workflow="fix",
+            created_at=f"{two_days}T09:00:00Z",
+            stages=[
+                _view_stage("fixer", model=HAIKU, cost=0.0625, tokens=50, duration=7.0, day=two_days)
+            ],
+        ),
+        "b2": _seed_run(
+            beta,
+            label="10-OB3.1-b2",
+            workflow="implement",
+            created_at=f"{ten_days}T09:00:00Z",
+            stages=[
+                _view_stage(
+                    "impliment-task", model=OPUS, cost=0.5, tokens=700, duration=70.0, day=ten_days
+                )
+            ],
+        ),
+    }
+    return tmp_path / "state", alpha, beta, runs
+
+
+def _view_repo(path: Path) -> Path:
+    """``_init_repo`` and hand the path back: ``_init_repo`` returns ``None``."""
+    _init_repo(path)
+    return path
+
+
+def _invoke(repo: Path, *argv: str):
+    """``aidw --repo <repo> runs <argv...>`` — the one invocation form every case uses."""
+    return runner.invoke(app, ["--repo", str(repo), "runs", *argv])
+
+
+def _last_sync(base: Path) -> str | None:
+    """The index's stored ``meta.last_sync_at`` (the stamp the mtime rule compares to)."""
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_LAST_SYNC_AT,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else str(row[0])
+
+
+def _state_json_bytes(base: Path) -> dict[Path, bytes]:
+    """Every recorded ``state.json`` byte under the base — the AC-5 write detector."""
+    return {path: path.read_bytes() for path in sorted(base.glob("*/runs/*/state.json"))}
+
+
+def test_runs_summary_prints_todays_picture(tmp_path: Path, monkeypatch) -> None:
+    """AC-1: today's outcome counts, active runs, the week's failures and today's cost.
+
+    Hand-calculated from the seed: today holds a succeeded ``implement`` (0.1875) and a
+    gate-red ``review`` (0.25), so the day's cost is 0.4375; the two-days-ago ``fix`` run
+    succeeded and is therefore not a recent failure, and the ten-days-ago run is outside
+    Z105(c)'s seven-day window as well as outside today.
+    """
+    _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, "summary")
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [
+        f"today {_utc_day(0)}",
+        "outcomes: failed=1 succeeded=1",
+        "cost: $0.4375",
+        "active runs: 0",
+        "recent failures: 1",
+        f"  beta  {runs['b1'].run_id}  failed (gate-red)",
+    ]
+
+
+def test_runs_summary_lists_a_live_run_as_active_never_as_a_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-4 through the view: `is_active` comes from the held worktree lock (§8).
+
+    The record is ``running``; with the lock held `sync` stores it active, and with the
+    lock released a later view sees the interruption instead — the same one fact `runs
+    list` reads, never a second reading. That second view's resync is forced by §4.1's
+    own mtime rule (the record's mtime bumped past the stored stamp), because the lock's
+    release writes no ``state.json`` byte — never by second-truncation luck (review
+    follow-up #299).
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    today = _utc_day(0)
+    state_root = _runs_root(alpha).parent
+
+    with lock.acquire(state_root, alpha):
+        live = _seed_run(
+            alpha,
+            label="10-OB3.1-live",
+            workflow="implement",
+            created_at=f"{today}T11:00:00Z",
+            status=state_mod.RUNNING,
+            stages=[_view_stage("x", model=OPUS, cost=0.125, tokens=10, duration=2.0, day=today)],
+        )
+        active = _invoke(alpha, "summary")
+
+    assert active.exit_code == 0, active.output
+    assert "active runs: 1" in active.stdout.splitlines()
+    assert f"  alpha  {live.run_id}  implement" in active.stdout
+    # A live run carries no reason, so it is never a recent failure (§7's Failures bullet).
+    assert "recent failures: 0" in active.stdout.splitlines()
+    assert "outcomes: running=1" in active.stdout.splitlines()
+
+    # The lock's release writes no `state.json` byte, so §4.1's mtime rule alone decides
+    # whether the second view resyncs — and the stored stamp is second-truncated
+    # (`utcnow_iso`), so a seed-then-sync that straddles a UTC-second boundary can leave
+    # the index "fresh" with the live `is_active` still cached and the assertion below
+    # flaky (review follow-up #299). Bump the record's own mtime just past the stored
+    # stamp, so the resync that re-probes the lock is the mtime rule's own decision.
+    stored = _last_sync(state_root.parent)
+    assert stored is not None
+    stamp_epoch = datetime.strptime(stored, obs.SYNC_STAMP_FORMAT).replace(
+        tzinfo=timezone.utc
+    ).timestamp()
+    state_json = state_root / "runs" / live.run_id / "state.json"
+    os.utime(state_json, (stamp_epoch + 1, stamp_epoch + 1))
+
+    # The lock is gone: the same record is an interruption, and it is now a failure row.
+    gone = _invoke(alpha, "summary")
+    assert gone.exit_code == 0, gone.output
+    assert "active runs: 0" in gone.stdout.splitlines()
+    assert "recent failures: 1" in gone.stdout.splitlines()
+    assert f"  alpha  {live.run_id}  interrupted (interrupted)" in gone.stdout
+
+
+def test_runs_stats_text_renders_the_selected_grouping_and_columns(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§7/§6.2: `--by` picks the grouping, `--metric` the columns, all hand-calculated.
+
+    The three groupings are §7's: by model summed over ``stages`` (haiku 0.0625+0.0625 =
+    0.125, opus 0.125+0.25+0.5 = 0.875), by day and by workflow summed over ``runs``
+    (today 0.1875+0.25 = 0.4375, implement 0.1875+0.5 = 0.6875).
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    today, two_days, ten_days = _utc_day(0), _utc_day(-2), _utc_day(-10)
+    cases = {
+        ("model", "all"): [
+            "by model",
+            f"  {HAIKU}  cost=$0.1250  tokens=70  duration=12s",
+            f"  {OPUS}  cost=$0.8750  tokens=1100  duration=110s",
+        ],
+        ("model", "cost"): [
+            "by model",
+            f"  {HAIKU}  cost=$0.1250",
+            f"  {OPUS}  cost=$0.8750",
+        ],
+        ("model", "tokens"): [
+            "by model",
+            f"  {HAIKU}  tokens=70",
+            f"  {OPUS}  tokens=1100",
+        ],
+        ("model", "duration"): [
+            "by model",
+            f"  {HAIKU}  duration=12s",
+            f"  {OPUS}  duration=110s",
+        ],
+        ("day", "all"): [
+            "by day",
+            f"  {ten_days}  cost=$0.5000  tokens=700  duration=70s",
+            f"  {two_days}  cost=$0.0625  tokens=50  duration=7s",
+            f"  {today}  cost=$0.4375  tokens=420  duration=45s",
+        ],
+        ("workflow", "all"): [
+            "by workflow",
+            "  fix  cost=$0.0625  tokens=50  duration=7s",
+            "  implement  cost=$0.6875  tokens=820  duration=85s",
+            "  review  cost=$0.2500  tokens=300  duration=30s",
+        ],
+        ("workflow", "cost"): [
+            "by workflow",
+            "  fix  cost=$0.0625",
+            "  implement  cost=$0.6875",
+            "  review  cost=$0.2500",
+        ],
+    }
+
+    for (by, metric), expected in cases.items():
+        result = _invoke(alpha, "stats", "--by", by, "--metric", metric)
+        assert result.exit_code == 0, (by, metric, result.output)
+        assert result.stdout.splitlines() == expected, (by, metric)
+        assert result.stderr == "", (by, metric)
+
+
+def test_runs_stats_filters_by_repo_and_inclusive_day_bounds(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§7.1's filters: one repo slug, and inclusive UTC calendar-day bounds (Z105(f))."""
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    today, two_days, ten_days = _utc_day(0), _utc_day(-2), _utc_day(-10)
+
+    scoped = _invoke(alpha, "stats", "--by", "workflow", "--repo", "alpha")
+    assert scoped.exit_code == 0, scoped.output
+    assert scoped.stdout.splitlines() == [
+        "by workflow",
+        "  fix  cost=$0.0625  tokens=50  duration=7s",
+        "  implement  cost=$0.1875  tokens=120  duration=15s",
+    ]
+
+    windowed = _invoke(alpha, "stats", "--by", "day", "--since", two_days, "--until", today)
+    assert windowed.exit_code == 0, windowed.output
+    # `--until today` includes today's whole day and `--since` its own: two groups, not three.
+    assert windowed.stdout.splitlines() == [
+        "by day",
+        f"  {two_days}  cost=$0.0625  tokens=50  duration=7s",
+        f"  {today}  cost=$0.4375  tokens=420  duration=45s",
+    ]
+
+    until_only = _invoke(alpha, "stats", "--by", "day", "--until", ten_days)
+    assert until_only.exit_code == 0, until_only.output
+    assert until_only.stdout.splitlines() == [
+        "by day",
+        f"  {ten_days}  cost=$0.5000  tokens=700  duration=70s",
+    ]
+
+
+def test_runs_stats_json_is_the_full_view_whatever_the_selection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-2/Z107(c): `--json` is the whole `StatsView.to_dict()`, byte-identical.
+
+    `--by`/`--metric` select the text rendering only, so three invocations differing in
+    nothing but those flags emit the same bytes — and one JSON object, with every grouping
+    and every metric, that a script can parse without knowing the flag.
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    today, two_days, ten_days = _utc_day(0), _utc_day(-2), _utc_day(-10)
+
+    model = _invoke(alpha, "stats", "--by", "model", "--json")
+    day = _invoke(alpha, "stats", "--by", "day", "--metric", "cost", "--json")
+    workflow = _invoke(alpha, "stats", "--by", "workflow", "--metric", "duration", "--json")
+
+    assert model.exit_code == 0, model.output
+    assert model.stdout == day.stdout == workflow.stdout
+    assert model.stderr == ""
+    payload = json.loads(model.stdout)
+    # Fixed key order, all three groupings, every metric (§7.1, Z105(b)).
+    assert list(payload) == ["by_model", "by_day", "by_workflow"]
+    assert payload == {
+        "by_model": [
+            {
+                "key": HAIKU,
+                "cost_usd": 0.125,
+                "total_tokens": 70,
+                "duration_seconds": 12.0,
+            },
+            {
+                "key": OPUS,
+                "cost_usd": 0.875,
+                "total_tokens": 1100,
+                "duration_seconds": 110.0,
+            },
+        ],
+        "by_day": [
+            {
+                "key": ten_days,
+                "cost_usd": 0.5,
+                "total_tokens": 700,
+                "duration_seconds": 70.0,
+            },
+            {
+                "key": two_days,
+                "cost_usd": 0.0625,
+                "total_tokens": 50,
+                "duration_seconds": 7.0,
+            },
+            {
+                "key": today,
+                "cost_usd": 0.4375,
+                "total_tokens": 420,
+                "duration_seconds": 45.0,
+            },
+        ],
+        "by_workflow": [
+            {
+                "key": "fix",
+                "cost_usd": 0.0625,
+                "total_tokens": 50,
+                "duration_seconds": 7.0,
+            },
+            {
+                "key": "implement",
+                "cost_usd": 0.6875,
+                "total_tokens": 820,
+                "duration_seconds": 85.0,
+            },
+            {
+                "key": "review",
+                "cost_usd": 0.25,
+                "total_tokens": 300,
+                "duration_seconds": 30.0,
+            },
+        ],
+    }
+
+
+def test_runs_summary_on_an_empty_root_prints_the_literal_no_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-1/Z107(g): the empty root is `runs list`'s own line, exit 0 — and it syncs first.
+
+    §9's missing-DB rule is proven here too: nothing exists before the invocation and the
+    index is built from an empty tree, so a fresh install shows data (no data) instead of
+    failing.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    base = tmp_path / "state"
+    assert not obs.db_path(base).exists()
+
+    summary = _invoke(alpha, "summary")
+    assert summary.exit_code == 0, summary.output
+    assert summary.stdout == "no runs\n"
+    assert summary.stderr == ""
+    assert obs.db_path(base).is_file()
+
+    text = _invoke(alpha, "stats", "--by", "model")
+    assert text.exit_code == 0, text.output
+    assert text.stdout == "no runs\n"
+
+    # `--json` keeps its one shape: the full (here empty) view, never a prose line.
+    payload = _invoke(alpha, "stats", "--by", "model", "--json")
+    assert payload.exit_code == 0, payload.output
+    assert json.loads(payload.stdout) == {"by_model": [], "by_day": [], "by_workflow": []}
+
+
+def test_runs_summary_on_a_root_with_only_old_runs_prints_the_zero_today_picture(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z107(g)/AC-1: "empty root" is zero *indexed runs*, not an empty today-picture.
+
+    A root whose only run is ten days old has nothing today and nothing in the seven-day
+    failure window, so every today figure is zero — and it is emphatically not the
+    ``no runs`` line.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    old = _utc_day(-10)
+    _seed_run(
+        alpha,
+        label="10-OB3.1-old",
+        workflow="implement",
+        created_at=f"{old}T09:00:00Z",
+        stages=[_view_stage("x", model=OPUS, cost=0.5, tokens=700, duration=70.0, day=old)],
+    )
+
+    result = _invoke(alpha, "summary")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [
+        f"today {_utc_day(0)}",
+        "outcomes: none",
+        "cost: $0.0000",
+        "active runs: 0",
+        "recent failures: 0",
+    ]
+    assert "no runs" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "action_tail",
+    [["list"], ["show", "20260101T000000Z-10-OB3.1-implement"], ["resume", "x"], ["summary"]],
+)
+def test_a_repo_flag_on_a_non_stats_action_is_the_global_placement_usage_error(
+    tmp_path: Path, monkeypatch, action_tail: list[str]
+) -> None:
+    """Z107(b): `--repo` is `stats`'s slug filter; every other action still refuses it.
+
+    `runs` declares the spelling itself, so the pre-dispatch guard no longer sees it and
+    this command owns the diagnosis. The message is the guard's own — the corrected
+    invocation names the global placement — not Click's bare ``No such option``.
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, *action_tail, "--repo", "alpha")
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert result.stdout == ""
+    assert "No such option: --repo" in result.stderr
+    assert "global option of design" in result.stderr
+    assert result.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs " + " ".join(action_tail)
+    )
+
+
+def test_the_non_stats_repo_refusal_keeps_the_trailing_flags_the_operator_typed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #298: the correction echoes the typed tail, not `runs <action>`.
+
+    `--repo` is `stats`'s slug filter, so the guard exempts it and `runs` owns the
+    diagnosis — but the refusal used to rebuild the hint from `["runs", action, run_id]`
+    alone, silently dropping every other flag the operator typed from the copyable line.
+    The hint now keeps the whole trailing tail, exactly the `command_tokens` shape
+    `misplaced_global_option` builds for the guard.
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+
+    flagged = _invoke(alpha, "summary", "--repo", "alpha", "--json")
+    assert flagged.exit_code == EXIT_USAGE, flagged.output
+    assert flagged.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs summary --json"
+    )
+
+    # A declared value-taking option after the flag is kept, and its value is not read
+    # as a flag — the guard's own walk.
+    valued = _invoke(alpha, "summary", "--repo", "alpha", "--by", "model")
+    assert valued.exit_code == EXIT_USAGE, valued.output
+    assert valued.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs summary --by model"
+    )
+
+    # Flags may precede the action and the slug may ride inline; the echo keeps both as
+    # typed (an inline `--repo=<slug>` is one token, as in the guard's walk).
+    inline = _invoke(alpha, "--metric", "cost", "summary", "--repo=alpha")
+    assert inline.exit_code == EXIT_USAGE, inline.output
+    assert inline.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs --metric cost summary"
+    )
+
+
+def test_the_global_repo_flag_before_the_subcommand_still_selects_the_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z107(b) unchanged: `aidw --repo <path> runs …` resolves the target as it always did.
+
+    The bare form still defaults to `list` (Z107(a)), and `list` stays a view-free read:
+    no index is built for it.
+    """
+    _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, "list")
+    bare = runner.invoke(app, ["--repo", str(alpha), "runs"])
+
+    assert result.exit_code == 0, result.output
+    assert bare.exit_code == 0, bare.output
+    assert bare.stdout == result.stdout
+    assert runs["a1"].run_id in result.stdout
+    assert obs.db_path(tmp_path / "state").exists() is False  # `list` is not a view
+
+
+def test_each_view_syncs_lazily_when_the_index_is_missing_or_stale(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§4.1/Z107(d): missing → sync, fresh → no re-sync, stale → sync before the view.
+
+    The staleness rule is the literal mtime comparison: the stamp is read out of the index
+    and the second invocation must leave it alone once every ``state.json`` is older, then
+    a run written afterwards must appear — which only a sync can index.
+    """
+    base, alpha, beta, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert not obs.db_path(base).exists()
+
+    first = _invoke(alpha, "summary")
+    assert first.exit_code == 0, first.output
+    assert obs.db_path(base).is_file()
+
+    # A fresh index is not re-synced: pin every state.json well before the sync stamp.
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    assert obs.is_stale(base) is False
+    stamp = _last_sync(base)
+    assert stamp is not None
+
+    again = _invoke(alpha, "summary")
+    assert again.exit_code == 0, again.output
+    assert _last_sync(base) == stamp
+    assert again.stdout == first.stdout
+
+    # A run written after the stamp makes the index stale, and the view includes it.
+    today = _utc_day(0)
+    late = _seed_run(
+        beta,
+        label="10-OB3.1-late",
+        workflow="review",
+        created_at=f"{today}T23:00:00Z",
+        stages=[_view_stage("late", model=HAIKU, cost=0.0625, tokens=5, duration=1.0, day=today)],
+    )
+    assert obs.is_stale(base) is True
+
+    stale = _invoke(alpha, "stats", "--by", "workflow", "--json")
+    assert stale.exit_code == 0, stale.output
+    groups = {group["key"]: group for group in json.loads(stale.stdout)["by_workflow"]}
+    assert sorted(groups) == ["fix", "implement", "review"]
+    # The lagging run is indexed: the review group is 0.25+0.0625, 300+5, 30+1.
+    assert groups["review"] == {
+        "key": "review",
+        "cost_usd": 0.3125,
+        "total_tokens": 305,
+        "duration_seconds": 31.0,
+    }
+
+
+def test_a_view_reads_the_existing_index_when_a_peer_holds_the_sync_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z107(e): a held sync lock means *read*, with one stderr note — never a rebuild."""
+    base, alpha, beta, _ = _seed_view_tree(tmp_path, monkeypatch)
+    before = _invoke(alpha, "summary")
+    assert before.exit_code == 0, before.output
+
+    today = _utc_day(0)
+    _seed_run(
+        beta,
+        label="10-OB3.1-lagging",
+        workflow="review",
+        created_at=f"{today}T23:30:00Z",
+        stages=[_view_stage("lagging", model=OPUS, cost=0.125, tokens=1, duration=1.0, day=today)],
+    )
+    assert obs.is_stale(base) is True
+
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stalled = _invoke(alpha, "summary")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    assert stalled.exit_code == 0, stalled.output
+    # The pre-sync snapshot is read as it is: only the note says the numbers may lag.
+    assert stalled.stdout == before.stdout
+    assert stalled.stderr.splitlines() == [
+        "note: another sync holds the index lock; showing the last synced numbers, "
+        "which may lag it"
+    ]
+    assert obs.is_stale(base) is True  # nothing was rebuilt behind the peer's lock
+
+    # Released: the next view syncs and sees the run the peer had not indexed yet — the
+    # review group carries the lagging run's 0.125/1/1s on top of the 0.25/300/30s run.
+    recovered = _invoke(alpha, "stats", "--by", "workflow")
+    assert recovered.exit_code == 0, recovered.output
+    assert recovered.stderr == ""
+    assert "  review  cost=$0.3750  tokens=301  duration=31s" in recovered.stdout
+
+
+def _downgrade_index_to_v1(base: Path) -> None:
+    """Rewrite the synced index in the pre-OB2.1a shape: ``gate_outcomes`` without ``ordinal``.
+
+    The old identity keyed a gate outcome on ``(repo_slug, run_id, key, tree, at)`` and the
+    old file stamped ``meta.schema_version = '1'`` — the cache every state root synced under
+    OB2.1/OB2.2 still holds right after an upgrade. The runs/stages rows are kept as the
+    synced file wrote them, so the rewrite is exactly the on-disk state the trigger names.
+    """
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE gate_outcomes_v1 ("
+            " repo_slug TEXT, run_id TEXT, key TEXT, command TEXT, tree TEXT, status TEXT,"
+            " stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,"
+            " PRIMARY KEY (repo_slug, run_id, key, tree, at))"
+        )
+        conn.execute(
+            "INSERT INTO gate_outcomes_v1"
+            " SELECT repo_slug, run_id, key, command, tree, status, stage, at,"
+            " exit_code, duration_seconds, summary FROM gate_outcomes"
+        )
+        conn.execute("DROP TABLE gate_outcomes")
+        conn.execute("ALTER TABLE gate_outcomes_v1 RENAME TO gate_outcomes")
+        conn.execute(
+            "UPDATE meta SET value = '1' WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_view_heals_a_v1_index_whose_stamp_is_fresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #294: a v1 cache the mtime rule calls fresh still rebuilds.
+
+    The upgrade state's exact trigger: ``meta.schema_version = '1'`` (no ``ordinal``
+    column), a ``last_sync_at`` newer than every ``state.json`` mtime, and a gate-red run
+    inside the seven-day window. Without the version check in ``is_stale`` the lazy sync
+    is skipped and `summary` dies on ``no such column: g.ordinal`` instead of rendering.
+    """
+    base, alpha, beta, runs = _seed_view_tree(tmp_path, monkeypatch)
+    first = _invoke(alpha, "summary")
+    assert first.exit_code == 0, first.output
+    stamp = _last_sync(base)
+    assert stamp is not None
+
+    # The mtime rule alone must answer "not stale": every state.json is older than the stamp.
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+    assert obs.is_stale(base) is True
+
+    # The view heals itself: the lazy sync replaces the v1 file whole, then renders the
+    # same picture — b1's gate-red failure included — instead of raising.
+    healed = _invoke(alpha, "summary")
+    assert healed.exit_code == 0, healed.output
+    assert healed.stdout == first.stdout
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == obs.INDEX_SCHEMA_VERSION
+
+
+def test_a_view_locked_out_of_a_v1_index_exits_one_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #295: the lock-timeout reader path refuses a v1 cache cleanly.
+
+    The upgrade state's locked half: ``meta.schema_version = '1'`` with a fresh stamp, so
+    the lazy sync *wants* to run (#294's heal) — and a peer holding the sync lock past the
+    bounded wait routes the view to ``open_db_readonly``. The old probe read one page
+    (``runs``), let the v1 file through, and `summary` died on ``no such column:
+    g.ordinal`` — a traceback where §9 (Z107(e)) demands its one exit-1 refusal.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "summary").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+    assert obs.is_stale(base) is True  # the lazy sync wants to run; the lock reroutes it
+
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stalled = _invoke(alpha, "summary")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # The read-only fallback neither repairs nor replaces the cache while the peer owns the
+    # lock; the old schema is still present after the refusal.
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == "1"
+
+    # §9's refusal: exit 1, a stderr message naming the file, never a traceback — and
+    # never the renderer's ``no such column`` — which the unfixed probe let escape as an
+    # uncaught OperationalError with empty stderr.
+    assert stalled.exit_code == EXIT_STAGE_FAILURE, stalled.output
+    assert stalled.stdout == ""
+    assert str(obs.db_path(base)) in stalled.stderr
+    assert "index schema '1'" in stalled.stderr
+    assert "Traceback" not in stalled.stderr
+
+
+def test_a_view_exits_one_when_an_index_table_is_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #296: a partial index is §9's refusal, never a renderer crash.
+
+    The old probe read one page (``runs``), so the docstring's promise — a file whose
+    index tables are missing is `IndexUnavailable` — did not hold for any other table:
+    a DB missing ``stages`` (an interrupted write, a hand edit, truncation) passed the
+    open and `stats` died on ``no such table: stages`` inside the renderer. The stamp is
+    fresh, so no lazy sync will repair the file: the read-only open itself must refuse.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "stats", "--by", "model").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    assert obs.is_stale(base) is False  # fresh stamp: no lazy sync repairs the file
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("DROP TABLE stages")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = _invoke(alpha, "stats", "--by", "model")
+
+    assert result.exit_code == EXIT_STAGE_FAILURE, result.output
+    assert result.stdout == ""
+    assert str(obs.db_path(base)) in result.stderr
+    assert "missing table(s): stages" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_a_view_read_that_fails_mid_render_exits_one_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-ups #295/#296: an error only the query can hit is still §9's refusal.
+
+    The probe validates the read contract at object level — every §5 table present and the
+    current index schema — so a cache that keeps both but lost a *column* (a hand edit, a
+    truncation ``PRAGMA quick_check`` still calls ``ok``) opens cleanly and fails inside the
+    renderer. ``read_guard`` carries that residue to the same §9 refusal the probe's own
+    failures get: one stderr line naming the file, exit 1, never a traceback, and the
+    SQLite cause kept so a genuine query bug stays diagnosable.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "stats", "--by", "model").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    assert obs.is_stale(base) is False  # fresh stamp: no lazy sync repairs the file
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        # RENAME rather than DROP: available since SQLite 3.25, and the query's
+        # ``no such column: r.cost_usd`` is the same either way.
+        conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
+        conn.commit()
+    finally:
+        conn.close()
+
+    for args in (
+        ("summary",),
+        ("stats", "--by", "model"),
+        ("stats", "--by", "model", "--json"),
+    ):
+        result = _invoke(alpha, *args)
+        assert result.exit_code == EXIT_STAGE_FAILURE, (args, result.output)
+        assert result.stdout == "", args
+        assert str(obs.db_path(base)) in result.stderr, args
+        assert "no such column" in result.stderr, args
+        assert "Traceback" not in result.stderr, args
+
+
+def test_stats_json_also_rebuilds_a_fresh_v1_index(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The sibling lazy view must take the same version-mismatch rebuild path.
+
+    A summary-only regression test could leave the stats JSON surface exposed to the old
+    schema — and `stats` never reads ``g.ordinal``, so identical stdout alone cannot tell a
+    rebuild from a stale-schema read (review #297). The output is captured before and after
+    the downgrade, and the healed ``meta.schema_version`` is asserted the way the summary
+    sibling does, so reverting `is_stale`'s version check fails this test instead of
+    letting `stats --json` silently read a v1 file.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    before = _invoke(alpha, "stats", "--by", "model", "--json")
+    assert before.exit_code == 0, before.output
+    assert json.loads(before.stdout)["by_model"]
+
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+
+    after = _invoke(alpha, "stats", "--by", "workflow", "--metric", "cost", "--json")
+
+    assert after.exit_code == 0, after.output
+    assert after.stderr == ""
+    assert after.stdout == before.stdout
+    # The healing itself: the mtime rule alone answers "not stale" for the fresh stamp, so
+    # without `is_stale`'s version check the identical stdout above would hold with the v1
+    # file still on disk — the rebuilt cache's schema version is the one fact that fails.
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == obs.INDEX_SCHEMA_VERSION
+
+
+def test_a_view_exits_one_when_the_index_cannot_be_opened_at_all(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z107(e)'s one failure: no readable DB and a peer's lock → exit 1, no traceback.
+
+    There is no DB to read *and* no way to build one, so the note is not printed: the view
+    never claims numbers that do not exist.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert not obs.db_path(base).exists()
+
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = _invoke(alpha, "stats", "--by", "model")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    assert result.exit_code == EXIT_STAGE_FAILURE, result.output
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert str(obs.db_path(base)) in result.stderr
+
+
+def test_a_lazy_sync_that_skips_a_damaged_run_names_it_on_stderr(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z107(f): one stderr line names the skipped count; stdout and `--json` are as-is."""
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    damaged = base / "alpha" / "runs" / "20261130T000000Z-10-OB3.1-damaged-implement"
+    damaged.mkdir(parents=True)
+    (damaged / "state.json").write_text("{not json", encoding="utf-8")
+
+    noted = _invoke(alpha, "stats", "--by", "workflow")
+    assert noted.exit_code == 0, noted.output
+    assert noted.stderr.splitlines() == [
+        "note: 1 run(s) could not be read and are left out of the index"
+    ]
+    noted_json = _invoke(alpha, "stats", "--by", "workflow", "--json")
+    assert noted_json.exit_code == 0, noted_json.output
+
+    # The same tree without the damaged directory renders the identical bytes.
+    shutil.rmtree(damaged)
+    obs.db_path(base).unlink()
+    clean = _invoke(alpha, "stats", "--by", "workflow")
+    clean_json = _invoke(alpha, "stats", "--by", "workflow", "--json")
+    assert clean.exit_code == 0, clean.output
+    assert clean.stderr == ""
+    assert clean.stdout == noted.stdout
+    assert clean_json.stdout == noted_json.stdout
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (("stats",), "`runs stats` requires --by model | day | workflow"),
+        (("stats", "--by", "bogus"), "invalid --by: bogus"),
+        (("stats", "--by", "model", "--metric", "bogus"), "invalid --metric: bogus"),
+        (
+            ("stats", "--by", "model", "--since", "08/12/2026"),
+            "since must be an ISO-8601 UTC calendar date (YYYY-MM-DD)",
+        ),
+        (
+            ("stats", "--by", "model", "--until", "2026-13-01"),
+            "until must be an ISO-8601 UTC calendar date (YYYY-MM-DD)",
+        ),
+        (("summary", "--json"), "`runs summary` is text-only"),
+    ],
+)
+def test_runs_view_usage_errors_exit_two_without_a_traceback(
+    tmp_path: Path, monkeypatch, argv: tuple[str, ...], message: str
+) -> None:
+    """§14's usage error: exit 2, empty stdout, a message — never a traceback (Z107(a)/(h)).
+
+    The options are optional on the shared command (a Typer-required or `Choice`-typed one
+    would fail bare `runs`/`list`/`show`/`resume`/`summary` at parse time), so each action's
+    validity is decided in the body.
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, *argv)
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert message in result.stderr
+
+
+def test_deleting_the_index_reproduces_identical_output_and_moves_no_state_byte(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-5: the index is a delete-safe cache, and no view writes a ``state.json`` byte."""
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    recorded = _state_json_bytes(base)
+
+    summary_first = _invoke(alpha, "summary")
+    stats_first = _invoke(alpha, "stats", "--by", "day", "--json")
+    assert summary_first.exit_code == 0, summary_first.output
+    assert stats_first.exit_code == 0, stats_first.output
+
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{obs.db_path(base)}{suffix}").unlink(missing_ok=True)
+    assert not obs.db_path(base).exists()
+
+    summary_second = _invoke(alpha, "summary")
+    stats_second = _invoke(alpha, "stats", "--by", "day", "--json")
+    assert summary_second.exit_code == 0, summary_second.output
+    assert stats_second.exit_code == 0, stats_second.output
+
+    assert summary_first.stdout == summary_second.stdout
+    assert stats_first.stdout == stats_second.stdout
+    assert _state_json_bytes(base) == recorded
+
+
+# --------------------------------------------------------------------------- #
+# Seeded property runs for the two new renderers and the view wiring (pinned
+# seed + numRuns; stdlib `random`, no hypothesis in this repo: AGENTS.md "Tests")
+# --------------------------------------------------------------------------- #
+
+VIEW_RENDER_PROPERTY_SEED = 20261210
+VIEW_RENDER_PROPERTY_RUNS = 40
+
+VIEW_WIRING_PROPERTY_SEED = 20261211
+VIEW_WIRING_PROPERTY_RUNS = 4
+
+#: Exactly representable costs, so a generated sum is order-independent (see OPUS/HAIKU).
+_PROPERTY_COSTS = (0.0, 0.0625, 0.125, 0.5, 1.0625)
+
+
+def test_property_stats_lines_render_exactly_the_selected_columns() -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated views and selections.
+
+    Invariants for every sample: the text is deterministic and is the header plus one line
+    per group in the structure's own order; each line carries exactly the selected columns,
+    each with the group's own formatted value (never a rounded or re-derived one); every
+    grouping and metric value is rendered when ``all`` is selected; and an unknown selector
+    is refused rather than silently printing nothing.
+    """
+    rng = random.Random(VIEW_RENDER_PROPERTY_SEED)
+
+    for case in range(VIEW_RENDER_PROPERTY_RUNS):
+
+        def groups() -> tuple[obs.StatGroup, ...]:
+            return tuple(
+                obs.StatGroup(
+                    key=f"g{rng.randint(0, 6):02d}",
+                    cost_usd=rng.choice(_PROPERTY_COSTS),
+                    total_tokens=rng.randint(0, 500),
+                    duration_seconds=rng.choice((0.0, 7.0, 12.5)),
+                )
+                for _ in range(rng.randint(0, 4))
+            )
+
+        view = obs.StatsView(by_model=groups(), by_day=groups(), by_workflow=groups())
+        by = rng.choice(tuple(report.STATS_GROUPINGS))
+        metric = rng.choice((*report.STATS_METRICS, report.STATS_METRIC_ALL))
+        selected = (
+            report.STATS_METRICS if metric == report.STATS_METRIC_ALL else (metric,)
+        )
+
+        lines = report.stats_lines(view, by=by, metric=metric)
+        rendered = getattr(view, report.STATS_GROUPINGS[by])
+
+        assert lines == report.stats_lines(view, by=by, metric=metric), case
+        assert lines[0] == f"by {by}", case
+        if not rendered:
+            assert lines == [f"by {by}", "  none"], case
+            continue
+        assert [line.split()[0] for line in lines[1:]] == [
+            group.key for group in rendered
+        ], case
+        for line, group in zip(lines[1:], rendered):
+            cells = {}
+            for token in line.split()[1:]:
+                name, _, value = token.partition("=")
+                cells[name] = value
+            expected = {}
+            if "cost" in selected:
+                expected["cost"] = f"${group.cost_usd:.4f}"
+            if "tokens" in selected:
+                expected["tokens"] = f"{group.total_tokens}"
+            if "duration" in selected:
+                expected["duration"] = f"{group.duration_seconds:g}s"
+            assert cells == expected, (case, by, metric)
+
+    # The one rule no selection may break: an unknown selector is refused, not ignored.
+    empty = obs.StatsView(by_model=(), by_day=(), by_workflow=())
+    with pytest.raises(ValueError):
+        report.stats_lines(empty, by="model", metric="cost_usd")
+    with pytest.raises(ValueError):
+        report.stats_lines(empty, by="repo")
+
+
+def test_property_the_views_render_the_shipped_query_functions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated trees and selections.
+
+    Invariants for every sample: ``--json`` equals the shipped ``stats`` view's full
+    ``to_dict()`` (the CLI projects nothing) and is byte-identical whatever ``--by``/
+    ``--metric`` say; the text form names exactly the selected grouping and its groups in
+    the structure's order; ``run_count`` equals the runs actually recorded; and neither view
+    modifies a ``state.json`` byte (AC-5).
+    """
+    rng = random.Random(VIEW_WIRING_PROPERTY_SEED)
+
+    for case in range(VIEW_WIRING_PROPERTY_RUNS):
+        root = tmp_path / f"case-{case}"
+        monkeypatch.setenv("AIDW_STATE_DIR", str(root / "state"))
+        repo = _view_repo(root / "repo")
+        base = root / "state"
+        written = rng.randint(1, 3)
+        for index in range(written):
+            day = _utc_day(rng.choice((-12, -3, 0, 0, 0)))
+            _seed_run(
+                repo,
+                label=f"prop-{case}-{index}",
+                workflow=rng.choice(("implement", "fix", "review")),
+                created_at=f"{day}T{index + 9:02d}:00:00Z",
+                status=rng.choice((state_mod.SUCCEEDED, state_mod.SUCCEEDED, state_mod.FAILED)),
+                stages=[
+                    _view_stage(
+                        "s",
+                        model=rng.choice((OPUS, HAIKU)),
+                        cost=rng.choice(_PROPERTY_COSTS),
+                        tokens=rng.choice((10, 100)),
+                        duration=rng.choice((1.0, 5.0)),
+                        day=day,
+                    )
+                ],
+            )
+
+        by = rng.choice(tuple(report.STATS_GROUPINGS))
+        metric = rng.choice((*report.STATS_METRICS, report.STATS_METRIC_ALL))
+        first = _invoke(repo, "stats", "--by", by, "--metric", metric, "--json")
+        other = _invoke(
+            repo,
+            "stats",
+            "--by",
+            rng.choice(tuple(report.STATS_GROUPINGS)),
+            "--metric",
+            rng.choice((*report.STATS_METRICS, report.STATS_METRIC_ALL)),
+            "--json",
+        )
+        assert first.exit_code == 0, (case, first.output)
+        assert other.exit_code == 0, (case, other.output)
+        assert first.stdout == other.stdout, case
+
+        conn = sqlite3.connect(obs.db_path(base))
+        try:
+            expected = obs.stats(conn).to_dict()
+            assert json.loads(first.stdout) == expected, case
+            assert obs.run_count(conn) == written, case
+        finally:
+            conn.close()
+
+        text = _invoke(repo, "stats", "--by", by, "--metric", metric)
+        assert text.exit_code == 0, (case, text.output)
+        lines = text.stdout.splitlines()
+        assert lines[0] == f"by {by}", case
+        if expected[report.STATS_GROUPINGS[by]]:
+            assert [line.split()[0] for line in lines[1:]] == [
+                group["key"] for group in expected[report.STATS_GROUPINGS[by]]
+            ], case
+
+        recorded = _state_json_bytes(base)
+        summary = _invoke(repo, "summary")
+        assert summary.exit_code == 0, (case, summary.output)
+        assert _state_json_bytes(base) == recorded
+
+
+def test_runs_help_and_unknown_action_name_the_observability_actions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Requirement 1: the flat command advertises both actions and diagnoses unknown ones.
+
+    The help is read through :func:`_plain_help`, never raw: Typer forces its rich console
+    into terminal mode when it sees ``GITHUB_ACTIONS``/``FORCE_COLOR`` (``rich_utils``), and
+    painted output splits an option spelling across escapes
+    (``\x1b[1m-\x1b[0m\x1b[1m-by``), so a raw ``"--by" in stdout`` assertion passes on a
+    laptop and fails in CI (PR #292's check).
+    """
+    help_text = _plain_help(["runs"])
+    assert "list | show | resume | summary | stats" in help_text
+    assert "--by" in help_text
+    assert "--metric" in help_text
+    assert "--since" in help_text
+    assert "--until" in help_text
+    assert "--json" in help_text
+
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    unknown = _invoke(alpha, "nonsense")
+    assert unknown.exit_code == EXIT_USAGE, unknown.output
+    assert unknown.stdout == ""
+    assert unknown.stderr == (
+        "unknown action: nonsense (expected list | show | resume | summary | stats)\n"
+    )
+
+
+def test_stats_repo_slug_filter_does_not_change_global_target_resolution(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Requirement 3: ``runs --repo`` is a stats slug filter, not a target path."""
+    _, _, beta, _ = _seed_view_tree(tmp_path, monkeypatch)
+
+    result = _invoke(beta, "stats", "--by", "workflow", "--repo", "alpha")
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [
+        "by workflow",
+        "  fix  cost=$0.0625  tokens=50  duration=7s",
+        "  implement  cost=$0.1875  tokens=120  duration=15s",
+    ]
+
+
+@pytest.mark.parametrize("action", ["list", "show", "resume", "summary"])
+def test_shared_runs_view_options_remain_parseable_on_non_stats_actions(
+    tmp_path: Path, monkeypatch, action: str
+) -> None:
+    """Requirement 2: shared options are optional until the action validates them."""
+    _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+    tail = [action]
+    if action == "show":
+        tail.append(runs["a1"].run_id)
+    elif action == "resume":
+        tail.append("not-a-real-run")
+    tail.extend(
+        [
+            "--by",
+            "model",
+            "--metric",
+            "cost",
+            "--since",
+            "2000-01-01",
+            "--until",
+            "2099-12-31",
+        ]
+    )
+
+    result = _invoke(alpha, *tail)
+
+    assert "Missing option" not in result.stderr
+    assert "Traceback" not in result.stderr
+    if action == "resume":
+        assert result.exit_code == EXIT_USAGE
+        assert "wired per-workflow" in result.stderr
+    else:
+        assert result.exit_code == 0, result.output
