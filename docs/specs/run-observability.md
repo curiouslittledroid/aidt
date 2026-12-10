@@ -58,6 +58,17 @@ days (Z105(c)); `failures` covers every outcome carrying a reason and never `run
 one place the API is fixed. The decision row is §17 **Z105**; the implementation task is OB2.2
 in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB2.1a preflight).** §5's `gate_outcomes` identity is corrected here rather than
+left to the task that fixes it: the primary key is `(repo_slug, run_id, ordinal)`, with `ordinal`
+the outcome's **0-based** position in the run's append-ordered list and its column immediately
+after `run_id`, while `key`, `tree` and `at` stay ordinary columns for the failures detail, whose
+`(key, tree, at)` ties the query breaks with `ordinal ASC` (§5, §7.1). The whole-file replacement
+answer also covers a cache whose tables exist but carry no `meta.schema_version` row — the state
+a failed first sync leaves — so "an old cache rebuilds itself with no migration" is true for
+that state too, and the per-run savepoint counts a `sqlite3.IntegrityError` as one `unreadable`
+run while `sqlite3.ProgrammingError` still escapes (§9). The decision row is §17 **Z106**; the
+implementation task is OB2.1a in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -407,9 +418,9 @@ stages(
   PRIMARY KEY (repo_slug, run_id, name))
 
 gate_outcomes(
-  repo_slug TEXT, run_id TEXT, key TEXT, command TEXT, tree TEXT, status TEXT,
-  stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,
-  PRIMARY KEY (repo_slug, run_id, key, tree, at))
+  repo_slug TEXT, run_id TEXT, ordinal INTEGER, key TEXT, command TEXT, tree TEXT,
+  status TEXT, stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,
+  PRIMARY KEY (repo_slug, run_id, ordinal))
 ```
 
 `stage.model` is the stage's recorded `qualified_model` (§9.2), so "usage by model" is a
@@ -419,8 +430,13 @@ never a run's recorded `repo_root` worktree path, which can disagree between two
 one repo and is not otherwise indexed (Z92(e)). `gate_outcomes.command` holds
 `GateOutcome.command` **JSON-encoded** into the one TEXT column, so a `list[str]` argument
 that contains a space (an `--ignore` path, say) round-trips instead of being lost to a
-space-join (Z92(i)). Days are UTC, derived from `runs.created_at` (the same
-UTC stamp the `run_id` carries, §9.1). There is no materialized daily table: at this scale
+space-join (Z92(i)). `gate_outcomes.ordinal` is the outcome's **0-based** position in the
+run's append-ordered `gate_outcomes` list — the list index `sync` recomputes from the record
+on every rescan — so two outcomes that differ only in `command`/`summary` are two rows rather
+than one identity collision, and the key is total for any record `load` accepts (Z106(a)).
+`key`, `tree` and `at` stay ordinary columns because the failures detail orders by them, with
+`ordinal` as the final tie-break (§7.1, Z106(c)). Days are UTC, derived from `runs.created_at`
+(the same UTC stamp the `run_id` carries, §9.1). There is no materialized daily table: at this scale
 the aggregates are `GROUP BY` queries over `runs`/`stages`, which stay fast and cannot go
 stale.
 
@@ -521,7 +537,10 @@ the returned shape rather than a convention.
   (Z105(b)).
 - **`failures` carries its detail and its filters**, because §6.3's one-rendering rule and the
   Failures bullet above put the failing stage/gate and the `reason`/`since`/`until`/`repo`
-  selection in the shared structure rather than in each consumer (Z105(e)).
+  selection in the shared structure rather than in each consumer (Z105(e)). The gate it names
+  is the smallest `key`, then `tree`, then `at`, and a `(key, tree, at)` tie goes to the
+  smallest `ordinal` — the first-recorded row — so one gate group resolves to one row by the
+  SQL's own order rather than by whatever order the sorter emitted (Z106(c)).
 - **`since` and `until` are inclusive UTC calendar-date bounds on the run's `created_at` day**
   (`since <= day <= until`), date strings, either optional, so `--until 2026-12-08` includes
   that day (Z105(f)).
@@ -564,6 +583,14 @@ with the index about whether a lock is live.
   a fresh install cannot show data.
 - **Corrupt DB:** the whole file is deleted and the schema recreated (§4, Z92(f)); the JSON
   is untouched, so nothing is lost but the time the rebuild takes.
+- **A cache from another index schema, or from an interrupted first build:** the file is
+  replaced whole exactly as a corrupt one is, on the same delete-safe ground (Z92(f)). Two
+  states trigger it — a stored `meta.schema_version` that differs from `INDEX_SCHEMA_VERSION`
+  (a cache from an older toolkit), and a file whose tables already exist but whose `meta` table
+  carries no `schema_version` row at all, which is what a failed first sync leaves when its rows
+  roll back after the DDL committed (Z106(d)). The check runs on open, so an old cache rebuilds
+  itself with no migration and no manual delete, while a genuinely fresh DB (no tables yet)
+  passes untouched.
 - **A run's `state.json` unreadable or a schema mismatch:** `list_runs` already skips
   unreadable records (`aidw/state.py`); `sync` does the same, so one damaged run directory
   never blocks the index, matching the existing `list_runs`/`list_chains` contract. "Unreadable"
@@ -594,11 +621,18 @@ with the index about whether a lock is live.
   `duration_seconds`), and a non-string stage `started_at`/`ended_at` (which made the
   `min`/`max` over stage stamps raise `TypeError`) are each refused as the same
   `ValueError` by `_sqlite_int`/`_text`/`_real` and by the entry validation, so one damaged
-  run is skipped and no `sqlite3` error ever escapes. That covers the **aggregates** as well
-  as the parts — a summed counter, a summed duration and the total cost are validated like
-  single values, since two in-range stages can still sum out of range or to `inf` — and the
-  record fields the classifier dereferences *before* any column is written (`error`,
-  `stop_reason`), which are entry-validated at the load boundary for the same reason.
+  run is skipped and no `sqlite3` error a record's own data can cause escapes. That covers the
+  **aggregates** as well as the parts — a summed counter, a summed duration and the total cost
+  are validated like single values, since two in-range stages can still sum out of range or to
+  `inf` — and the record fields the classifier dereferences *before* any column is written
+  (`error`, `stop_reason`), which are entry-validated at the load boundary for the same reason.
+  Since Z106(b) the per-run savepoint also catches `sqlite3.IntegrityError`: a constraint the
+  record violates but `load` cannot refuse — a duplicated row, and most visibly a record
+  carrying two stages of one name, which Z95's entry validation accepts because it validates
+  each entry's shape rather than their uniqueness — counts one `unreadable` run with its rows
+  intact instead of rolling the whole transaction back. `IntegrityError` is a constraint/data
+  class that boundary validation cannot prevent every instance of; that is why it joins the
+  per-run catch while the class named next stays outside it.
   `ProgrammingError` is deliberately **not** caught: a wrong statement or placeholder count
   raises it too, and a code defect must never be reported as damaged evidence.
 - **A run deleted from the tree:** its rows are dropped on the next `sync`.
@@ -659,7 +693,11 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   temp-repo fixtures, `tests/conftest.py`), asserting the five tables' rows — including
   §4.1's eight-column totals derivation, `repos.root` and the JSON-encoded
   `gate_outcomes.command` — delete-on-rescan at run and repo level, skip-when-unchanged (and
-  the ISO-8601 `last_sync_at` start stamp it reads), corrupt-DB whole-file rebuild, and
+  the ISO-8601 `last_sync_at` start stamp it reads), corrupt-DB whole-file rebuild (and the
+  rebuild of a cache whose tables exist but carry no `meta.schema_version` row), the
+  `gate_outcomes` identity (a multi-command gate group repeating `(key, tree, at)` indexes
+  every row with its 0-based `ordinal`; a forced collision counts one `unreadable` while the
+  other runs' rows survive; the failures detail breaks the tie on `ordinal ASC`), and
   one-damaged-run-does-not-block. `tests/test_observability.py`.
 - The query functions: over a seeded index, the four views' aggregation correctness, the
   seven-UTC-day recent window at both edges, `running` absent from `failures` while
