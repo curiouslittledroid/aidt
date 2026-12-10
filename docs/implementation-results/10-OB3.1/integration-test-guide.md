@@ -14,12 +14,14 @@ the repository's **existing tooling** (the pre-existing `runs` actions and globa
 handling, which must not regress), **custom CLI commands** (the two new views), and the two
 kinds this change does not touch: **browser UI flows** and **external actions**.
 
-**Everything here is a hand-run procedure: no scenario in this document has been executed by
-the toolkit.** The build results beside this file record what the automated suite proved; the
-steps below are what a person reproduces in their own shell, on their own machine, with their
-own state. Where a step's expectation is quoted, it is quoted from the recorded test
-assertions in `tests/test_cli.py` or from the recorded build-results rows, not from a run of
-this guide.
+**Everything here is a hand-run procedure: the toolkit does not execute these steps.** The build
+results beside this file record what the automated suite proved; the steps below are what a
+person reproduces in their own shell, on their own machine, with their own state. Where a step's
+expectation is quoted, it is quoted from the recorded test assertions in `tests/test_cli.py` or
+from the recorded build-results rows. (The steps were then hand-run in full against a throwaway
+`AIDW_STATE_DIR` on branch `10-OB3.1` at `8100318`; every expectation matched except A1's `list`
+and `show` rows, which named the fixture's runs instead of this repo's slug — the defect this
+revision fixes.)
 
 All commands assume the working tree is the `10-OB3.1` branch of this repository and that `uv`
 is installed. The one owned artifact is
@@ -102,10 +104,17 @@ one output line. The fixture's arithmetic (all sums of exactly representable cos
 today = 0.125 + 0.0625 + 0.25 = **0.4375**, opus = 0.125 + 0.25 + 0.5 = **0.875**, haiku =
 0.0625 + 0.0625 = **0.125**, implement = 0.1875 + 0.5 = **0.6875**.
 
-Because `base` has no `observability.db` yet, the first view in B2 builds it. The
-`AIDW_STATE_DIR` base is the whole-root state base: `aidw` resolves the target from the
-current working tree and writes nothing into it (`paths.state_root` sits under
-`AIDW_STATE_DIR`).
+Because `base` has no `observability.db` yet, the first view in B2 builds it. `AIDW_STATE_DIR`
+is the state **base**, not one repo's state root: `aidw` resolves the target from the current
+working tree and writes nothing into it, and the per-repo root is
+`<AIDW_STATE_DIR>/<repo-slug>` (`paths.WorkspacePaths.state_root`, `aidw/paths.py` — the slug is
+`owner-name` from `origin`, else the workspace-root basename).
+
+That split is load-bearing for these scenarios. `summary`/`stats` aggregate every slug under the
+base (`state_root.parent`), so they see the fixture's `alpha`/`beta` runs; `runs list`/`runs show`
+read **only** `<base>/<this repo's slug>/runs`, so they never do. A1 therefore seeds one run under
+the real slug on its own base and hands `AIDW_STATE_DIR` back to the fixture afterwards — putting
+that fifth run on the fixture's base would move B2–B10's arithmetic.
 
 ---
 
@@ -115,15 +124,49 @@ current working tree and writes nothing into it (`paths.state_root` sits under
 
 #### A1. The pre-existing `runs` actions, the help text and the global `--repo` placement
 
-**Prerequisites.** The fixture from the preamble, and a shell where `AIDW_STATE_DIR` is still
-exported. No index needed for `list`; the views will build one if run.
+**Prerequisites.** A **separate** throwaway base holding one run under *this repo's own* slug,
+with `AIDW_STATE_DIR` exported to it — deliberately not the four-run preamble fixture, for the
+reason given above. Re-export the preamble base after this scenario (B1 builds its own empty base
+anyway). No index is needed for `list`; the views will build one if run.
+
+```bash
+export AIDW_STATE_DIR="$(mktemp -d)/state"
+uv run python - <<'PY'
+import dataclasses
+from datetime import datetime, timezone
+from pathlib import Path
+from aidw import paths, state
+
+today = datetime.now(timezone.utc).date().isoformat()
+runs_root = paths.WorkspacePaths.resolve(paths.TargetRepo.resolve()).state_root / "runs"
+runs_root.mkdir(parents=True, exist_ok=True)
+print(f"state_root={runs_root.parent}")
+stage = state.StageRecord(
+    name="task-reviewer", agent="code-reviewer", model="anthropic/claude-opus-4.5",
+    status=state.SUCCEEDED, exit_code=0, stop_reason="stop", attempts=1,
+    started_at=f"{today}T09:00:00Z", ended_at=f"{today}T09:00:10Z", duration_seconds=10.0,
+    usage={"input_tokens": 100, "output_tokens": 10,
+           "cost_usd": 0.125, "total_tokens": 110})
+record = state.create_run(runs_root, Path.cwd(), "review",
+                          label="10-OB3.1-a1-listshow", branch="10-OB3.1")
+record = dataclasses.replace(record, created_at=f"{today}T09:00:00Z",
+                             status=state.SUCCEEDED, stages=[stage])
+state.save(runs_root / record.run_id, record)
+print(f"A1_RUN_ID={record.run_id}")
+PY
+```
+
+Write the printed `A1_RUN_ID=…` value down as `$A1_RUN_ID` (run the block in this shell, not piped
+into a subshell, or the `export` will not stick). The `state_root=` line must end in
+`/<repo-slug>` (for example `…/state/curiouslittledroid-aidt`) — that directory is what `list` and
+`show` read.
 
 **Commands or steps.**
 
 1. `uv run --frozen aidw runs --help`
 2. `uv run --frozen aidw --repo . runs`
 3. `uv run --frozen aidw --repo . runs list`
-4. `uv run --frozen aidw --repo . runs show "$B1_RUN_ID"`
+4. `uv run --frozen aidw --repo . runs show "$A1_RUN_ID"`
 5. `uv run --frozen aidw --repo . runs bogus`
 6. `uv run --frozen aidw --repo . runs list --repo alpha`
 7. `uv run --frozen aidw --repo . runs summary --repo alpha`
@@ -135,15 +178,21 @@ exported. No index needed for `list`; the views will build one if run.
    `--until`, `--repo`, `--json`.
 2. Bare `runs` prints the same listing as `runs list` (step 3), exit `0`; it builds no index
    (`observability.db` does not appear under `$AIDW_STATE_DIR` just from this step).
-3. The listing names the four fixture runs, exit `0`.
-4. `show` prints the run's detail, exit `0`.
+3. Exactly one line — `$A1_RUN_ID  review  succeeded  10-OB3.1` (run id, workflow, outcome word,
+   branch, two spaces between fields) — exit `0`.
+4. `show` prints `run: $A1_RUN_ID`, `workflow: review`, `status: succeeded`,
+   `branch: 10-OB3.1`, then
+   `  stage task-reviewer: succeeded (code-reviewer, anthropic/claude-opus-4.5), 10s` and its
+   `usage:` line; exit `0`.
 5. `unknown action: bogus (expected list | show | resume | summary | stats)`, exit `2`.
 6. Nothing on stdout; stderr contains `No such option: --repo`, the `global option of design`
    sentence, and a corrected last line `aidw --repo <path> runs list`; exit `2`.
 7. Same refusal text, corrected last line `aidw --repo <path> runs summary`; exit `2`.
 
 **How to tell pass from fail.** Steps 2 and 3 must print byte-identical stdout (compare with
-`diff <(...) <(...)`); if bare `runs` differs, the default action regressed. Steps 6 and 7 pass
+`diff <(...) <(...)`); if bare `runs` differs, the default action regressed. A `no runs` listing
+means `AIDW_STATE_DIR` is still the preamble fixture instead of A1's base — `list`/`show` cannot
+see the `alpha`/`beta` runs, so this is a setup failure, not a regression. Steps 6 and 7 pass
 only if the exit code is exactly `2`, stdout is empty, and the corrected invocation is the
 last non-empty stderr line pointing at the **global** placement; a bare Click
 `No such option` without the correction, or a traceback, is a fail. For step 1, fail if either
@@ -155,7 +204,8 @@ new action is missing from the help or the unknown-action message.
 
 All B scenarios run `uv run --frozen aidw --repo . runs …` from the branch checkout with
 `AIDW_STATE_DIR` pointing at the throwaway base. Replace `…` with the command each scenario
-names.
+names. (B1 exports a fresh empty base of its own; B2 onwards want the preamble fixture, so
+re-export it after A1 and after B1.)
 
 #### B1. Empty state root: the literal `no runs`, exit 0
 
@@ -187,7 +237,7 @@ root with zero indexed runs the literal line is the whole output.
 
 **Prerequisites.** The preamble fixture, freshly seeded (delete
 `$AIDW_STATE_DIR/observability.db` first if it exists so the view syncs the fixture), and
-the `10-OB3.1-b1` run id the seed printed, exported as `AIDW_RUN_ID_B1`. No worktree lock is held for any
+the `10-OB3.1-b1` run id the seed printed, exported as `$B1_RUN_ID`. No worktree lock is held for any
 seeded run.
 
 **Commands or steps.**
@@ -202,7 +252,7 @@ outcomes: failed=1 succeeded=1
 cost: $0.4375
 active runs: 0
 recent failures: 1
-  beta  $AIDW_RUN_ID_B1  failed (gate-red)
+  beta  $B1_RUN_ID  failed (gate-red)
 ```
 
 The first line's date is the UTC calendar date, which may differ from your local date; the
@@ -460,13 +510,18 @@ DB path. After release, a plain `runs summary` must build the index and exit `0`
 
 #### B9. A damaged run skipped by the sync is named once on stderr
 
-**Prerequisites.** The seeded fixture already synced (so the index is fresh), then one extra
-run directory containing an unreadable `state.json`:
+**Prerequisites.** The preamble fixture rebuilt and already synced, so the index is fresh and its
+`by workflow` table is the four-run one (rebuild it if you ran B6/B7, whose extra `late` runs
+change those sums — delete the base, re-run the preamble seed, then `runs summary` once to sync),
+then one extra run directory containing an unreadable `state.json`:
 
 ```bash
 mkdir -p "$AIDW_STATE_DIR/alpha/runs/20261130T000000Z-10-OB3.1-damaged-implement"
 printf '{not json' > "$AIDW_STATE_DIR/alpha/runs/20261130T000000Z-10-OB3.1-damaged-implement/state.json"
 ```
+
+The note appears because that directory is newer than the index's `last_sync_at`, so the staleness
+rule (B6) re-runs the sync even though the index was fresh a moment ago.
 
 **Commands or steps.**
 
@@ -481,9 +536,20 @@ printf '{not json' > "$AIDW_STATE_DIR/alpha/runs/20261130T000000Z-10-OB3.1-damag
 **Expected observable result.**
 
 1. Exit `0`; stderr is exactly one line:
-   `note: 1 run(s) could not be read and are left out of the index`; stdout is the B3
-   `by workflow` table unchanged.
-2. Exit `0`; the same one-line stderr note; stdout is the B4 JSON, unchanged.
+   `note: 1 run(s) could not be read and are left out of the index`; stdout is the fixture's own
+   `by workflow` table, unchanged (cost shown to four decimals here, unlike the B3 tables that
+   selected a single metric):
+
+   ```
+   by workflow
+     fix  cost=$0.0625  tokens=50  duration=7s
+     implement  cost=$0.6875  tokens=820  duration=85s
+     review  cost=$0.2500  tokens=300  duration=30s
+   ```
+
+2. Exit `0`; the same one-line stderr note; stdout is the B4 JSON, unchanged — byte-identical to
+   what the clean fixture prints, with the `review` entry
+   `{"key": "review", "cost_usd": 0.25, "total_tokens": 300, "duration_seconds": 30.0}`.
 3. The repeated commands print **byte-identical stdout** to steps 1 and 2 and have empty stderr.
 
 **How to tell pass from fail.** Pass only if the note appears exactly once, only on stderr, and
