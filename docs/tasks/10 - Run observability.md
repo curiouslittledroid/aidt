@@ -188,7 +188,7 @@ Two citation traps, worth stating once:
     corrupt-DB replacement, `last_sync_at`'s ISO-8601 start stamp, the repo-level delete scope
     and `gate_outcomes.command`'s JSON encoding. Implement them; do not re-decide one locally.
 
-- [ ] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
+- [x] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
   - Done when: `aidw/observability.py` exposes pure read functions that take a caller-owned
     `sqlite3.Connection` and only SELECT — no `open_db`, mkdir, schema creation or write, because
     the missing/corrupt-DB rebuild and the lazy sync stay with the query commands that own them —

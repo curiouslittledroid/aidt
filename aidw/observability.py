@@ -31,9 +31,21 @@ instead of being skipped (Z92(g)). ``full=True`` forces the rescan. Rows whose r
 is gone are deleted, and a removed whole ``<repo-slug>`` directory takes its ``repos`` row
 with it, so the index mirrors the tree at both levels (Z92(h)).
 
-Not this module's job (the phase's later tasks): the query/aggregation API (OB2.2), the
-``aidw runs sync`` command and lazy sync-on-query (OB3.2), the CLI/TUI/HTTP views
-(OB3.1/OB4.1/OB5.1) and any materialized rollup table (§5 rules those out).
+The four views of §7 — :func:`summary`, :func:`stats`, :func:`failures` and :func:`active` —
+are the module's read side (10-OB2.2, §7.1, Z105). They are **pure over a caller-owned**
+:class:`sqlite3.Connection`: each one only SELECTs, so none of them calls :func:`open_db`
+(a write path — it mkdirs, creates the schema and replaces a corrupt file whole), creates
+the DB or writes a row (Z105(a)). §9's missing/corrupt-DB rebuild and §4.1's lazy
+sync-on-query therefore stay with the commands that own them (OB3.1/OB3.2). Each view
+returns one frozen dataclass with a deterministic :meth:`to_dict` form for the future
+``--json`` surfaces (Z105(b), the :class:`SyncResult`/:class:`aidw.outcome.Outcome`
+precedent), and every returned structure is deterministically ordered (Z105(g)): stat groups
+ascend by group key, failure and active rows are newest-first by ``created_at`` with
+``(repo_slug, run_id)`` breaking ties.
+
+Not this module's job (the phase's later tasks): the ``aidw runs sync`` command and lazy
+sync-on-query (OB3.2), the CLI/TUI/HTTP views (OB3.1/OB4.1/OB5.1) and any materialized
+rollup table (§5 rules those out).
 """
 
 from __future__ import annotations
@@ -47,15 +59,25 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from aidw import state as state_module
 from aidw.lock import is_held
+from aidw.outcome import INTERRUPTED
 from aidw.outcome import RUNNING as RUNNING_OUTCOME
 from aidw.outcome import classify_run
-from aidw.state import GateOutcome, RunState, StageRecord
+from aidw.state import (
+    ABORTED,
+    BLOCKED,
+    FAILED,
+    PASSED,
+    GateOutcome,
+    RunState,
+    StageRecord,
+)
+
 
 # --------------------------------------------------------------------------- #
 # The paths (docs/specs/run-observability.md §4, Z92(b)/Z92(d))
@@ -957,3 +979,605 @@ def sync(
                 return _sync(conn, base, stamp=stamp, full=full)
         finally:
             conn.close()
+
+
+# --------------------------------------------------------------------------- #
+# The four query views (§7, §7.1, Z105) — pure over a caller-owned connection
+# --------------------------------------------------------------------------- #
+
+#: §7.1's "recent failures" window: the last seven UTC calendar days **counting today**, so
+#: ``today - 6 <= day <= today``. A *count* of days, not an offset: Z105(c) says seven, and
+#: an offset of seven would be eight days.
+RECENT_FAILURE_DAYS = 7
+
+#: §3.2's reason-carrying outcomes (Z105(d)). Every other outcome either succeeded or is
+#: live: ``succeeded`` has no reason and ``running`` has none either, so a literal
+#: "non-``succeeded``" filter would drag a live run into the failures view with an empty
+#: reason.
+FAILURE_OUTCOMES: tuple[str, ...] = (FAILED, BLOCKED, ABORTED, INTERRUPTED)
+
+#: Which indexed table a :class:`FailureDetail` came from. A *name*, not a boolean, because
+#: the row has to say whether the key is a gate or a stage.
+DETAIL_GATE = "gate"
+DETAIL_STAGE = "stage"
+
+
+@dataclass(frozen=True)
+class ActiveRun:
+    """One live run — a ``runs`` row with ``is_active`` (§7's Active runs, §7.1).
+
+    ``is_active`` is the *stored* column, written by ``sync`` from the read-only
+    :func:`aidw.lock.is_held` probe (Z92(c)): a view never re-probes the lock, and freshness
+    is the query command's lazy sync (OB3.2), not this function's job.
+    """
+
+    repo_slug: str
+    run_id: str
+    workflow: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """The deterministic ``--json`` form (§7.1, Z105(b)) — fixed key order, no sets."""
+        return {
+            "repo_slug": self.repo_slug,
+            "run_id": self.run_id,
+            "workflow": self.workflow,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
+class ActiveView:
+    """§7's Active runs in one frozen container (§7.1, Z105(b)).
+
+    One top-level dataclass, not the bare row tuple: Z105(b) fixes a container *per view*,
+    so wrapping the rows here is what makes ``active`` answer the same shape as
+    :class:`SummaryView` and :class:`StatsView`. ``runs`` is a tuple for the same reason
+    :class:`FailureGroup.runs` is — a list field on a frozen dataclass stays mutable in
+    place.
+    """
+
+    runs: tuple[ActiveRun, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"runs": [run.to_dict() for run in self.runs]}
+
+
+@dataclass(frozen=True)
+class FailureDetail:
+    """The single failing stage/gate a run row names (§7's Failures bullet, Z105(e)).
+
+    One detail, not a list: §7, §7.1, Z105(e) and AC-3 are singular throughout. ``source``
+    says which table it came from and ``name`` is the gate key or the stage name.
+    """
+
+    source: str
+    name: str
+    status: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"source": self.source, "name": self.name, "status": self.status}
+
+
+@dataclass(frozen=True)
+class FailureRun:
+    """One run that carries a failure reason, with the failing stage/gate named if any."""
+
+    repo_slug: str
+    run_id: str
+    workflow: str
+    outcome: str
+    reason: str
+    created_at: str
+    #: ``None`` when neither ``stages`` nor ``gate_outcomes`` carries a signal — legitimate
+    #: for the reasons whose evidence §5 does not index (§3.2's ``author-blocked``,
+    #: ``test-failed``, ``human-denied`` and ``review-blocked`` live in ``gates``/``pr``).
+    detail: FailureDetail | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "repo_slug": self.repo_slug,
+            "run_id": self.run_id,
+            "workflow": self.workflow,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "created_at": self.created_at,
+            "detail": None if self.detail is None else self.detail.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class FailureGroup:
+    """One reason and the runs that carried it (§7's "grouped by ``reason``").
+
+    ``runs`` is a tuple, not a list: a list field on a frozen dataclass is still mutable in
+    place, which is exactly what Z105(b)'s "cannot be edited in place" forbids. The order
+    inside a group is newest-first by ``created_at`` (§7.1's ordering bullet).
+    """
+
+    reason: str
+    runs: tuple[FailureRun, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reason": self.reason,
+            "count": len(self.runs),
+            "runs": [run.to_dict() for run in self.runs],
+        }
+
+
+@dataclass(frozen=True)
+class FailuresView:
+    """§7's Failures view in one frozen container (§7.1, Z105(b)).
+
+    The grouping the spec asks for is not the top-level shape: Z105(b) fixes one dataclass
+    per view, so the reason groups live in ``groups`` rather than being the return value.
+    """
+
+    groups: tuple[FailureGroup, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"groups": [group.to_dict() for group in self.groups]}
+
+
+@dataclass(frozen=True)
+class StatGroup:
+    """One group of the By model / By day / By workflow aggregations (§7)."""
+
+    key: str
+    cost_usd: float
+    total_tokens: int
+    duration_seconds: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "cost_usd": self.cost_usd,
+            "total_tokens": self.total_tokens,
+            "duration_seconds": self.duration_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class StatsView:
+    """All three §7 aggregations in one structure (§7.1, Z105(e)).
+
+    ``--by`` selection is presentation: §7.1's Filters column gives ``stats`` only
+    ``since``/``until``/``repo``, and §7 says ``--metric`` merely selects which metric to
+    print, so the function always returns every grouping and every metric.
+    """
+
+    by_model: tuple[StatGroup, ...]
+    by_day: tuple[StatGroup, ...]
+    by_workflow: tuple[StatGroup, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "by_model": [group.to_dict() for group in self.by_model],
+            "by_day": [group.to_dict() for group in self.by_day],
+            "by_workflow": [group.to_dict() for group in self.by_workflow],
+        }
+
+
+@dataclass(frozen=True)
+class OutcomeCount:
+    """One outcome word and how many of today's runs ended with it (§7's ``summary``)."""
+
+    outcome: str
+    count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"outcome": self.outcome, "count": self.count}
+
+
+@dataclass(frozen=True)
+class SummaryView:
+    """Today's picture (§7.1): counts, cost, live runs and the week's failures."""
+
+    #: The UTC day the view answers for, ISO-8601 — the window edges are in the structure so
+    #: a caller can print them without re-deriving (and without a local-time guess).
+    today: str
+    outcome_counts: tuple[OutcomeCount, ...]
+    cost_usd_today: float
+    active_runs: tuple[ActiveRun, ...]
+    recent_failures: tuple[FailureRun, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "today": self.today,
+            "outcome_counts": [count.to_dict() for count in self.outcome_counts],
+            "cost_usd_today": self.cost_usd_today,
+            "active_runs": [run.to_dict() for run in self.active_runs],
+            "recent_failures": [run.to_dict() for run in self.recent_failures],
+        }
+
+
+def _day(value: str | None, *, parameter: str) -> str | None:
+    """One ``since``/``until`` argument as a normalized ISO UTC calendar date (Z105(f)).
+
+    Dates, not timestamps: §6.2's placeholders are ``<date>``, §5 derives every day from
+    ``runs.created_at`` and a bound is inclusive at both ends. Normalizing through
+    :meth:`datetime.date.fromisoformat` + :meth:`~datetime.date.isoformat` makes the SQL
+    string comparison against ``date(created_at)`` sound and refuses a malformed bound
+    loudly instead of silently matching nothing.
+    """
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"{parameter} must be an ISO-8601 UTC calendar date (YYYY-MM-DD)"
+        ) from error
+
+
+def _run_filter(
+    *,
+    since: str | None,
+    until: str | None,
+    repo: str | None,
+    alias: str = "r",
+) -> tuple[str, list[Any]]:
+    """The SQL predicate shared by every view's filters (§7.1, Z105(e)/(f)).
+
+    ``alias`` is this module's own table alias (``r``), never caller data. The day bounds
+    compare ``date(created_at)`` — §5's UTC day derivation — so ``until`` includes its whole
+    day and a run is bucketed by the run's stamp, never by ``stages.started_at``.
+    """
+    clauses: list[str] = []
+    params: list[Any] = []
+    if since is not None:
+        clauses.append(f"date({alias}.created_at) >= ?")
+        params.append(since)
+    if until is not None:
+        clauses.append(f"date({alias}.created_at) <= ?")
+        params.append(until)
+    if repo is not None:
+        clauses.append(f"{alias}.repo_slug = ?")
+        params.append(repo)
+    return (" AND ".join(clauses) if clauses else "1 = 1"), params
+
+
+def _stat_groups(
+    conn: sqlite3.Connection, sql: str, params: list[Any]
+) -> tuple[StatGroup, ...]:
+    """Run one ``GROUP BY`` statement and normalize its four columns.
+
+    ``SUM`` over a group whose every counter is NULL coalesces to ``0`` — Z93's empty-sum
+    precedent ("the sum of an empty list, no work measured"), never a NULL a renderer has to
+    special-case. The SQL already coalesces; the Python side only converts the driver's
+    numbers and never re-rounds them. Requirement 4 and §7 pin the ``SUM`` itself, and the
+    stage-scoped model grouping is where a stored-value precision assumption breaks: five
+    ``0.0000003`` stage rows sum to ``0.0000015``, which six-decimal rounding turned into
+    ``0.000002`` (Z105(iii)). Rounding is a renderer's job, and a group's float noise is not
+    (g)'s concern because (g) fixes *ordering*, not arithmetic.
+    """
+    rows = conn.execute(sql, params).fetchall()
+    return tuple(
+        StatGroup(
+            key=str(row[0] or ""),
+            cost_usd=float(row[1] or 0.0),
+            total_tokens=int(row[2] or 0),
+            duration_seconds=float(row[3] or 0.0),
+        )
+        for row in rows
+    )
+
+
+def stats(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    repo: str | None = None,
+) -> StatsView:
+    """The By model / By day / By workflow aggregations (§7's bullets, §7.1).
+
+    Reads ``cost_usd``, ``total_tokens`` and ``duration_seconds`` per §4.1's derived columns,
+    never re-deriving a span: ``duration_seconds`` is the sum of stage durations (Z92(a)).
+
+    * **By model** is stage-scoped: its groups are summed over ``stages`` rows, and it joins
+      ``runs`` only to take each stage's day and repo from its parent run — bucketing a stage
+      group by ``stages.started_at`` would misplace a run that crosses midnight (§5).
+    * **By day** and **by workflow** are run-scoped and read ``runs`` directly.
+
+    ``since``/``until`` are inclusive UTC calendar dates on the run's ``created_at`` day
+    (Z105(f)); ``repo`` selects one slug. Groups ascend by group key (model name, ISO day,
+    workflow) whichever way their numbers move, so equal inputs give byte-equal structures
+    (Z105(g)).
+
+    Pure over ``conn``: SELECT only, no ``open_db``, no write (Z105(a)).
+    """
+    since_day = _day(since, parameter="since")
+    until_day = _day(until, parameter="until")
+    where, params = _run_filter(since=since_day, until=until_day, repo=repo)
+
+    by_model = _stat_groups(
+        conn,
+        "SELECT COALESCE(s.model, '') AS group_key,"
+        " COALESCE(SUM(s.cost_usd), 0),"
+        " COALESCE(SUM(s.total_tokens), 0),"
+        " COALESCE(SUM(s.duration_seconds), 0)"
+        " FROM stages AS s"
+        " JOIN runs AS r ON r.repo_slug = s.repo_slug AND r.run_id = s.run_id"
+        f" WHERE {where}"
+        " GROUP BY group_key"
+        " ORDER BY group_key ASC",
+        params,
+    )
+    by_day = _stat_groups(
+        conn,
+        "SELECT date(r.created_at) AS group_key,"
+        " COALESCE(SUM(r.cost_usd), 0),"
+        " COALESCE(SUM(r.total_tokens), 0),"
+        " COALESCE(SUM(r.duration_seconds), 0)"
+        " FROM runs AS r"
+        f" WHERE {where}"
+        " GROUP BY group_key"
+        " ORDER BY group_key ASC",
+        params,
+    )
+    by_workflow = _stat_groups(
+        conn,
+        "SELECT COALESCE(r.workflow, '') AS group_key,"
+        " COALESCE(SUM(r.cost_usd), 0),"
+        " COALESCE(SUM(r.total_tokens), 0),"
+        " COALESCE(SUM(r.duration_seconds), 0)"
+        " FROM runs AS r"
+        f" WHERE {where}"
+        " GROUP BY group_key"
+        " ORDER BY group_key ASC",
+        params,
+    )
+    return StatsView(by_model=by_model, by_day=by_day, by_workflow=by_workflow)
+
+
+def _failure_where(
+    *,
+    reason: str | None,
+    since: str | None,
+    until: str | None,
+    repo: str | None,
+) -> tuple[str, list[Any]]:
+    """The one predicate the run rows and both detail queries are filtered by.
+
+    Sharing it is what keeps a detail row from naming a run the run query did not return:
+    the outcome set (Z105(d)) is part of the shared predicate, not bolted on afterwards.
+    """
+    placeholders = ", ".join("?" for _ in FAILURE_OUTCOMES)
+    where, params = _run_filter(since=since, until=until, repo=repo)
+    clause = f"r.outcome IN ({placeholders}) AND ({where})"
+    params = list(FAILURE_OUTCOMES) + params
+    if reason is not None:
+        clause += " AND r.reason = ?"
+        params.append(reason)
+    return clause, params
+
+
+def _gate_details(
+    conn: sqlite3.Connection, where: str, params: list[Any]
+) -> dict[tuple[str, str], FailureDetail]:
+    """The failing gate per run: a ``gate_outcomes`` row whose ``status`` is not ``passed``.
+
+    A red gate beats a failing stage (§3.2's rank-1 ``gate-red`` rationale: "the gate verdict
+    is the more actionable fact", Z105(e)). When a run has several, the smallest key wins and
+    ``(key, tree, at)`` ascending makes even that choice deterministic — ``at`` is in the
+    primary key, so one key can legitimately have two rows.
+    """
+    rows = conn.execute(
+        "SELECT g.repo_slug, g.run_id, g.key, g.status"
+        " FROM gate_outcomes AS g"
+        " JOIN runs AS r ON r.repo_slug = g.repo_slug AND r.run_id = g.run_id"
+        f" WHERE {where} AND g.status <> ?"
+        " ORDER BY g.key ASC, g.tree ASC, g.at ASC",
+        [*params, PASSED],
+    ).fetchall()
+    found: dict[tuple[str, str], FailureDetail] = {}
+    for repo_slug, run_id, key, status in rows:
+        # Ordered, so the first row for a run is its smallest gate key.
+        found.setdefault(
+            (str(repo_slug), str(run_id)),
+            FailureDetail(source=DETAIL_GATE, name=str(key), status=str(status)),
+        )
+    return found
+
+
+def _stage_details(
+    conn: sqlite3.Connection, where: str, params: list[Any]
+) -> dict[tuple[str, str], FailureDetail]:
+    """The failing stage per run, by the spec's own predicate (Z105(e)).
+
+    A stage is failing when ``status == "failed"``, when ``stop_reason == "error"`` or when it
+    carries a non-null ``error`` — §3.2's stage-level signals, so a stage that recorded an
+    error without flipping its status is still named. The smallest stage name wins, and
+    ``(repo_slug, run_id, name)`` is the primary key, so one name has one row.
+    """
+    rows = conn.execute(
+        "SELECT s.repo_slug, s.run_id, s.name, s.status"
+        " FROM stages AS s"
+        " JOIN runs AS r ON r.repo_slug = s.repo_slug AND r.run_id = s.run_id"
+        f" WHERE {where} AND (s.status = ? OR s.stop_reason = ? OR s.error IS NOT NULL)"
+        " ORDER BY s.name ASC",
+        [*params, FAILED, "error"],
+    ).fetchall()
+    found: dict[tuple[str, str], FailureDetail] = {}
+    for repo_slug, run_id, name, status in rows:
+        found.setdefault(
+            (str(repo_slug), str(run_id)),
+            FailureDetail(source=DETAIL_STAGE, name=str(name), status=str(status)),
+        )
+    return found
+
+
+def _failure_runs(
+    conn: sqlite3.Connection,
+    *,
+    reason: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    repo: str | None = None,
+) -> tuple[FailureRun, ...]:
+    """The failure rows, newest-first, each with its single failing stage/gate (Z105(e)).
+
+    The order is §7.1's: ``created_at`` descending, ``(repo_slug, run_id)`` ascending to break
+    a tie — so the sort is total and equal inputs give byte-equal tuples (Z105(g)).
+    """
+    where, params = _failure_where(reason=reason, since=since, until=until, repo=repo)
+    rows = conn.execute(
+        "SELECT r.repo_slug, r.run_id, r.workflow, r.outcome,"
+        " COALESCE(r.reason, ''), r.created_at"
+        " FROM runs AS r"
+        f" WHERE {where}"
+        " ORDER BY r.created_at DESC, r.repo_slug ASC, r.run_id ASC",
+        params,
+    ).fetchall()
+    if not rows:
+        return ()
+    gates = _gate_details(conn, where, params)
+    stages = _stage_details(conn, where, params)
+
+    found: list[FailureRun] = []
+    for repo_slug, run_id, workflow, outcome, reason_word, created_at in rows:
+        key = (str(repo_slug), str(run_id))
+        detail = gates.get(key)
+        if detail is None:
+            detail = stages.get(key)
+        found.append(
+            FailureRun(
+                repo_slug=key[0],
+                run_id=key[1],
+                workflow=str(workflow or ""),
+                outcome=str(outcome or ""),
+                reason=str(reason_word or ""),
+                created_at=str(created_at or ""),
+                detail=detail,
+            )
+        )
+    return tuple(found)
+
+
+def failures(
+    conn: sqlite3.Connection,
+    *,
+    reason: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    repo: str | None = None,
+) -> FailuresView:
+    """§7's Failures bullet: the reason-carrying runs, grouped by reason (§7.1).
+
+    The predicate is Z105(d)'s — ``failed``/``blocked``/``aborted``/``interrupted``, never
+    ``succeeded`` and never ``running`` — so every row carries a taxonomy reason (§3.2).
+    Each row names its one failing stage/gate (gate before stage, then the smallest key/name
+    — see :func:`_gate_details` / :func:`_stage_details`), or nothing when neither table has
+    a signal.
+
+    ``reason``/``since``/``until``/``repo`` are this function's filters (§7.1, Z105(e)), with
+    the day bounds inclusive and UTC (§7.1, Z105(f)). Groups ascend by reason — a stable
+    order, not a severity order (Z105(g)) — and rows inside a group are newest first. The
+    groups sit inside one frozen :class:`FailuresView`, the view's single top-level
+    container (Z105(b)).
+
+    Pure over ``conn``: SELECT only (Z105(a)).
+    """
+    rows = _failure_runs(
+        conn,
+        reason=reason,
+        since=_day(since, parameter="since"),
+        until=_day(until, parameter="until"),
+        repo=repo,
+    )
+    grouped: dict[str, list[FailureRun]] = {}
+    for row in rows:
+        grouped.setdefault(row.reason, []).append(row)
+    return FailuresView(
+        groups=tuple(
+            FailureGroup(reason=word, runs=tuple(grouped[word]))
+            for word in sorted(grouped)
+        )
+    )
+
+
+def active(conn: sqlite3.Connection) -> ActiveView:
+    """§7's Active runs: every ``is_active`` row across every repo, newest first (§7.1).
+
+    The stored column is read as it stands: ``is_active`` is ``sync``'s derivation from the
+    read-only lock probe (Z92(c)), so a view never probes a lock and a *stale* answer is the
+    caller's lazy sync to fix (OB3.2). Rows are newest-first by ``created_at`` with
+    ``(repo_slug, run_id)`` breaking ties (Z105(g)) and the rows sitting inside one frozen
+    :class:`ActiveView` (Z105(b)).
+
+    Pure over ``conn``: SELECT only (Z105(a)).
+    """
+    rows = conn.execute(
+        "SELECT r.repo_slug, r.run_id, r.workflow, r.created_at"
+        " FROM runs AS r"
+        " WHERE r.is_active = 1"
+        " ORDER BY r.created_at DESC, r.repo_slug ASC, r.run_id ASC"
+    ).fetchall()
+    return ActiveView(
+        runs=tuple(
+            ActiveRun(
+                repo_slug=str(repo_slug),
+                run_id=str(run_id),
+                workflow=str(workflow or ""),
+                created_at=str(created_at or ""),
+            )
+            for repo_slug, run_id, workflow, created_at in rows
+        )
+    )
+
+
+def summary(conn: sqlite3.Connection, *, today: date | None = None) -> SummaryView:
+    """Today's outcome counts, cost, live runs and the week's failures (§7.1).
+
+    "Today" is a **UTC** calendar day (§5), selected with SQLite's ``date(created_at)`` so
+    the comparison is the same day derivation the ``since``/``until`` bounds use (Z105(f)),
+    never a raw string comparison or the local ``date.today()``.
+
+    ``today`` is a keyword-only :class:`datetime.date`, defaulting to the current UTC date
+    (``datetime.now(timezone.utc).date()``) and injected by a caller/test that wants the
+    window edges without stubbing the clock. ``None`` is the default rather than a literal,
+    because a literal default is evaluated once at import and would freeze the day.
+
+    "Recent failures" are Z105(c)'s last seven UTC calendar days — the inclusive window
+    ``today - 6 <= day <= today``, uncapped and newest first. ``active_runs`` is
+    :func:`active`'s answer (all repos), and ``cost_usd_today`` sums the stored
+    ``runs.cost_usd`` for today, coalescing an all-NULL day to ``0.0`` and rounding to six
+    decimals — the precision those stored values already carry, unlike :func:`stats`'s
+    stage-scoped sum, which is returned as SQL summed it (Z105(iii)).
+
+    Pure over ``conn``: SELECT only (Z105(a)).
+    """
+    day = datetime.now(timezone.utc).date() if today is None else today
+    today_iso = day.isoformat()
+    window_start = (day - timedelta(days=RECENT_FAILURE_DAYS - 1)).isoformat()
+
+    counts = conn.execute(
+        "SELECT COALESCE(r.outcome, '') AS outcome, COUNT(*)"
+        " FROM runs AS r"
+        " WHERE date(r.created_at) = ?"
+        " GROUP BY outcome"
+        " ORDER BY outcome ASC",
+        (today_iso,),
+    ).fetchall()
+    cost = conn.execute(
+        "SELECT COALESCE(SUM(r.cost_usd), 0) FROM runs AS r"
+        " WHERE date(r.created_at) = ?",
+        (today_iso,),
+    ).fetchone()
+
+    # `_failure_runs` already sorts newest-first with the `(repo_slug, run_id)` tie-break, so
+    # flattening the window keeps exactly the order §7.1 fixes for "the failure lists".
+    recent = _failure_runs(conn, since=window_start, until=today_iso)
+
+    return SummaryView(
+        today=today_iso,
+        outcome_counts=tuple(
+            OutcomeCount(outcome=str(word or ""), count=int(number))
+            for word, number in counts
+        ),
+        cost_usd_today=round(float((cost[0] if cost is not None else 0.0) or 0.0), 6),
+        active_runs=active(conn).runs,
+        recent_failures=recent,
+    )
