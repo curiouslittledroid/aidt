@@ -6,9 +6,12 @@ index is provable from files and rows — no Pi model, no workflow run and no ne
 executable form of §4 (storage: one WAL database per state root, one writer, a short
 dedicated sync lock), §4.1 (the whole-root walk, §5's five tables, §4.1's eight-column totals
 derivation, the mtime-skip/``--full`` boundary, run- and repo-level delete-on-rescan, the ISO
-start stamp), §5 (the DDL, ``repos.root``, the JSON-encoded ``gate_outcomes.command``), §8
-(``is_active`` from the read-only probe) and §9 (corrupt DB, unreadable run), and of the nine
-pinned rules in docs/specs/08-decisions.md §17 Z92.
+start stamp), §5 (the DDL, ``repos.root``, the JSON-encoded ``gate_outcomes.command`` and the
+``(repo_slug, run_id, ordinal)`` identity that lets a multi-command gate group be indexed),
+§8 (``is_active`` from the read-only probe) and §9 (corrupt DB, both old-cache triggers, a
+run's ``ValueError`` *and* ``IntegrityError`` counting one unreadable run while
+``ProgrammingError`` escapes), and of the pinned rules in docs/specs/08-decisions.md §17
+Z92 and Z106.
 
 The second half is the four query views (§7, §7.1, Z105): aggregation correctness on a
 seeded index with hand-calculated numbers, the seven-UTC-day window at both edges with the
@@ -40,6 +43,7 @@ import pytest
 
 from aidw import lock
 from aidw import observability as obs
+from aidw import state as state_module
 from aidw.outcome import OUTCOMES, REASONS
 from aidw.state import (
     ABORTED,
@@ -48,6 +52,7 @@ from aidw.state import (
     GATE_FAILED,
     PASSED,
     RUNNING,
+    SKIPPED,
     SUCCEEDED,
     GateOutcome,
     RunState,
@@ -201,12 +206,21 @@ def _gate(
     status: str = PASSED,
     command: list[str] | None = None,
     *,
+    key: str = "suite",
+    tree: str = "tree-abc123",
+    stage: str = "record",
+    at: str = "2026-12-08T09:10:00Z",
     exit_code: int = 0,
     summary: str = "412 passed",
 ) -> GateOutcome:
-    """One verification gate whose command carries an argument with a space (Z92(i))."""
+    """One verification gate whose command carries an argument with a space (Z92(i)).
+
+    ``key``/``tree``/``stage``/``at`` are keyword arguments so a test can build the
+    multi-command gate group that repeats ``(key, tree, at)`` (Z106) — the one shape the old
+    identity could not index.
+    """
     return GateOutcome(
-        key="suite",
+        key=key,
         command=command
         or [
             "uv",
@@ -216,10 +230,10 @@ def _gate(
             "--ignore",
             "docs/implementation results",
         ],
-        tree="tree-abc123",
+        tree=tree,
         status=status,
-        stage="record",
-        at="2026-12-08T09:10:00Z",
+        stage=stage,
+        at=at,
         exit_code=exit_code,
         duration_seconds=391.2,
         summary=summary,
@@ -295,7 +309,13 @@ def test_sync_on_a_missing_state_root_creates_an_empty_index(tmp_path: Path) -> 
 
 
 def test_columns_and_primary_keys_are_the_spec_ddl(tmp_path: Path) -> None:
-    """§5's DDL cell for cell: column names, order and primary key (drift pin)."""
+    """§5's DDL cell for cell: column names, order and primary key (drift pin).
+
+    ``gate_outcomes.ordinal`` sits immediately after ``run_id`` and is part of the key,
+    matching §5's amended DDL and ``(repo_slug, run_id, ordinal)`` (Z106(a)/(b)). The pin
+    asserts the exact order rather than a set: the ordinal's *position* is what makes the
+    columns read like their own primary key, the way ``stages`` does.
+    """
     base = _base(tmp_path)
     obs.sync(base)
 
@@ -355,6 +375,7 @@ def test_columns_and_primary_keys_are_the_spec_ddl(tmp_path: Path) -> None:
         "gate_outcomes": [
             "repo_slug",
             "run_id",
+            "ordinal",
             "key",
             "command",
             "tree",
@@ -371,8 +392,16 @@ def test_columns_and_primary_keys_are_the_spec_ddl(tmp_path: Path) -> None:
         "repos": ["slug"],
         "runs": ["repo_slug", "run_id"],
         "stages": ["repo_slug", "run_id", "name"],
-        "gate_outcomes": ["repo_slug", "run_id", "key", "tree", "at"],
+        "gate_outcomes": ["repo_slug", "run_id", "ordinal"],
     }
+
+    # The code's own declaration, not only the generated DDL: §5's identity, and the version
+    # the old caches are replaced against (Z106). The bump is pinned as "not the identity's
+    # predecessor" rather than as a literal: the ordinal changed the DDL, so a cache written
+    # under the old key must never be reused, and a future bump must not have to edit this
+    # line (the same reason no other assertion restates the version's value).
+    assert obs._PRIMARY_KEYS["gate_outcomes"] == ("repo_slug", "run_id", "ordinal")
+    assert obs.INDEX_SCHEMA_VERSION != "1"
 
     conn = _connect(base)
     try:
@@ -582,6 +611,181 @@ def test_gate_outcomes_command_is_json_encoded_losslessly(tmp_path: Path) -> Non
     assert row["duration_seconds"] == pytest.approx(391.2)
     assert json.loads(row["command"]) == _gate().command
     assert "docs/implementation results" in json.loads(row["command"])
+
+
+# --------------------------------------------------------------------------- #
+# §5 / Z106: the ``gate_outcomes`` identity is the run's 0-based list position
+# --------------------------------------------------------------------------- #
+
+
+def _multi_command_group(
+    *, key: str = "lint", stage: str = "pr", at: str = "2026-12-06T07:51:48Z"
+) -> list[GateOutcome]:
+    """The ``lint`` gate at stage ``pr``: three commands, two recorded in the same second.
+
+    This is exactly the shape that aborted a sync under the old ``(repo_slug, run_id, key,
+    tree, at)`` key (Z106): one key, one tree, one ``at``, three different commands. It is
+    not lint-specific — the same shape is legal for any multi-command gate group — but it is
+    the recorded instance the identity was re-derived from.
+    """
+    shared = {"key": key, "tree": "tree-c840", "stage": stage, "at": at}
+    return [
+        _gate(
+            PASSED,
+            ["uv", "run", "aidw", "doctor"],
+            summary="doctor: 3 ok",
+            **shared,
+        ),
+        _gate(
+            PASSED,
+            ["uv", "run", "aidw", "agents", "validate", "--strict"],
+            summary="14 agents valid",
+            **shared,
+        ),
+        _gate(
+            PASSED,
+            ["uv", "run", "aidw", "prompts", "check"],
+            summary="prompts ok",
+            **shared,
+        ),
+    ]
+
+
+def test_a_multi_command_gate_group_indexes_every_outcome_with_its_ordinal(
+    tmp_path: Path,
+) -> None:
+    """Two outcomes differing only in ``command``/``summary`` are two rows, ordinals 0/1 (§5).
+
+    The identity is the outcome's position in the run's append-ordered list, so the sync
+    completes instead of hitting ``IntegrityError`` on the second row, and the rest of the
+    tree is indexed exactly as before (Z106(a), §12's index bullet).
+    """
+    base = _base(tmp_path)
+    outcomes = _multi_command_group()
+    _write_run(base, BASE_SLUG, RUN_ID, _record(gate_outcomes=outcomes))
+    _write_run(base, OTHER_SLUG, OTHER_RUN_ID, _record(run_id=OTHER_RUN_ID))
+
+    result = obs.sync(base)
+
+    assert result == obs.SyncResult(synced=2)
+    rows = sorted(
+        _read(base, "gate_outcomes", "WHERE run_id = ?", (RUN_ID,)),
+        key=lambda row: row["ordinal"],
+    )
+    assert [row["ordinal"] for row in rows] == [0, 1, 2]
+    # The ordinal is the list position, so the command at ordinal N is list entry N.
+    assert [json.loads(row["command"]) for row in rows] == [
+        list(outcome.command) for outcome in outcomes
+    ]
+    assert [row["summary"] for row in rows] == [outcome.summary for outcome in outcomes]
+    # The repeated columns are ordinary columns now, not the identity.
+    assert {(row["key"], row["tree"], row["at"]) for row in rows} == {
+        ("lint", "tree-c840", "2026-12-06T07:51:48Z")
+    }
+    # The other repo's run is untouched by the group's shape.
+    assert [
+        row["run_id"]
+        for row in _read(base, "gate_outcomes", "WHERE repo_slug = ?", (OTHER_SLUG,))
+    ] == [OTHER_RUN_ID]
+
+
+def test_a_two_row_gate_group_indexes_both_with_ordinals_zero_and_one(
+    tmp_path: Path,
+) -> None:
+    """The minimal motivating case, pinned on its own: same ``(key, tree, at)``, ordinals 0/1."""
+    base = _base(tmp_path)
+    shared = {"key": "lint", "tree": "tree-c840", "stage": "pr", "at": "2026-12-06T07:51:48Z"}
+    first = _gate(
+        PASSED,
+        ["uv", "run", "aidw", "agents", "validate", "--strict"],
+        summary="14 agents valid",
+        **shared,
+    )
+    second = _gate(
+        PASSED,
+        ["uv", "run", "aidw", "prompts", "check"],
+        summary="prompts ok",
+        **shared,
+    )
+    _write_run(base, BASE_SLUG, RUN_ID, _record(gate_outcomes=[first, second]))
+
+    result = obs.sync(base)
+
+    assert (result.synced, result.unreadable) == (1, 0)
+    rows = sorted(_read(base, "gate_outcomes"), key=lambda row: row["ordinal"])
+    assert [(row["ordinal"], json.loads(row["command"])) for row in rows] == [
+        (0, first.command),
+        (1, second.command),
+    ]
+
+
+def test_the_failures_detail_breaks_a_gate_tie_on_the_smallest_ordinal(
+    tmp_path: Path,
+) -> None:
+    """A ``(key, tree, at)`` tie resolves to the row recorded first (§7.1, Z106(c)).
+
+    Two runs carry the same red gate pair in opposite list order, and the two rows differ
+    only in ``status``, so the single detail each run names is a function of position: the
+    smallest ordinal wins, never the sorter's whim and never a status precedence §7 does not
+    state. The old key made this tie unrepresentable, so the SQL had nothing to break it on.
+    """
+    base = _base(tmp_path)
+    first_run = "20261208T120000Z-tie-first-implement"
+    second_run = "20261208T130000Z-tie-second-implement"
+    shared = {"key": "lint", "tree": "tree-c840", "stage": "pr", "at": "2026-12-06T07:51:48Z"}
+    failed = _gate(
+        GATE_FAILED,
+        ["uv", "run", "aidw", "doctor"],
+        exit_code=1,
+        summary="1 failed",
+        **shared,
+    )
+    skipped = _gate(
+        SKIPPED,
+        ["uv", "run", "aidw", "prompts", "check"],
+        summary="not run",
+        **shared,
+    )
+    _write_run(
+        base,
+        BASE_SLUG,
+        first_run,
+        _record(
+            run_id=first_run,
+            created_at="2026-12-08T12:00:00Z",
+            status=BLOCKED,
+            gate_outcomes=[failed, skipped],
+        ),
+    )
+    _write_run(
+        base,
+        BASE_SLUG,
+        second_run,
+        _record(
+            run_id=second_run,
+            created_at="2026-12-08T13:00:00Z",
+            status=BLOCKED,
+            gate_outcomes=[skipped, failed],
+        ),
+    )
+
+    obs.sync(base)
+
+    conn = _connect(base)
+    try:
+        view = obs.failures(conn)
+    finally:
+        conn.close()
+    details = {
+        (run.repo_slug, run.run_id): run.detail for group in view.groups for run in group.runs
+    }
+    assert {
+        key: (detail.source, detail.name, detail.status)
+        for key, detail in details.items()
+    } == {
+        (BASE_SLUG, first_run): (obs.DETAIL_GATE, "lint", GATE_FAILED),
+        (BASE_SLUG, second_run): (obs.DETAIL_GATE, "lint", SKIPPED),
+    }
 
 
 def test_a_failing_gate_classifies_the_run_gate_red(tmp_path: Path) -> None:
@@ -799,6 +1003,126 @@ def test_a_db_written_by_another_index_schema_is_rebuilt(tmp_path: Path) -> None
     meta = _meta(base)
     assert meta[obs.META_SCHEMA_VERSION] == obs.INDEX_SCHEMA_VERSION
     assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
+#: §5's **pre-10-OB2.1a** ``gate_outcomes`` DDL — keyed on ``(repo_slug, run_id, key, tree,
+#: at)``, with no ``ordinal`` column. Written out by hand rather than derived from the code
+#: under test, so the test states the old shape instead of asking the new code what it was.
+_V1_GATE_OUTCOMES_DDL = (
+    "CREATE TABLE IF NOT EXISTS gate_outcomes ("
+    " repo_slug TEXT, run_id TEXT, key TEXT, command TEXT, tree TEXT, status TEXT,"
+    " stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,"
+    " PRIMARY KEY (repo_slug, run_id, key, tree, at))"
+)
+
+
+def _write_old_cache(base: Path, *, schema_version: str | None) -> None:
+    """Lay down a cache in the previous identity's shape, as the two §9 states leave it.
+
+    ``schema_version`` writes the stored ``meta`` row — a cache from an older toolkit. ``None``
+    leaves ``meta`` empty, which is what a failed first build leaves when its rows roll back
+    after ``_create_schema`` committed the DDL (Z106(d)). The ``scratch`` table is the
+    sentinel: only a whole-file replacement removes it, an in-place repair would keep it.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(base / obs.DB_FILENAME))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        for statement in obs.SCHEMA_STATEMENTS:
+            # The other four tables are not what the trigger is about; the identity under test
+            # is the v1 ``gate_outcomes`` DDL hand-written below.
+            if "gate_outcomes" not in statement:
+                conn.execute(statement)
+        conn.execute(_V1_GATE_OUTCOMES_DDL)
+        conn.execute("CREATE TABLE scratch (a TEXT)")
+        conn.execute("INSERT INTO scratch VALUES ('kept only if the file was repaired')")
+        if schema_version is not None:
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                (obs.META_SCHEMA_VERSION, schema_version),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _table_names(base: Path) -> set[str]:
+    conn = _connect(base)
+    try:
+        return {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+
+
+def test_a_versioned_old_cache_rebuilds_whole_with_the_ordinal_identity(
+    tmp_path: Path,
+) -> None:
+    """§9's first trigger, against the real old cache: a stored version of ``"1"``.
+
+    No migration and no ``ALTER TABLE``: the file a previous toolkit wrote is replaced whole
+    and rebuilt with ``ordinal`` in the key, so an old cache rebuilds itself on open.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    _write_old_cache(base, schema_version="1")
+
+    result = obs.sync(base)
+
+    assert (result.synced, result.unreadable) == (1, 0)
+    assert _meta(base)[obs.META_SCHEMA_VERSION] == obs.INDEX_SCHEMA_VERSION
+    assert [row["ordinal"] for row in _read(base, "gate_outcomes")] == [0]
+    assert "scratch" not in _table_names(base)  # the file was recreated, never repaired
+
+
+def test_a_cache_with_tables_but_no_schema_version_row_is_replaced_whole(
+    tmp_path: Path,
+) -> None:
+    """§9's second trigger: the DDL committed and the ``meta`` rows rolled back (Z106(d)).
+
+    Without the trigger this file is unusable in a way ``_stored_schema_version`` cannot see
+    — it answers ``None`` exactly as a fresh DB does — so every later sync would raise
+    ``OperationalError: no such column: ordinal`` until a human deleted it.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    _write_old_cache(base, schema_version=None)
+
+    result = obs.sync(base)
+
+    assert (result.synced, result.unreadable) == (1, 0)
+    assert _meta(base)[obs.META_SCHEMA_VERSION] == obs.INDEX_SCHEMA_VERSION
+    assert _one(base, "gate_outcomes")["ordinal"] == 0
+    assert "scratch" not in _table_names(base)  # replaced whole, not repaired in place
+
+
+def test_a_fresh_db_is_not_treated_as_an_interrupted_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A genuinely fresh DB (no tables yet) passes untouched — the two ``None``s differ (§9).
+
+    ``_stored_schema_version`` answers ``None`` for the fresh file *and* for the meta-less
+    old cache, so the condition is the tables, not the version. An empty file is the fresh
+    case exactly: sqlite opens it and creates the schema on demand.
+    """
+    base = _base(tmp_path)
+    discarded: list[Path] = []
+    # If the fresh path took the replacement branch, the retry would raise here too — the spy
+    # keeps the assertion about *which* path ran, not just that the sync ended.
+    monkeypatch.setattr(obs, "_discard_db", lambda path: discarded.append(path))
+    base.mkdir(parents=True, exist_ok=True)
+    (base / obs.DB_FILENAME).write_bytes(b"")
+
+    result = obs.sync(base)
+
+    assert discarded == []
+    assert result == obs.SyncResult()
+    assert _meta(base)[obs.META_SCHEMA_VERSION] == obs.INDEX_SCHEMA_VERSION
+    assert set(obs.TABLES) <= _table_names(base)
 
 
 # --------------------------------------------------------------------------- #
@@ -1302,6 +1626,107 @@ def test_a_derivation_failure_keeps_the_runs_existing_rows(tmp_path: Path) -> No
     )["duration_seconds"] == 10.0
 
 
+def test_a_constraint_violation_is_one_unreadable_run_with_its_rows_intact(
+    tmp_path: Path,
+) -> None:
+    """Z106(b): an ``IntegrityError`` joins the per-run guard, not the aborted transaction.
+
+    Two stages of one name is the class ``load`` cannot refuse: Z95 validates each entry's
+    shape, not their uniqueness, so the ``stages`` primary key is the first place it can be
+    noticed. One such run must be one ``unreadable`` with its previously indexed rows intact
+    (the Z95 savepoint precedent), the other runs still synced, and the transaction intact.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    _write_run(base, OTHER_SLUG, OTHER_RUN_ID, _record(run_id=OTHER_RUN_ID))
+    duplicated_id = "20261208T110000Z-duplicate-implement"
+    one_stage = StageRecord(
+        name="test",
+        agent="implementer",
+        model="anthropic/claude-opus-4.5",
+        status=SUCCEEDED,
+        duration_seconds=1.0,
+    )
+    directory = _write_run(
+        base,
+        BASE_SLUG,
+        duplicated_id,
+        _record(
+            run_id=duplicated_id,
+            created_at="2026-12-08T11:00:00Z",
+            stages=[one_stage],
+            gate_outcomes=[],
+        ),
+    )
+    assert obs.sync(base).synced == 3
+    assert _one(base, "stages", "WHERE run_id = ?", (duplicated_id,))["name"] == "test"
+
+    damaged = json.loads(_state_json(directory).read_text(encoding="utf-8"))
+    damaged["stages"].append(dict(damaged["stages"][0]))
+    _state_json(directory).write_text(json.dumps(damaged), encoding="utf-8")
+    # The premise, asserted rather than assumed: `load` accepts the record.
+    assert len(state_module.load(directory).stages) == 2
+
+    # ``full=True`` so the timing of the mtime rule is not what the test exercises.
+    result = obs.sync(base, full=True)
+
+    assert (result.synced, result.unreadable) == (2, 1)
+    # Every other run is still indexed, in both repos...
+    assert {(row["repo_slug"], row["run_id"]) for row in _read(base, "runs")} == {
+        (BASE_SLUG, RUN_ID),
+        (OTHER_SLUG, OTHER_RUN_ID),
+        (BASE_SLUG, duplicated_id),
+    }
+    assert len(_read(base, "gate_outcomes", "WHERE run_id = ?", (RUN_ID,))) == 1
+    # ...and the run the constraint refused kept its earlier rows, never half-written by
+    # the ``_delete_run`` the savepoint rolled back.
+    assert [
+        row["name"]
+        for row in _read(base, "stages", "WHERE run_id = ?", (duplicated_id,))
+    ] == ["test"]
+    assert _one(base, "stages", "WHERE run_id = ?", (duplicated_id,))[
+        "duration_seconds"
+    ] == 1.0
+
+
+def test_a_programming_error_still_escapes_the_per_run_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Z94/Z97/Z106: a wrong statement is a code defect, never counted as damaged evidence.
+
+    A wrong placeholder count raises ``sqlite3.ProgrammingError`` — the same class a wrongly
+    typed value used to raise before Z97's bind helpers — so this pins the guard's *scope*,
+    not only its happy path: were the catch widened to ``DatabaseError``/``Exception``, the
+    sync below would quietly report one ``unreadable`` run and this test would fail.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    real_insert_sql = obs._insert_sql
+
+    def broken(table: str) -> str:
+        if table == "stages":
+            # Three columns and three placeholders, so sqlite compiles the statement — the
+            # defect is exposed at bind time, where the driver raises ``ProgrammingError``
+            # ("Incorrect number of bindings supplied").
+            return "INSERT INTO stages (repo_slug, run_id, name) VALUES (?, ?, ?)"
+        return real_insert_sql(table)
+
+    monkeypatch.setattr(obs, "_insert_sql", broken)
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        obs.sync(base)
+
+    # Nothing was counted and nothing was written: the whole transaction rolled back.
+    assert _read(base, "runs") == []
+    assert _read(base, "stages") == []
+    assert _read(base, "gate_outcomes") == []
+
+    # The failure left no unusable cache behind: the next sync indexes the run normally.
+    monkeypatch.undo()
+    assert obs.sync(base).synced == 1
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
 # --------------------------------------------------------------------------- #
 # §8 / Z92(c): is_active from the read-only probe, never acquire
 # --------------------------------------------------------------------------- #
@@ -1507,8 +1932,9 @@ def test_sync_property(tmp_path: Path) -> None:
     Invariants for every sample: the index mirrors the tree (one ``repos`` row per slug
     directory, one ``runs`` row per ``state.json``); ``outcome``/``reason`` stay in their
     closed vocabularies and ``is_active`` is 0/1; all eight totals columns equal the
-    derivation recomputed from the record; a second full sync is a no-op (idempotent); and
-    no ``state.json`` byte changes across either sync.
+    derivation recomputed from the record; every ``gate_outcomes`` row's ``ordinal`` is its
+    position in the record's list and the row set is exactly that list (Z106(a)); a second
+    full sync is a no-op (idempotent); and no ``state.json`` byte changes across either sync.
     """
     rng = random.Random(SYNC_PROPERTY_SEED)
 
@@ -1534,6 +1960,7 @@ def test_sync_property(tmp_path: Path) -> None:
         runs = {(row["repo_slug"], row["run_id"]): row for row in _read(base, "runs")}
         assert set(runs) == set(written), case
         assert {row["slug"] for row in _read(base, "repos")} == set(slugs), case
+        gate_rows = _read(base, "gate_outcomes")
 
         for (slug, run_id), record in written.items():
             row = runs[(slug, run_id)]
@@ -1555,6 +1982,24 @@ def test_sync_property(tmp_path: Path) -> None:
                 sum(float(stage.duration_seconds or 0.0) for stage in stages)
             ), case
             assert (row["is_active"] == 1) == (row["outcome"] == "running"), case
+
+            # §5 / Z106(a): ``ordinal`` is the record's 0-based list position, recomputed on
+            # every rescan — so a repeated ``(key, tree, at)`` indexes every row and the
+            # record's order is the index's order.
+            own_gates = sorted(
+                (
+                    gate_row
+                    for gate_row in gate_rows
+                    if (gate_row["repo_slug"], gate_row["run_id"]) == (slug, run_id)
+                ),
+                key=lambda gate_row: gate_row["ordinal"],
+            )
+            assert [gate_row["ordinal"] for gate_row in own_gates] == list(
+                range(len(record.gate_outcomes))
+            ), case
+            assert [
+                json.loads(gate_row["command"]) for gate_row in own_gates
+            ] == [list(outcome.command) for outcome in record.gate_outcomes], case
 
         first = _table_dump(base)
         obs.sync(base, full=True)
@@ -2577,8 +3022,9 @@ def test_views_property(tmp_path: Path) -> None:
     independent Python sum over the indexed rows (unfiltered and for a random
     ``repo``/``since``/``until``); the failure set is exactly the reason-carrying outcomes and
     each row's single detail follows Z105(e)'s rule (gate before stage, then the smallest
-    key/name, ``None`` when neither table has a signal); the failure rows are in Z105(g)'s
-    order; ``active`` lists exactly the stored ``is_active`` rows newest first; and
+    key/name, then the smallest ``ordinal`` on a ``(key, tree, at)`` tie (Z106(c)), ``None``
+    when neither table has a signal); the failure rows are in Z105(g)'s order; ``active``
+    lists exactly the stored ``is_active`` rows newest first; and
     ``summary``'s counts/cost cover the injected day while its recent failures are exactly
     that window of the failure list. Two consecutive calls are byte-equal.
     """
@@ -2693,7 +3139,10 @@ def test_views_property(tmp_path: Path) -> None:
                         if (row["repo_slug"], row["run_id"]) == key
                         and row["status"] != PASSED
                     ),
-                    key=lambda row: (row["key"], row["tree"], row["at"]),
+                    # §7.1 / Z106(c): the total order the SQL itself guarantees — smallest
+                    # key, then tree, then ``at``, and a full tie broken by the smallest
+                    # ordinal (the row recorded first).
+                    key=lambda row: (row["key"], row["tree"], row["at"], row["ordinal"]),
                 )
                 failing_stages = sorted(
                     (
