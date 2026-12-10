@@ -243,7 +243,12 @@ aidw tasks     [--todo] [--phase NN] [--epic X] [--show "<phase> <epic> <task>"]
 aidw agents    list | show <id> | validate [--strict]
 aidw exec      --agent <id> --prompt <name|path> [--var ...] [--workflow <label>]
                [--label <label>] [--strict] [--dry-run]
-aidw runs      list | show <run-id> | resume <run-id>
+aidw runs      summary | stats --by model|day|workflow [--metric cost|tokens|duration|all]
+               [--since <date>] [--until <date>] [--repo <slug>] [--json]
+               | list | show <run-id> | resume <run-id>
+               `stats`'s `--repo <slug>` is `runs`'s own redeclared option — a repo slug,
+               not a path — and `list`/`show`/`resume` refuse it with the exit-2 usage
+               error naming the global placement (docs/specs/run-observability.md §6.2)
 aidw prompts   list | check
 aidw gate      run <key> -- <command> [args...] | list
                run a whole-repo verification gate once per tree; a later stage of the

@@ -185,13 +185,61 @@ Verdict: READY
 - decision 7 :: A — AC-1's "stable 'no runs' form" and `runs list`'s literal `no runs` give one empty-root vocabulary
 - decision 8 :: A — §6.2's synopsis and the Done when name `--json` only for `stats`, and `SummaryView.to_dict()` is already ready for a later surface amendment
 
+## Applied
+
+Applied the eight answers in `## Decision` (all recommended defaults, 1A–8A) on 2026-12-10, and
+nothing else.
+
+- **Decision 1 (A).** `docs/specs/run-observability.md` §6.2 records the two new actions as
+  flat on the existing `runs` command, `stats`' options declared on it (the `gate` precedent),
+  so `GlobalOptionsGroup`'s top-level-only option map is untouched.
+- **Decision 2 (A).** §6.2 and `docs/specs/06-configuration.md` §14 fix `--repo <slug>` as
+  `stats`'s filter — a redeclaration of the global spelling — while `list`/`show`/`resume`
+  keep the exit-2 usage error naming the global placement.
+- **Decision 3 (A).** §7.1's container bullet and AC-2 fix `--json` as the full
+  `StatsView.to_dict()` — all three groupings, every metric — with `--by`/`--metric` selecting
+  the text rendering only.
+- **Decision 4 (A).** The header amendment and OB3.1's `Notes` state that this task's two views
+  wire the lazy sync and OB3.2 extends it to `failures`/`list`/`show` rather than introducing
+  it; §4.1 already named `summary`/`stats`/`failures` as the commands that sync first, so no
+  sentence there moved and OB3.2's block is untouched (its wording is its own PR's edit).
+- **Decision 5 (A).** §9's `Concurrent sync` bullet fixes the `SyncLockTimeout` answer: read
+  the existing WAL snapshot and say so once on stderr, exiting 1 only when the DB cannot be
+  opened at all.
+- **Decision 6 (A).** §9 gains the skipped-damaged-run bullet: one stderr line naming
+  `SyncResult.unreadable`, with stdout and `--json` unchanged.
+- **Decision 7 (A).** AC-1 and §6.2 fix the empty root as the literal `no runs` line
+  `aidw runs list` prints, exit 0.
+- **Decision 8 (A).** §6.2 and AC-1 fix `summary` as text-only here, `--json` belonging to
+  `stats` (and later to `failures`/`list`/`show`).
+- **Design of record.** §6.2, §7.1, §9, §11 and §12 carry the rules, and the header gains the
+  matching *Amended (10-OB3.1 preflight)* paragraph — that document's own convention for a
+  preflight amendment.
+- **Finding closed.** `docs/specs/06-configuration.md` §14's `aidw runs` synopsis now lists
+  `summary`/`stats` with `stats`'s options and the `--repo` note, so the entry's cited CLI
+  section no longer omits the surface it ships. No test pinned that line.
+- **Decision log.** `docs/specs/08-decisions.md` §17 gains **Z107** — the next free id after
+  Z106, appended, nothing renumbered — recording all eight answers with the alternative each
+  rejected.
+- **Roadmap.** `docs/tasks/10 - Run observability.md` OB3.1's `Done when`, `Tests` and `Notes`
+  state the settled readings and name `run-observability.md` §6.2/§7.1/§9 with §17 Z107 as
+  their home. Nothing else in the entry moved; OB3.2's `Done when`/`Tests`/`Deliverable` are
+  what they were.
+- The `## Coverage` fragments below were re-synced to the new `Done when` block and verified
+  with the repo's own checker (`aidw.workflows.citations._preflight_report_gaps`), not by eye.
+
 ## Coverage
 
-- decision 8 ::   - Done when: `aidw runs summary` prints the summary
-- entry ::  and exits 0
-- decision 7 ::  (a stable "no runs" form on⏎    an empty root)
-- decision 1 :: ; `aidw runs stats --by model|day|workflow --metric cost|tokens|duration|all⏎    --since/--until 
+- entry ::   - Done when: `aidw runs summary` prints the summary and exits 0 
+- decision 7 :: (on an empty root the⏎    literal `no runs` line `runs list` prints)
+- entry :: ; `aidw runs stats --by⏎    model|day|workflow --metric cost|tokens|duration|all --since/--until 
 - decision 2 :: --repo 
-- entry :: --json` prints the aggregates, with 
-- decision 3 :: `--json` emitting the identical⏎    numbers
-- entry :: ; and the new tests are green.
+- entry :: --json`⏎    prints the aggregates, with 
+- decision 3 :: `--json` emitting the full `StatsView` dict whatever⏎    `--by`/`--metric` select, 
+- decision 8 :: and `summary` staying text-only
+- decision 1 :: ; both actions attach flat to⏎    the existing `runs` command, so 
+- decision 2 :: `--repo` is `stats`'s slug filter while⏎    `list`/`show`/`resume` still refuse it with the exit-2 usage error naming the global⏎    placement
+- decision 4 :: ; both views sync lazily when the DB is missing or stale, 
+- decision 5 :: read the existing DB⏎    with a one-line stderr note when a peer holds the sync lock past the timeout
+- decision 6 :: , and name a⏎    skipped-damaged-run count on stderr when that sync skipped any
+- entry :: ; and the new tests are⏎    green.

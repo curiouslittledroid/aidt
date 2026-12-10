@@ -69,6 +69,21 @@ that state too, and the per-run savepoint counts a `sqlite3.IntegrityError` as o
 run while `sqlite3.ProgrammingError` still escapes (§9). The decision row is §17 **Z106**; the
 implementation task is OB2.1a in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB3.1 preflight).** The `runs summary`/`stats` surface's seams are fixed here
+rather than left to the task that ships them: both actions attach to the existing **flat**
+`runs` action command, with their options declared on it (Z107(a)); `--repo` on `runs` is
+`stats`'s slug filter, a redeclaration of the global spelling, and every other action still
+refuses it with the exit-2 usage error naming the global placement (Z107(b)); `--json` always
+emits the full `StatsView` dict, with `--by`/`--metric` selecting the text rendering only
+(Z107(c)); this task's two views wire the lazy sync and OB3.2 extends it to
+`failures`/`list`/`show` rather than introducing it (Z107(d)); a sync lock held past the
+timeout reads the existing DB with a one-line stderr note, exiting 1 only when the DB cannot
+be opened at all (Z107(e)); a lazy sync that skipped damaged runs names the count on stderr
+(Z107(f)); the empty-root form is the literal `no runs` `runs list` prints (Z107(g)); and
+`summary` is text-only, `--json` being `stats`'s (Z107(h)). §6.2, §7.1, §9, §11 and §12 are
+the places they are written down. The decision row is §17 **Z107**; the implementation task is
+OB3.1 in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -475,6 +490,19 @@ taxonomy for their human output. `--json` emits a stable object with the same co
 the text form (the `aidw run --list --json` precedent, Z30); nothing in the text form is
 invented that the JSON lacks.
 
+The new actions attach to the **flat** `runs` command: `summary` and `stats` declare their
+options on that shared command rather than on a sub-app of their own, so `aidw runs --help`
+lists `stats`'s options for every action — the `gate` command's precedent, and the reason
+`GlobalOptionsGroup`'s top-level-only option map needs no rework (Z107(a)). `--repo <slug>`
+on `runs` is defined by `stats` and selects one repo slug, redeclaring the global
+`--repo <path>` spelling the way `exec` redeclares `--retry-transient`; a `--repo` given to
+`list`/`show`/`resume` stays a usage error (exit 2) whose message names the global placement,
+because `runs` now owns the diagnosis the misplaced-global guard otherwise gives (Z107(b)).
+`summary` is **text-only** in OB3 — `--json` belongs to `stats` (and, in OB3.2, to
+`failures`/`list`/`show`) — while `SummaryView.to_dict()` already exists for the TUI and HTTP
+consumers (Z107(h)). On an empty state root `summary` prints the same literal `no runs` line
+`aidw runs list` prints, and exits 0 (Z107(g), AC-1).
+
 ### 6.3 TUI (opt-in `textual`)
 
 `aidw dashboard` opens an interactive terminal view: a header of today's summary, a run
@@ -534,7 +562,9 @@ the returned shape rather than a convention.
 - **The containers are frozen dataclasses**, one per view, with primitive and
   list-of-frozen-dataclass fields and a deterministic dict form for `--json` — the same
   "returned rather than printed" reason `Outcome` (§3) and `SyncResult` (§4) are frozen
-  (Z105(b)).
+  (Z105(b)). `--json` always emits that **full** dict — all three groupings and every metric —
+  so `--by`/`--metric` select the text rendering only and two invocations differing in nothing
+  but those flags emit identical JSON (Z107(c)).
 - **`failures` carries its detail and its filters**, because §6.3's one-rendering rule and the
   Failures bullet above put the failing stage/gate and the `reason`/`since`/`until`/`repo`
   selection in the shared structure rather than in each consumer (Z105(e)). The gate it names
@@ -637,7 +667,13 @@ with the index about whether a lock is live.
   raises it too, and a code defect must never be reported as damaged evidence.
 - **A run deleted from the tree:** its rows are dropped on the next `sync`.
 - **Concurrent `sync`:** the flock + WAL pair means readers never block and two rebuilds
-  serialize instead of corrupting.
+  serialize instead of corrupting. A view's lazy sync waits `SYNC_LOCK_TIMEOUT_SECONDS` for
+  that lock and, if a peer still holds it, reads the existing DB as it is and prints one
+  stderr note that the numbers may lag that peer's sync — the WAL reader path, not a second
+  rebuild — exiting 1 only when the DB cannot be opened at all (Z93(d), Z107(e)).
+- **A lazy sync that skipped damaged runs:** the view prints one stderr line naming the
+  `SyncResult.unreadable` count before rendering, so an aggregate that excludes damaged runs
+  is never silent; stdout and `--json` are unchanged by it (Z107(f)).
 - **New toolkit versions:** the classifier runs over `RunState`, whose fields are
   additive at `SCHEMA_VERSION` 1; a future field the classifier does not know simply does
   not affect the derivation, and a future `SCHEMA_VERSION` bump is refused by `load`
@@ -667,8 +703,8 @@ with the index about whether a lock is live.
 
 ## 11. Acceptance criteria
 
-- `AC-1`: `aidw runs summary` on an empty state root prints a stable "no runs" form and exits 0; with runs present it prints today's outcome counts, active runs, recent failures and today's cost.
-- `AC-2`: `aidw runs stats --by model --metric cost` aggregates cost per model across every repo in the state root; `--by day` and `--by workflow` aggregate the same; `--json` emits the identical numbers.
+- `AC-1`: `aidw runs summary` on an empty state root prints the literal `no runs` line `aidw runs list` prints and exits 0; with runs present it prints today's outcome counts, active runs, recent failures and today's cost.
+- `AC-2`: `aidw runs stats --by model --metric cost` aggregates cost per model across every repo in the state root; `--by day` and `--by workflow` aggregate the same; `--json` emits the identical numbers — the full `StatsView` dict, so `--by`/`--metric` select only the text rendering (Z107(c)).
 - `AC-3`: `aidw runs failures` groups the runs that carry a taxonomy `reason` — `failed`, `blocked`, `aborted` and `interrupted`, never `succeeded` or `running` — by that `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
 - `AC-4`: a `running` record with its worktree lock held is listed under "active"; the same record with the lock absent is classified `interrupted` and appears in failures, never under active.
 - `AC-5`: deleting `<state root>/observability.db` and re-running any query reproduces identical results; no `state.json` byte is ever modified by any command in this design.
@@ -707,8 +743,11 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   creates no file, no schema and no row, and changes neither the index nor a `state.json`.
   `tests/test_observability.py`.
 - The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
-  `summary`/`stats`/`failures`/`sync` text and `--json` shapes, and the `runs list`/`show`
-  taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
+  `summary`/`stats`/`failures`/`sync` text and `--json` shapes (the literal `no runs` empty
+  root, `stats`'s `--repo` slug filter beside the non-`stats` exit-2 refusal, `summary`'s
+  text-only surface, `--json`'s full-dict shape under a `--by`/`--metric` selection, a missing
+  or stale DB syncing before the view, and the lock-timeout stale read and skipped-run stderr
+  notes — Z107), and the `runs list`/`show` taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
   `aborted (aborted)`/`interrupted (interrupted)` ones) and the live/dead `running` split,
   driven by the probe over a worktree whose lock is and is not held (`tests/test_lock.py` pins
   that probing takes nothing).
