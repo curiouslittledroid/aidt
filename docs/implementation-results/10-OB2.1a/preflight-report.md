@@ -165,20 +165,35 @@ Verdict: READY
 - decision 3 :: append `g.ordinal ASC` as the final tie-break — extends Z105's ascending smallest-wins rule to a total order the SQL itself guarantees.
 - decision 4 :: extend `_connect` to replace a tables-exist-but-no-schema_version DB whole — the only option that makes "an old cache rebuilds itself with no migration" true for the cache state the motivating abort leaves.
 
+## Applied
+
+- `docs/specs/run-observability.md` — a new *Amended (10-OB2.1a preflight)* header paragraph; §5's
+  `gate_outcomes` DDL gains `ordinal INTEGER` immediately after `run_id` and
+  `PRIMARY KEY (repo_slug, run_id, ordinal)`, with prose fixing the 0-based base and the ordinary
+  `key`/`tree`/`at` columns; §7.1 gains the failures detail's `ordinal ASC` tie-break; §9 gains the
+  tables-exist-but-no-`schema_version` whole-file replacement trigger and the
+  `sqlite3.IntegrityError` savepoint clause, with `ProgrammingError` still escaping; §12's index
+  bullet gains the three new test obligations.
+- `docs/specs/08-decisions.md` §17 — new row **Z106** under the next free id (nothing reused or
+  renumbered), recording decisions 1–4, the `IntegrityError`-versus-Z94–Z97 tension, the wider
+  six-run real-state evidence, the Z94/Z97 attribution and a Gate impact of none.
+- `docs/tasks/10 - Run observability.md` OB2.1a — `Done when` fixes the 0-based ordinal, its column
+  position and the `ordinal ASC` tie-break, and states the extended whole-file replacement (`open_db`
+  also replaces a tables-exist-but-no-`meta.schema_version` cache); `Tests` pins the ordinal values,
+  the deterministic detail and the meta-less rebuild; `Notes` records the cache state the abort
+  leaves.
+- `## Coverage` re-synced to the new `Done when` block and verified with the repo's own checker,
+  `aidw.workflows.citations._preflight_report_gaps`.
+
 ## Coverage
 
 - entry ::   - Done when: `gate_outcomes`'s primary key is `(repo_slug, run_id, ordinal)` — `ordinal`⏎
-- decision 1 ::     being the outcome's position in the run's append-ordered `gate_outcomes` list
-- entry ::  — with⏎
-- decision 2 ::     `key`, `tree` and `at` kept as ordinary columns
-- decision 3 ::  for the failures view's detail query
-- entry :: , so⏎
-- entry ::     a run whose gate outcomes share one `(key, tree, at)` indexes every row instead of⏎
-- entry ::     aborting the sync; `INDEX_SCHEMA_VERSION` is `"2"`, which `open_db`'s existing⏎
-- decision 4 ::     stored-version check already answers by replacing the file whole, so an old cache⏎
-- decision 4 ::     rebuilds itself with no migration
-- entry :: ; a `sqlite3.IntegrityError` raised inside the per-run⏎
-- entry ::     savepoint counts one `unreadable` run rather than rolling back the whole transaction,⏎
-- cited 08-decisions.md ::     with `sqlite3.ProgrammingError` still escaping (the Z94 rule, so a wrong statement is⏎
-- cited 08-decisions.md ::     never mistaken for damaged evidence)
-- entry :: ; and the new tests are green.
+- decision 1 ::     being the outcome's 0-based position in the run's append-ordered `gate_outcomes` list and⏎
+- decision 2 ::     the column immediately after `run_id` — with `key`, `tree` and `at` kept as ordinary⏎
+- entry ::     columns for the failures view's detail query, whose `(key, tree, at)` ties it breaks with⏎
+- decision 3 ::     `ordinal ASC`, so a run whose gate outcomes share one `(key, tree, at)` indexes every row⏎
+- entry ::     instead of aborting the sync; `INDEX_SCHEMA_VERSION` is `"2"`, which `open_db` answers by⏎
+- decision 4 ::     replacing the file whole — a stored version that differs from it, and a file whose tables⏎    exist but carry no `meta.schema_version` row — so an old cache, including the one the⏎    motivating abort leaves, rebuilds itself with no migration; 
+- entry :: a `sqlite3.IntegrityError`⏎    raised inside the per-run savepoint counts one `unreadable` run rather than rolling back⏎    the whole transaction, with `sqlite3.ProgrammingError` still escaping (
+- cited 08-decisions.md :: the Z94 rule, so a⏎    wrong statement is never mistaken for damaged evidence); 
+- entry :: and the new tests are green.

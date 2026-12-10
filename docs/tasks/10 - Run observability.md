@@ -220,20 +220,24 @@ Two citation traps, worth stating once:
 
 - [ ] **OB2.1a. Fix the `gate_outcomes` identity so a multi-command gate group can be indexed** (docs/specs/run-observability.md §4, §5, §9, docs/specs/08-decisions.md §17)
   - Done when: `gate_outcomes`'s primary key is `(repo_slug, run_id, ordinal)` — `ordinal`
-    being the outcome's position in the run's append-ordered `gate_outcomes` list — with
-    `key`, `tree` and `at` kept as ordinary columns for the failures view's detail query, so
-    a run whose gate outcomes share one `(key, tree, at)` indexes every row instead of
-    aborting the sync; `INDEX_SCHEMA_VERSION` is `"2"`, which `open_db`'s existing
-    stored-version check already answers by replacing the file whole, so an old cache
-    rebuilds itself with no migration; a `sqlite3.IntegrityError` raised inside the per-run
-    savepoint counts one `unreadable` run rather than rolling back the whole transaction,
-    with `sqlite3.ProgrammingError` still escaping (the Z94 rule, so a wrong statement is
-    never mistaken for damaged evidence); and the new tests are green.
+    being the outcome's 0-based position in the run's append-ordered `gate_outcomes` list and
+    the column immediately after `run_id` — with `key`, `tree` and `at` kept as ordinary
+    columns for the failures view's detail query, whose `(key, tree, at)` ties it breaks with
+    `ordinal ASC`, so a run whose gate outcomes share one `(key, tree, at)` indexes every row
+    instead of aborting the sync; `INDEX_SCHEMA_VERSION` is `"2"`, which `open_db` answers by
+    replacing the file whole — a stored version that differs from it, and a file whose tables
+    exist but carry no `meta.schema_version` row — so an old cache, including the one the
+    motivating abort leaves, rebuilds itself with no migration; a `sqlite3.IntegrityError`
+    raised inside the per-run savepoint counts one `unreadable` run rather than rolling back
+    the whole transaction, with `sqlite3.ProgrammingError` still escaping (the Z94 rule, so a
+    wrong statement is never mistaken for damaged evidence); and the new tests are green.
   - Tests: `tests/test_observability.py` — a seeded run carrying a multi-command gate group
     that repeats `(key, tree, at)` (two `GateOutcome`s differing only in `command`/`summary`:
-    the `lint`-at-stage-`pr` shape) indexes both rows, `failures`'s detail still resolves to
-    one of them deterministically, and the rest of the tree is still reported as synced; and a
-    forced collision counts one `unreadable` while every other run's rows survive.
+    the `lint`-at-stage-`pr` shape) indexes both rows with `ordinal` 0 and 1 in list order,
+    `failures`'s detail still resolves to one of them deterministically — the first-recorded
+    row — and the rest of the tree is still reported as synced; a forced collision counts one
+    `unreadable` while every other run's rows survive; and a cache left with its tables but no
+    `meta.schema_version` row is replaced whole, so the sync succeeds instead of raising.
   - Deliverable: `aidw/observability.py` (the `gate_outcomes` primary key,
     `INDEX_SCHEMA_VERSION`, the per-run guard) plus its tests.
   - Notes: found by running 10-OB2.2's integration guide, scenario L4, against this machine's
@@ -246,7 +250,10 @@ Two citation traps, worth stating once:
     key, which keeps one row per group and silently drops the other's evidence (doctor's 26
     checks and the agents/prompts checks are separate results); and adding `command` to the
     key, which a same-command retry inside one second collides on again. The ordinal cannot
-    collide, because the list is append-only. Record the change as a new row in
+    collide, because the list is append-only. The cache state the abort leaves is a file whose
+    `meta` rows rolled back after the DDL committed, so the rebuild answer must cover a
+    tables-exist-but-no-`schema_version` file as well as a versioned old cache. Record the
+    change as a new row in
     `docs/specs/08-decisions.md` §17 and land this before OB3.1 — it is the first consumer that
     would show an empty index to an operator.
 
