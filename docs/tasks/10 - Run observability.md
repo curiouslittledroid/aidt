@@ -260,14 +260,29 @@ Two citation traps, worth stating once:
 ## Epic OB3: CLI views
 
 - [ ] **OB3.1. Ship `aidw runs summary` and `stats`** (docs/specs/06-configuration.md §14)
-  - Done when: `aidw runs summary` prints the summary and exits 0 (a stable "no runs" form on
-    an empty root); `aidw runs stats --by model|day|workflow --metric cost|tokens|duration|all
-    --since/--until --repo --json` prints the aggregates, with `--json` emitting the identical
-    numbers; and the new tests are green.
-  - Tests: `tests/test_cli.py` — summary/stats text and `--json` shapes against a seeded state
-    tree.
+  - Done when: `aidw runs summary` prints the summary and exits 0 (on an empty root the
+    literal `no runs` line `runs list` prints); `aidw runs stats --by
+    model|day|workflow --metric cost|tokens|duration|all --since/--until --repo --json`
+    prints the aggregates, with `--json` emitting the full `StatsView` dict whatever
+    `--by`/`--metric` select, and `summary` staying text-only; both actions attach flat to
+    the existing `runs` command, so `--repo` is `stats`'s slug filter while
+    `list`/`show`/`resume` still refuse it with the exit-2 usage error naming the global
+    placement; both views sync lazily when the DB is missing or stale, read the existing DB
+    with a one-line stderr note when a peer holds the sync lock past the timeout, and name a
+    skipped-damaged-run count on stderr when that sync skipped any; and the new tests are
+    green.
+  - Tests: `tests/test_cli.py` — summary/stats text and `--json` shapes against a seeded
+    state tree, the literal `no runs` empty root, `stats`'s `--repo` slug filter beside the
+    non-`stats` exit-2 refusal, a missing or stale DB syncing before the view, the
+    lock-timeout stale read with its stderr note, and the skipped-damaged-run note.
   - Deliverable: `aidw/cli.py` (`runs summary`/`stats`) and `aidw/report.py` rendering.
-  - Notes: no new hard dependency. The views call `sync` lazily when the DB is missing or stale.
+  - Notes: no new hard dependency. The views call `sync` lazily when the DB is missing or
+    stale. Every seam this entry left open is fixed in `run-observability.md` §6.2, §7.1, §9
+    and `docs/specs/08-decisions.md` §17 Z107 — the flat `runs` action command, `--repo` as
+    `stats`'s redeclared slug filter, `--json` as the full `StatsView` dict, the lazy sync
+    OB3.2 extends to `failures`/`list`/`show` rather than introduces, the lock-timeout stale
+    read with its stderr note, the skipped-run note, the literal `no runs` and `summary`'s
+    text-only surface. Implement them; do not re-decide one locally.
 
 - [ ] **OB3.2. Ship `aidw runs failures` and `sync`, and add `--json` to `list`/`show`** (docs/specs/06-configuration.md §14)
   - Done when: `aidw runs failures [--reason <r>] [--since/--until] [--json]` groups
