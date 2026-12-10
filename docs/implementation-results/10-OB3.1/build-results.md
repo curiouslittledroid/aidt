@@ -75,6 +75,36 @@ Each row is covered by the single full-suite run above against tree `5a967331c49
 | Usage errors (`stats` without `--by`, malformed `--since`, invalid `--by`/`--metric`, `summary --json`) exit 2 without a traceback | ✅ `test_runs_view_usage_errors_exit_two_without_a_traceback` |
 | AC-5: deleting the index reproduces identical stdout and moves no `state.json` byte | ✅ `test_deleting_the_index_reproduces_identical_output_and_moves_no_state_byte` |
 
+### Verification after delivery (review follow-ups and the CI fix)
+
+The rows above record the delivery stage's run against tree `5a967331c49d`. Everything after
+that — review follow-ups #294/#295/#296/#297, the CI-only help-assertion fix and the §9
+read-guard refinement — landed on the same branch, so the current head's own numbers are
+recorded here from a fresh full-suite run against the code they describe (same commands, no
+result carried over):
+
+| Step | Command | Result |
+|------|---------|--------|
+| Test | `aidw gate run suite -- uv run --frozen pytest` | ✅ Pass (`3681 passed in 71.52s (0:01:11)`; gate `suite` recorded for tree `687482368644` at `2026-12-10T12:29:48Z`, stage `cli`) |
+| Test (CI colour env) | `GITHUB_ACTIONS=true uv run --frozen pytest` | ✅ Pass (`3681 passed in 73.72s (0:01:13)`) — the environment that failed the check on `5adf78a` |
+| Doctor | `uv run --frozen aidw doctor` | ✅ Pass (`26 checks: 0 failed, 2 warning(s)` — branch dirty; missing `.mcp.json`) |
+| Prompts check | `uv run --frozen aidw prompts check` | ✅ Pass (`resolved repo prompts: 0 error(s), 0 warning(s)`) |
+| Agents validate | `uv run aidw agents validate --strict` | ✅ Pass (`12 agent config(s): 0 error(s), 0 warning(s)`) |
+
+`tests/test_cli.py` now collects 204 cases (was 198). The rows the follow-ups added or
+hardened, each verified to fail when its fix is reverted:
+
+| Finding | Test(s) | Mutation that fails it |
+|---|---|---|
+| #294 — a v1 cache whose stamp is fresh still rebuilds | `test_a_view_heals_a_v1_index_whose_stamp_is_fresh`, `tests/test_observability.py::test_is_stale_fails_open_toward_rebuild_on_a_version_mismatch` | drop `is_stale`'s schema-version check → `assert obs.is_stale(base) is True` fails |
+| #295 — the lock-timeout reader refuses a v1 cache cleanly | `test_a_view_locked_out_of_a_v1_index_exits_one_instead_of_a_traceback` | revert the probe to `SELECT 1 FROM runs LIMIT 1` → uncaught `OperationalError: no such column: g.ordinal` |
+| #296 — the read-only open rejects any missing index table | `test_a_view_exits_one_when_an_index_table_is_missing`, `tests/test_observability.py::test_readonly_open_rejects_any_missing_index_table` (parametrized over `obs.TABLES`) | same revert → uncaught `OperationalError: no such table: stages` |
+| #297 — the stats sibling proves the same rebuild | `test_stats_json_also_rebuilds_a_fresh_v1_index` | drop the version check → the healed `meta.schema_version` assertion fails |
+| §9 residue: a read that fails after the probe still refuses | `test_a_view_read_that_fails_mid_render_exits_one_instead_of_a_traceback`, `tests/test_observability.py::test_read_guard_translates_driver_errors_but_not_a_code_defect` | drop `observability.read_guard` from `_print_summary`/`_print_stats` → `OperationalError('no such column: r.cost_usd')` escapes with empty stderr |
+
+No gate was skipped, and no recorded row above was edited: the delivery-stage numbers stand
+as they were observed, and this section is the later run's record beside them.
+
 ---
 
 ## Deviations observed during recording

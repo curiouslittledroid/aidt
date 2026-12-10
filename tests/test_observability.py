@@ -1126,6 +1126,26 @@ def test_readonly_open_rejects_any_missing_index_table(
         obs.open_db_readonly(base)
 
 
+def test_read_guard_translates_driver_errors_but_not_a_code_defect(tmp_path: Path) -> None:
+    """§9/Z108(b): a damaged index is the refusal; a wrong statement keeps its traceback.
+
+    ``read_guard`` is what turns an error only the query can hit — a cache whose tables and
+    schema version are current but which lost a column — into the one exit-1 refusal a view
+    is allowed. ``ProgrammingError`` is excluded for the reason §9's per-run savepoint
+    excludes it: a wrong statement or placeholder count raises it too, and a code defect
+    must never be reported as damaged evidence.
+    """
+    base = _base(tmp_path)
+
+    with pytest.raises(obs.IndexUnavailable, match="cannot read"):
+        with obs.read_guard(base):
+            raise sqlite3.OperationalError("no such column: r.cost_usd")
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        with obs.read_guard(base):
+            raise sqlite3.ProgrammingError("incorrect number of bindings supplied")
+
+
 def test_is_stale_fails_open_toward_rebuild_on_a_version_mismatch(
     tmp_path: Path,
 ) -> None:

@@ -670,7 +670,8 @@ with the index about whether a lock is live.
   serialize instead of corrupting. A view's lazy sync waits `SYNC_LOCK_TIMEOUT_SECONDS` for
   that lock and, if a peer still holds it, reads the existing DB as it is and prints one
   stderr note that the numbers may lag that peer's sync — the WAL reader path, not a second
-  rebuild — exiting 1 only when the DB cannot be opened at all (Z93(d), Z107(e)).
+  rebuild — exiting 1 only when the DB cannot be opened or read at all: a file the
+  read-only open cannot make sense of, or one a query fails on (Z93(d), Z107(e), Z108(b)).
 - **A lazy sync that skipped damaged runs:** the view prints one stderr line naming the
   `SyncResult.unreadable` count before rendering, so an aggregate that excludes damaged runs
   is never silent; stdout and `--json` are unchanged by it (Z107(f)).

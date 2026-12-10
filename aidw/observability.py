@@ -490,6 +490,35 @@ def open_db_readonly(state_root: Path) -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def read_guard(state_root: Path) -> Iterator[None]:
+    """Translate any SQLite failure raised while a caller reads into §9's refusal.
+
+    :func:`open_db_readonly` refuses every file the *probe* can see is wrong — not a
+    database, a §5 table absent, an index schema other than the current one. This answers
+    the residue: an error only the query itself can hit, on a file whose tables and version
+    are the current ones (a dropped or renamed column left by a hand edit, a truncation
+    ``PRAGMA quick_check`` still calls ``ok``). §9 allows exactly one form there — a message
+    naming the file and exit 1, never a traceback — and the cause is carried through, so a
+    genuine query bug stays diagnosable instead of becoming an unexplained refusal.
+
+    The guard lives here, beside :func:`db_path` and :class:`IndexUnavailable`, so
+    ``aidw.cli`` keeps ``sqlite3`` out of its imports: the CLI catches the same
+    :class:`IndexUnavailable` it already exits 1 for (Z107(e), Z108(b)).
+
+    :class:`sqlite3.ProgrammingError` is deliberately **not** translated — the same
+    exclusion §9's per-run savepoint makes (docs/specs/run-observability.md §9): a wrong
+    statement or placeholder count raises it too, and a code defect must never be reported
+    as damaged evidence. It keeps its traceback.
+    """
+    try:
+        yield
+    except sqlite3.ProgrammingError:
+        raise
+    except sqlite3.Error as error:
+        raise IndexUnavailable(f"cannot read {db_path(state_root)}: {error}") from error
+
+
 def _newest_state_mtime(state_root: Path) -> float | None:
     """The newest ``state.json`` ``mtime`` under the whole-root base, or ``None``.
 

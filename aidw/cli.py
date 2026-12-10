@@ -2070,6 +2070,17 @@ def runs(
     raise typer.Exit(EXIT_USAGE)
 
 
+def _exit_unreadable(error: observability.IndexUnavailable) -> None:
+    """§9's exit-1 refusal for an index that cannot be read (Z107(e), Z108(b)).
+
+    One site for both views, the ``corrected_placement_message`` precedent (Z108(f)): the
+    probe's refusals and :func:`aidw.observability.read_guard`'s render-time ones reach the
+    operator as the same message and the same exit code, and the two views cannot drift.
+    """
+    typer.echo(str(error), err=True)
+    raise typer.Exit(EXIT_STAGE_FAILURE)
+
+
 def _print_summary(base: Path) -> None:
     """`aidw runs summary`: today's picture, or the literal ``no runs`` (§6.2, AC-1).
 
@@ -2080,11 +2091,14 @@ def _print_summary(base: Path) -> None:
     """
     conn = _view_connection(base)
     try:
-        if observability.run_count(conn) == 0:
-            typer.echo("no runs")
-            return
-        for line in report.summary_lines(observability.summary(conn)):
-            typer.echo(line)
+        with observability.read_guard(base):
+            if observability.run_count(conn) == 0:
+                typer.echo("no runs")
+                return
+            for line in report.summary_lines(observability.summary(conn)):
+                typer.echo(line)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
     finally:
         conn.close()
 
@@ -2112,21 +2126,24 @@ def _print_stats(
     """
     conn = _view_connection(base)
     try:
-        try:
-            view = observability.stats(conn, since=since, until=until, repo=repo)
-        except ValueError as error:
-            typer.echo(str(error), err=True)
-            raise typer.Exit(EXIT_USAGE)
-        if json_output:
-            typer.echo(json.dumps(view.to_dict()))
-            return
-        if observability.run_count(conn) == 0:
-            # Z107(g)'s one empty-root vocabulary: the text form says `no runs` exactly as
-            # `runs list` and `runs summary` do. `--json` above keeps its full-dict shape.
-            typer.echo("no runs")
-            return
-        for line in report.stats_lines(view, by=by, metric=metric):
-            typer.echo(line)
+        with observability.read_guard(base):
+            try:
+                view = observability.stats(conn, since=since, until=until, repo=repo)
+            except ValueError as error:
+                typer.echo(str(error), err=True)
+                raise typer.Exit(EXIT_USAGE)
+            if json_output:
+                typer.echo(json.dumps(view.to_dict()))
+                return
+            if observability.run_count(conn) == 0:
+                # Z107(g)'s one empty-root vocabulary: the text form says `no runs` exactly
+                # as `runs list` and `runs summary` do. `--json` above keeps its shape.
+                typer.echo("no runs")
+                return
+            for line in report.stats_lines(view, by=by, metric=metric):
+                typer.echo(line)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
     finally:
         conn.close()
 

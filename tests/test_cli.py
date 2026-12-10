@@ -4259,6 +4259,46 @@ def test_a_view_exits_one_when_an_index_table_is_missing(
     assert "Traceback" not in result.stderr
 
 
+def test_a_view_read_that_fails_mid_render_exits_one_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-ups #295/#296: an error only the query can hit is still §9's refusal.
+
+    The probe validates the read contract at object level — every §5 table present and the
+    current index schema — so a cache that keeps both but lost a *column* (a hand edit, a
+    truncation ``PRAGMA quick_check`` still calls ``ok``) opens cleanly and fails inside the
+    renderer. ``read_guard`` carries that residue to the same §9 refusal the probe's own
+    failures get: one stderr line naming the file, exit 1, never a traceback, and the
+    SQLite cause kept so a genuine query bug stays diagnosable.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "stats", "--by", "model").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    assert obs.is_stale(base) is False  # fresh stamp: no lazy sync repairs the file
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        # RENAME rather than DROP: available since SQLite 3.25, and the query's
+        # ``no such column: r.cost_usd`` is the same either way.
+        conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
+        conn.commit()
+    finally:
+        conn.close()
+
+    for args in (
+        ("summary",),
+        ("stats", "--by", "model"),
+        ("stats", "--by", "model", "--json"),
+    ):
+        result = _invoke(alpha, *args)
+        assert result.exit_code == EXIT_STAGE_FAILURE, (args, result.output)
+        assert result.stdout == "", args
+        assert str(obs.db_path(base)) in result.stderr, args
+        assert "no such column" in result.stderr, args
+        assert "Traceback" not in result.stderr, args
+
+
 def test_stats_json_also_rebuilds_a_fresh_v1_index(
     tmp_path: Path, monkeypatch
 ) -> None:
