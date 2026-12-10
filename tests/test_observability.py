@@ -1100,6 +1100,67 @@ def test_a_cache_with_tables_but_no_schema_version_row_is_replaced_whole(
     assert "scratch" not in _table_names(base)  # replaced whole, not repaired in place
 
 
+@pytest.mark.parametrize("missing_table", obs.TABLES)
+def test_readonly_open_rejects_any_missing_index_table(
+    tmp_path: Path, missing_table: str
+) -> None:
+    """§9/Z107(e): the lock-timeout reader refuses every partial index, not just ``stages``.
+
+    The CLI regression exercises a renderer-visible missing ``stages`` table. This direct
+    contract test covers the full ``open_db_readonly`` probe: a peer can leave any one of
+    the five index tables absent, and the reader must refuse the partial cache before a
+    view-specific query turns it into an uncaught SQLite error.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute(f"DROP TABLE {missing_table}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(obs.IndexUnavailable, match=f"missing table\\(s\\): {missing_table}"):
+        obs.open_db_readonly(base)
+
+
+def test_is_stale_fails_open_toward_rebuild_on_a_version_mismatch(
+    tmp_path: Path,
+) -> None:
+    """A v1 cache with a fresh stamp is stale anyway (§9's first trigger, read side).
+
+    The upgrade state's exact trap: ``meta.schema_version = '1'`` with a
+    ``last_sync_at`` newer than every ``state.json`` mtime, so the mtime rule alone
+    answers "not stale" — yet every read against the old identity raises
+    ``no such column: g.ordinal``. The version check routes the file through the lazy
+    sync's whole-file replacement instead of the reader's traceback.
+    """
+    base = _base(tmp_path)
+    run_directory = _write_run(base, BASE_SLUG, RUN_ID, _record())
+    _write_old_cache(base, schema_version="1")
+    # Pin the run's state.json before the stamp: the mtime rule alone must say "not stale".
+    past = datetime.now(timezone.utc).timestamp() - 3600
+    os.utime(_state_json(run_directory), (past, past))
+    fresh = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
+    conn = sqlite3.connect(base / obs.DB_FILENAME)
+    try:
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (obs.META_LAST_SYNC_AT, fresh),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert obs.is_stale(base) is True
+
+    # The stale answer is the healing one: the next sync replaces the file whole.
+    obs.sync(base)
+    assert _meta(base)[obs.META_SCHEMA_VERSION] == obs.INDEX_SCHEMA_VERSION
+
+
 def test_a_fresh_db_is_not_treated_as_an_interrupted_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

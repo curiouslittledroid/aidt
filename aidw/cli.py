@@ -340,6 +340,12 @@ class GlobalOptionsGroup(TyperGroup):
         **extra: object,
     ) -> object:
         argv = list(sys.argv[1:] if args is None else args)
+        # The argv Click is about to parse is the evidence `runs`'s body-level `--repo`
+        # refusal (Z107(b)) rebuilds its copyable correction from: the guard below exempts
+        # `runs`'s declared spellings, so that diagnosis happens after dispatch, in the
+        # command body, where no other copy of the typed tokens exists (review follow-up
+        # #298).
+        _state["argv"] = argv
         accepted = {
             name: _declared_options(command) for name, command in self.commands.items()
         }
@@ -1752,13 +1758,54 @@ RUNS_STATS_GROUPINGS: tuple[str, ...] = tuple(report.STATS_GROUPINGS)
 RUNS_STATS_METRICS: tuple[str, ...] = (*report.STATS_METRICS, report.STATS_METRIC_ALL)
 
 
+def _runs_refused_command_tokens(action: str, run_id: Optional[str]) -> list[str]:
+    """The `command_tokens` for :func:`_runs_refuse_repo`, from the argv the group parsed.
+
+    The same shape :func:`misplaced_global_option` builds for the guard: the subcommand
+    and every trailing token the operator typed, minus the misplaced `--repo` and its
+    value — so a copyable correction keeps `--json`/`--by`/… instead of silently dropping
+    them (review follow-up #298). The walk is the guard's own (a declared option consumes
+    its value; `--repo` is declared here, so it is found *before* the skip line), over the
+    argv :class:`GlobalOptionsGroup` stashed, the exact tokens Click dispatched on. A
+    direct callback invocation outside the group has no stash and falls back to the
+    subcommand and its positional alone: still correct, just less helpful.
+    """
+    fallback = ["runs", action, *([run_id] if run_id else [])]
+    argv = _state.get("argv")
+    if not isinstance(argv, list):
+        return fallback
+    position = subcommand_position(argv, ("runs",))
+    if position is None:
+        return fallback
+    start, _subcommand = position
+    declared = _declared_options(typer.main.get_command(app).commands["runs"])
+    index = start + 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            return fallback
+        option, spelling, inline = global_option_form(token)
+        if option is not None and spelling == "--repo":
+            # The offending flag and its value are excised together, as the guard does;
+            # `--repo=<slug>` is one token, so there is no second token to skip.
+            end = index + 1
+            if inline is None and end < len(argv) and not argv[end].startswith("-"):
+                end += 1
+            return [*argv[start:index], *argv[end:]]
+        # A declared option consumes its value, which must not be read as the flag.
+        index += 2 if declared.get(token) and "=" not in token else 1
+    return fallback
+
+
 def _runs_refuse_repo(action: str, run_id: Optional[str]) -> None:
     """`runs`'s own exit-2 diagnosis for a `--repo` on a non-`stats` action (Z107(b)).
 
     `runs` now *declares* `--repo` as `stats`'s slug filter, and the pre-dispatch guard
     exempts a command's declared options — so the token never reaches
     :func:`misplaced_global_option` and the command owns the diagnosis. The text is that
-    function's own, from the one formatter, so the two sites cannot drift; the metavar is
+    function's own, from the one formatter, so the two sites cannot drift; the command
+    tokens are the guard's own shape too — the subcommand and every trailing token the
+    operator typed, minus the misplaced flag and its value (#298) — while the metavar is
     kept and the slug is not echoed as a path, because a slug is exactly what the global
     spelling would misread here.
     """
@@ -1767,7 +1814,7 @@ def _runs_refuse_repo(action: str, run_id: Optional[str]) -> None:
             "--repo",
             token="--repo",
             value=None,
-            command_tokens=["runs", action, *([run_id] if run_id else [])],
+            command_tokens=_runs_refused_command_tokens(action, run_id),
         ),
         err=True,
     )

@@ -3644,7 +3644,10 @@ def test_runs_summary_lists_a_live_run_as_active_never_as_a_failure(
 
     The record is ``running``; with the lock held `sync` stores it active, and with the
     lock released a later view sees the interruption instead — the same one fact `runs
-    list` reads, never a second reading.
+    list` reads, never a second reading. That second view's resync is forced by §4.1's
+    own mtime rule (the record's mtime bumped past the stored stamp), because the lock's
+    release writes no ``state.json`` byte — never by second-truncation luck (review
+    follow-up #299).
     """
     monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
     alpha = _view_repo(tmp_path / "alpha")
@@ -3668,6 +3671,20 @@ def test_runs_summary_lists_a_live_run_as_active_never_as_a_failure(
     # A live run carries no reason, so it is never a recent failure (§7's Failures bullet).
     assert "recent failures: 0" in active.stdout.splitlines()
     assert "outcomes: running=1" in active.stdout.splitlines()
+
+    # The lock's release writes no `state.json` byte, so §4.1's mtime rule alone decides
+    # whether the second view resyncs — and the stored stamp is second-truncated
+    # (`utcnow_iso`), so a seed-then-sync that straddles a UTC-second boundary can leave
+    # the index "fresh" with the live `is_active` still cached and the assertion below
+    # flaky (review follow-up #299). Bump the record's own mtime just past the stored
+    # stamp, so the resync that re-probes the lock is the mtime rule's own decision.
+    stored = _last_sync(state_root.parent)
+    assert stored is not None
+    stamp_epoch = datetime.strptime(stored, obs.SYNC_STAMP_FORMAT).replace(
+        tzinfo=timezone.utc
+    ).timestamp()
+    state_json = state_root / "runs" / live.run_id / "state.json"
+    os.utime(state_json, (stamp_epoch + 1, stamp_epoch + 1))
 
     # The lock is gone: the same record is an interruption, and it is now a failure row.
     gone = _invoke(alpha, "summary")
@@ -3937,6 +3954,42 @@ def test_a_repo_flag_on_a_non_stats_action_is_the_global_placement_usage_error(
     )
 
 
+def test_the_non_stats_repo_refusal_keeps_the_trailing_flags_the_operator_typed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #298: the correction echoes the typed tail, not `runs <action>`.
+
+    `--repo` is `stats`'s slug filter, so the guard exempts it and `runs` owns the
+    diagnosis — but the refusal used to rebuild the hint from `["runs", action, run_id]`
+    alone, silently dropping every other flag the operator typed from the copyable line.
+    The hint now keeps the whole trailing tail, exactly the `command_tokens` shape
+    `misplaced_global_option` builds for the guard.
+    """
+    _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+
+    flagged = _invoke(alpha, "summary", "--repo", "alpha", "--json")
+    assert flagged.exit_code == EXIT_USAGE, flagged.output
+    assert flagged.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs summary --json"
+    )
+
+    # A declared value-taking option after the flag is kept, and its value is not read
+    # as a flag — the guard's own walk.
+    valued = _invoke(alpha, "summary", "--repo", "alpha", "--by", "model")
+    assert valued.exit_code == EXIT_USAGE, valued.output
+    assert valued.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs summary --by model"
+    )
+
+    # Flags may precede the action and the slug may ride inline; the echo keeps both as
+    # typed (an inline `--repo=<slug>` is one token, as in the guard's walk).
+    inline = _invoke(alpha, "--metric", "cost", "summary", "--repo=alpha")
+    assert inline.exit_code == EXIT_USAGE, inline.output
+    assert inline.stderr.splitlines()[-1].strip() == (
+        "aidw --repo <path> runs --metric cost summary"
+    )
+
+
 def test_the_global_repo_flag_before_the_subcommand_still_selects_the_target(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -4052,6 +4105,198 @@ def test_a_view_reads_the_existing_index_when_a_peer_holds_the_sync_lock(
     assert recovered.exit_code == 0, recovered.output
     assert recovered.stderr == ""
     assert "  review  cost=$0.3750  tokens=301  duration=31s" in recovered.stdout
+
+
+def _downgrade_index_to_v1(base: Path) -> None:
+    """Rewrite the synced index in the pre-OB2.1a shape: ``gate_outcomes`` without ``ordinal``.
+
+    The old identity keyed a gate outcome on ``(repo_slug, run_id, key, tree, at)`` and the
+    old file stamped ``meta.schema_version = '1'`` — the cache every state root synced under
+    OB2.1/OB2.2 still holds right after an upgrade. The runs/stages rows are kept as the
+    synced file wrote them, so the rewrite is exactly the on-disk state the trigger names.
+    """
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE gate_outcomes_v1 ("
+            " repo_slug TEXT, run_id TEXT, key TEXT, command TEXT, tree TEXT, status TEXT,"
+            " stage TEXT, at TEXT, exit_code INTEGER, duration_seconds REAL, summary TEXT,"
+            " PRIMARY KEY (repo_slug, run_id, key, tree, at))"
+        )
+        conn.execute(
+            "INSERT INTO gate_outcomes_v1"
+            " SELECT repo_slug, run_id, key, command, tree, status, stage, at,"
+            " exit_code, duration_seconds, summary FROM gate_outcomes"
+        )
+        conn.execute("DROP TABLE gate_outcomes")
+        conn.execute("ALTER TABLE gate_outcomes_v1 RENAME TO gate_outcomes")
+        conn.execute(
+            "UPDATE meta SET value = '1' WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_view_heals_a_v1_index_whose_stamp_is_fresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #294: a v1 cache the mtime rule calls fresh still rebuilds.
+
+    The upgrade state's exact trigger: ``meta.schema_version = '1'`` (no ``ordinal``
+    column), a ``last_sync_at`` newer than every ``state.json`` mtime, and a gate-red run
+    inside the seven-day window. Without the version check in ``is_stale`` the lazy sync
+    is skipped and `summary` dies on ``no such column: g.ordinal`` instead of rendering.
+    """
+    base, alpha, beta, runs = _seed_view_tree(tmp_path, monkeypatch)
+    first = _invoke(alpha, "summary")
+    assert first.exit_code == 0, first.output
+    stamp = _last_sync(base)
+    assert stamp is not None
+
+    # The mtime rule alone must answer "not stale": every state.json is older than the stamp.
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+    assert obs.is_stale(base) is True
+
+    # The view heals itself: the lazy sync replaces the v1 file whole, then renders the
+    # same picture — b1's gate-red failure included — instead of raising.
+    healed = _invoke(alpha, "summary")
+    assert healed.exit_code == 0, healed.output
+    assert healed.stdout == first.stdout
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == obs.INDEX_SCHEMA_VERSION
+
+
+def test_a_view_locked_out_of_a_v1_index_exits_one_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #295: the lock-timeout reader path refuses a v1 cache cleanly.
+
+    The upgrade state's locked half: ``meta.schema_version = '1'`` with a fresh stamp, so
+    the lazy sync *wants* to run (#294's heal) — and a peer holding the sync lock past the
+    bounded wait routes the view to ``open_db_readonly``. The old probe read one page
+    (``runs``), let the v1 file through, and `summary` died on ``no such column:
+    g.ordinal`` — a traceback where §9 (Z107(e)) demands its one exit-1 refusal.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "summary").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+    assert obs.is_stale(base) is True  # the lazy sync wants to run; the lock reroutes it
+
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stalled = _invoke(alpha, "summary")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # The read-only fallback neither repairs nor replaces the cache while the peer owns the
+    # lock; the old schema is still present after the refusal.
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == "1"
+
+    # §9's refusal: exit 1, a stderr message naming the file, never a traceback — and
+    # never the renderer's ``no such column`` — which the unfixed probe let escape as an
+    # uncaught OperationalError with empty stderr.
+    assert stalled.exit_code == EXIT_STAGE_FAILURE, stalled.output
+    assert stalled.stdout == ""
+    assert str(obs.db_path(base)) in stalled.stderr
+    assert "index schema '1'" in stalled.stderr
+    assert "Traceback" not in stalled.stderr
+
+
+def test_a_view_exits_one_when_an_index_table_is_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Review follow-up #296: a partial index is §9's refusal, never a renderer crash.
+
+    The old probe read one page (``runs``), so the docstring's promise — a file whose
+    index tables are missing is `IndexUnavailable` — did not hold for any other table:
+    a DB missing ``stages`` (an interrupted write, a hand edit, truncation) passed the
+    open and `stats` died on ``no such table: stages`` inside the renderer. The stamp is
+    fresh, so no lazy sync will repair the file: the read-only open itself must refuse.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "stats", "--by", "model").exit_code == 0
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    assert obs.is_stale(base) is False  # fresh stamp: no lazy sync repairs the file
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("DROP TABLE stages")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = _invoke(alpha, "stats", "--by", "model")
+
+    assert result.exit_code == EXIT_STAGE_FAILURE, result.output
+    assert result.stdout == ""
+    assert str(obs.db_path(base)) in result.stderr
+    assert "missing table(s): stages" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_stats_json_also_rebuilds_a_fresh_v1_index(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The sibling lazy view must take the same version-mismatch rebuild path.
+
+    A summary-only regression test could leave the stats JSON surface exposed to the old
+    schema — and `stats` never reads ``g.ordinal``, so identical stdout alone cannot tell a
+    rebuild from a stale-schema read (review #297). The output is captured before and after
+    the downgrade, and the healed ``meta.schema_version`` is asserted the way the summary
+    sibling does, so reverting `is_stale`'s version check fails this test instead of
+    letting `stats --json` silently read a v1 file.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    before = _invoke(alpha, "stats", "--by", "model", "--json")
+    assert before.exit_code == 0, before.output
+    assert json.loads(before.stdout)["by_model"]
+
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    _downgrade_index_to_v1(base)
+
+    after = _invoke(alpha, "stats", "--by", "workflow", "--metric", "cost", "--json")
+
+    assert after.exit_code == 0, after.output
+    assert after.stderr == ""
+    assert after.stdout == before.stdout
+    # The healing itself: the mtime rule alone answers "not stale" for the fresh stamp, so
+    # without `is_stale`'s version check the identical stdout above would hold with the v1
+    # file still on disk — the rebuilt cache's schema version is the one fact that fails.
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (obs.META_SCHEMA_VERSION,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and str(row[0]) == obs.INDEX_SCHEMA_VERSION
 
 
 def test_a_view_exits_one_when_the_index_cannot_be_opened_at_all(

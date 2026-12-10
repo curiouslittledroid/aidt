@@ -450,12 +450,19 @@ def open_db_readonly(state_root: Path) -> sqlite3.Connection:
     Never :func:`open_db`: that is the write path, whose whole-file replacement (§4,
     Z92(f)) must not run while a peer holds the sync lock — replacing the file under a
     syncing peer is exactly what §4's lock prevents. ``mode=ro`` means nothing is created
-    and nothing is repaired here; a file the driver cannot open, or whose index tables are
-    missing, is :class:`IndexUnavailable`, the one condition §9 exits 1 for (Z107(e)).
+    and nothing is repaired here; a file the driver cannot open, whose index tables are
+    missing, or whose ``meta.schema_version`` is not the current one is
+    :class:`IndexUnavailable`, the one condition §9 exits 1 for (Z107(e)).
 
-    The probe statement is deliberately one page: ``sqlite3.connect`` is lazy and reports
-    "file is not a database" only on the first statement, so without it a corrupt file
-    would surface as a traceback inside a renderer instead of as this refusal.
+    The probe validates the **full read contract**, not one page. ``sqlite3.connect`` is
+    lazy and reports "file is not a database" only on the first statement, so without a
+    probe a corrupt file would surface as a traceback inside a renderer instead of as
+    this refusal — and a probe of ``runs`` alone lets every other defect through: a v1
+    cache answers it and then dies on ``no such column: g.ordinal``, a file missing
+    ``stages`` answers it and then dies on ``no such table``. The lock-timeout reader path
+    (§9, Z107(e)) is the one that lands here with whatever the peer left, so the probe
+    checks exactly what the renderers need: every §5 table present and the current index
+    schema version (reviews #295/#296 — there is no migration, only rebuild or refuse).
     """
     path = db_path(state_root)
     try:
@@ -463,7 +470,20 @@ def open_db_readonly(state_root: Path) -> sqlite3.Connection:
     except (sqlite3.Error, OSError, ValueError) as error:
         raise IndexUnavailable(f"cannot open {path} for reading: {error}") from error
     try:
-        conn.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+        names = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        missing = [name for name in TABLES if name not in names]
+        if missing:
+            raise sqlite3.DatabaseError(f"missing table(s): {', '.join(missing)}")
+        stored = _stored_schema_version(conn)
+        if stored != INDEX_SCHEMA_VERSION:
+            raise sqlite3.DatabaseError(
+                f"index schema {stored!r}, expected {INDEX_SCHEMA_VERSION!r}"
+            )
     except sqlite3.Error as error:
         conn.close()
         raise IndexUnavailable(f"cannot read {path}: {error}") from error
@@ -499,9 +519,11 @@ def _newest_state_mtime(state_root: Path) -> float | None:
 def is_stale(state_root: Path) -> bool:
     """Whether a view must :func:`sync` before reading (§4.1, Z107(d)).
 
-    True when ``<state root>/observability.db`` is missing, or its stored
-    ``meta.last_sync_at`` is **older than the newest ``state.json`` mtime** — the literal
-    §4.1 rule the lazy sync implements. ``state_root`` is the whole-root base
+    True when ``<state root>/observability.db`` is missing, its stored
+    ``meta.schema_version`` is not the current one (an index an older toolkit wrote must
+    rebuild through :func:`open_db`'s whole-file replacement, §9 — there is no migration),
+    or its stored ``meta.last_sync_at`` is **older than the newest ``state.json`` mtime** —
+    the literal §4.1 rule the lazy sync implements. ``state_root`` is the whole-root base
     (``WorkspacePaths.state_root.parent``), the same argument :func:`sync` takes, so a
     view is never silently scoped to one repo (Z92(b)).
 
@@ -519,6 +541,12 @@ def is_stale(state_root: Path) -> bool:
     except (sqlite3.Error, OSError, ValueError):
         return True
     try:
+        # The version check fails open toward rebuild for the same delete-safe reason the
+        # stamp check does: a v1 file answers False on the mtime rule alone yet every read
+        # against its old identity raises (``no such column: g.ordinal``), so the lazy sync
+        # — not the reader — must route it through `open_db`'s whole-file replacement (§9).
+        if _stored_schema_version(conn) != INDEX_SCHEMA_VERSION:
+            return True
         stored = _meta(conn, META_LAST_SYNC_AT)
     except sqlite3.Error:
         return True
