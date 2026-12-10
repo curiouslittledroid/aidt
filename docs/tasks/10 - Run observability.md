@@ -286,15 +286,21 @@ Two citation traps, worth stating once:
 
 - [ ] **OB3.2. Ship `aidw runs failures` and `sync`, and add `--json` to `list`/`show`** (docs/specs/06-configuration.md §14)
   - Done when: `aidw runs failures [--reason <r>] [--since/--until] [--json]` groups
-    non-`succeeded` runs by taxonomy reason and names the failing stage or gate; `aidw runs
-    sync [--full]` rebuilds the index; `aidw runs list`/`show` gain `--json`; the lazy
-    sync-on-query runs before each view when stale; and the new tests are green.
-  - Tests: `tests/test_cli.py` — failures grouping/filter, sync, `--json` on list/show,
-    staleness-triggered sync.
-  - Deliverable: `aidw/cli.py` (`runs failures`/`sync`), `aidw/state.py` or `aidw/cli.py`
-    lazy-sync wiring.
+    the reason-carrying runs — `failed`/`blocked`/`aborted`/`interrupted`, never `running` —
+    by taxonomy reason and names the failing stage or gate, printing `no failures` when
+    nothing matched; `aidw runs sync [--full]` rebuilds the index and reports one counts
+    line, exiting 1 only when a peer holds the sync lock; `aidw runs list`/`show` gain
+    `--json`; the lazy sync-on-query runs before each view when stale and never fails
+    `list`/`show`; and the new tests are green.
+  - Tests: `tests/test_cli.py` — failures grouping/filter and its `no runs`/`no failures`
+    empty forms with `--reason`'s exit-2 refusal, sync's counts line and exits, `--json` on
+    list/show (container, row keys, the `reason`/`branch` null rules), staleness-triggered
+    sync.
+  - Deliverable: `aidw/cli.py` (`runs failures`/`sync` and the extended lazy-sync wiring),
+    `aidw/report.py` (`failures_lines`).
   - Notes: `--json` on `list`/`show` emits the same content as the text form (the
-    `aidw run --list --json` precedent, Z30).
+    `aidw run --list --json` precedent, Z30) — one `{"runs": [...]}` object for `list` and a
+    structured object for `show`; the shapes are pinned in `run-observability.md` §6.2/Z109.
 
 ## Epic OB4: TUI
 
