@@ -22,6 +22,17 @@ browser screen and no cloud/external action.
 The guide never runs an integration test, a verification gate or anything that touches a cloud
 account, a deployed stack or a paid service.
 
+**Hand-run status.** Every scenario below (A1, A2, C1, C2a–c, C3 in both directions, C4) was
+executed once by hand on tree `b6039cc690dbf79ba850ee69babfd5bf010decc3` and all passed: A1
+`63 passed`, A2 `3637 passed in 68.99s`, `sync` `synced=407 unreadable=0` with 7 multi-row
+groups indexed and `runs whose ordinals are not 0..n-1: []`, both old-cache states rebuilt to
+`('2',)` with an `ordinal` column, C2(c) `run dirs visible: 407` / `synced=407`, the C3 detail
+following the ordinal-0 row in both directions, and C4 `unreadable: 1` with unchanged row counts
+(before and after both `(runs, stages, gates) = (1, 9, 21)`). Two steps carried bugs that only
+surface when run — the (c) copy loop (fixed below, see the `${d%/}` note) and C4's `synced`
+expectation (fixed in its step 3) — so follow the text as it now stands, not the earlier
+revision.
+
 ## 2. Scenarios
 
 ### Group A — Repository tooling (pytest)
@@ -272,7 +283,7 @@ report that the state base could not be resolved — do not substitute a path.
    export OB21A_FRESH="${TMPDIR:-/tmp}/ob2-1a-guide-fresh"
    rm -rf "$OB21A_FRESH" && mkdir -p "$OB21A_FRESH"
    for d in "$OB21A_BASE"/*/; do
-     [ -d "$d" ] && cp -R "$d" "$OB21A_FRESH/"
+     [ -d "$d" ] && cp -R "${d%/}" "$OB21A_FRESH/"
    done
    ls "$OB21A_FRESH"
    OB21A_FRESH="$OB21A_FRESH" uv run --frozen python - <<'PY'
@@ -281,6 +292,7 @@ report that the state base could not be resolved — do not substitute a path.
    from aidw import observability as obs
    base = Path(os.environ["OB21A_FRESH"])
    print("db exists before:", obs.db_path(base).exists())
+   print("run dirs visible:", len(list(base.glob("*/runs/*"))))
    print("sync:", dataclasses.asdict(obs.sync(base)))
    conn = obs.open_db(base)
    try:
@@ -290,16 +302,27 @@ report that the state base could not be resolved — do not substitute a path.
        conn.close()
    PY
    ```
+
+   The `${d%/}` there is load-bearing: the `*/` glob yields paths with a trailing slash, and on
+   macOS/BSD `cp -R src/ dest/` copies the **contents** of `src`, so `cp -R "$d"` silently
+   drops the `<repo-slug>/` level and leaves `runs/` at the top of the fresh base. The scan
+   then finds no `<repo-slug>/runs/<run>/state.json`, `sync` reports `synced: 0`, and the
+   snippet still ends on a valid `('2',)` — a false pass. A hand run of the earlier revision
+   hit exactly this; `run dirs visible:` in the snippet exists to catch it.
 3. **Expected observable result** — (a) `sync` succeeds with `unreadable: 0` and the reopened
    DB reports `schema_version row: ('2',)` and a `gate_outcomes` column list that contains
    `ordinal` immediately after `run_id`; (b) the same, after the forced `'1'` is replaced — the
-   file is rebuilt whole, not migrated; (c) `db exists before: False`, `sync` succeeds, and the
-   reopened DB reports `('2',)`.
+   file is rebuilt whole, not migrated; (c) `db exists before: False`, `run dirs visible:`
+   matches the number of run directories in your state base (407 at guide-writing time),
+   `sync` reports `unreadable: 0` and a `synced` equal to that count (a hand run: `synced=407`),
+   and the reopened DB reports `('2',)`.
 4. **How to tell pass from fail** — pass is: every `sync` exits `0`; (a) and (b) both end with
-   `('2',)` and an `ordinal` column; (c) starts with `db exists before: False` and still ends
-   with `('2',)`. Fail is any raise (in particular `OperationalError: no such column: ordinal`,
-   which is what the unfixed code raised forever on state (a)), a surviving `('1',)` row, or a
-   missing `ordinal` column. The recorded pytest evidence is
+   `('2',)` and an `ordinal` column; (c) starts with `db exists before: False`, shows a
+   non-zero `run dirs visible:` and a `synced` equal to it, and ends with `('2',)`. Fail is any
+   raise (in particular `OperationalError: no such column: ordinal`, which is what the unfixed
+   code raised forever on state (a)), a surviving `('1',)` row, or a missing `ordinal` column;
+   in (c) a `run dirs visible: 0` / `synced: 0` means the copy flattened the `<repo-slug>/`
+   level (the `${d%/}` note above), not that the code passed — redo the copy. The recorded pytest evidence is
    `test_a_versioned_old_cache_rebuilds_whole_with_the_ordinal_identity`,
    `test_a_cache_with_tables_but_no_schema_version_row_is_replaced_whole` (a `scratch`
    sentinel proves whole-file replacement) and
@@ -437,13 +460,23 @@ report that the state base could not be resolved — do not substitute a path.
    PY
    ```
 3. **Expected observable result** — the second `sync` **returns normally** with
-   `unreadable: 1` (and `synced` one lower than the first run), and the `after` snapshot equals
-   the `before` snapshot for that run id — the savepoint rolled the run's whole write back, so
-   its already-indexed `runs`/`stages`/`gate_outcomes` rows survive. The recorded pytest
-   evidence is `test_a_constraint_violation_is_one_unreadable_run_with_its_rows_intact`
+   `unreadable: 1`, and the `after` snapshot equals the `before` snapshot for that run id — the
+   savepoint rolled the run's whole write back, so its already-indexed
+   `runs`/`stages`/`gate_outcomes` rows survive. The recorded pytest evidence is
+   `test_a_constraint_violation_is_one_unreadable_run_with_its_rows_intact`
    (`synced=2, unreadable=1`).
+
+   Do **not** expect `synced` to be "one lower than the first sync": only one record changed, so
+   the mtime skip pushes the rest into `skipped`, and that split is not stable between passes (two
+   hand runs of this step gave `synced: 24, skipped: 382` and `synced: 33, skipped: 373` for the
+   same `unreadable: 1` outcome — `synced + skipped` is the 407 runs either way). To observe the
+   arithmetic acceptance criterion directly, follow the second `sync` with
+   `obs.sync(base, full=True)`, which re-reads every record: both hand runs reported
+   `{'synced': 406, 'skipped': 0, 'unreadable': 1, ...}` for 407 runs, with the row counts still
+   `(1, 9, 21)`.
 4. **How to tell pass from fail** — pass is: no exception from the second `sync`,
-   `unreadable == 1`, and identical before/after row counts for the edited run. Fail is an
+   `unreadable == 1`, and identical before/after row counts for the edited run. The
+   `synced`/`skipped` split is **not** a pass criterion (the mtime skip explains it). Fail is an
    aborted sync (`sqlite3.IntegrityError` escaping), `unreadable == 0` (the duplicate was never
    attempted), or a lost row count (the savepoint did not restore). If the second sync reports
    `unreadable: 0` and `synced: 0`, the mtime skip treated the file as already synced — re-write
