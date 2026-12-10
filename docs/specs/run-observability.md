@@ -84,6 +84,20 @@ be opened at all (Z107(e)); a lazy sync that skipped damaged runs names the coun
 the places they are written down. The decision row is §17 **Z107**; the implementation task is
 OB3.1 in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB3.2 preflight).** The `failures`/`sync` surface and the two new `--json` shapes
+are fixed here rather than left to the task that ships them: `failures` renders the shipped
+reason-carrying query rather than a literal non-`succeeded` scan, `--reason` is validated
+against the closed vocabulary at exit 2, its text form is a `report.py` renderer whose empty
+cases are `no runs` (no runs at all) and `no failures` (nothing matching), and `--json` is the
+full *filtered* `FailuresView` dict; `sync` reports one `SyncResult` counts line and exits 0
+with the unreadable stderr note, exits 1 only on `SyncLockTimeout`, and refuses `--json`; the
+lazy sync extends to `failures`/`list`/`show` best-effort, with `list`/`show` keeping
+`state.json` as their source and never failing on an index error; and `list --json`/
+`show --json` pin their containers, row keys and null rules. §4, §6.2, §7.1, §9, §11 and §12
+are the places they are written down, and `docs/specs/06-configuration.md` §14's `runs`
+synopsis now lists `failures`/`sync` and the `--json` on `list`/`show`. The decision row is
+§17 **Z109**; the implementation task is OB3.2 in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -395,10 +409,12 @@ nothing here invents a value.
 
 At the intended scale (roughly 10 runs/day across two or three repos, a handful of stages
 each) a full rescan is a few milliseconds of JSON parsing, so the incremental path is an
-optimization, not a correctness requirement. Query commands (`summary`, `stats`,
-`failures`) run `sync` first if the DB is missing or its `last_sync_at` is older than the
+optimization, not a correctness requirement. Query commands (`summary`, `stats`, `failures`,
+`list`, `show`) run `sync` first if the DB is missing or its `last_sync_at` is older than the
 newest `state.json` mtime, so the views are fresh without a manual step; `aidw runs sync`
-exists for explicit control and for scripts.
+exists for explicit control and for scripts. On `list`/`show` that pre-sync is
+**best-effort**: their data source is `state.json` (§3.3, AC-6), never the index, so a lock
+timeout or an unusable index costs them at most one §9 stderr note (Z109).
 
 ## 5. Data model
 
@@ -485,10 +501,50 @@ aidw runs failures [--reason <r>] [--since <date>] [--until <date>] [--json]
 aidw runs sync [--full]
 ```
 
+`aidw runs failures` renders the `failures` query of §7.1 unchanged: the reason-carrying
+predicate Z105(d)/AC-3 fix — `failed`/`blocked`/`aborted`/`interrupted`, never `succeeded`
+and never `running` — rather than a literal non-`succeeded` scan of the `runs` table, because
+§8 routes a live run to *active* and a dead one to `interrupted`, so a literal filter would
+invent a reasonless `None` bucket (Z109). `--reason <r>` selects one reason and is validated
+against the closed vocabulary `aidw.outcome.REASONS`; a value outside it is the exit-2 usage
+error naming the expected set — the `--by`/`--metric` and Z105(iv) fail-loud precedent —
+while the reserved `preflight-refused` is accepted and matches nothing, because no writer
+records it (§3.2). A malformed `--since`/`--until` stays the query's `ValueError` surfaced as
+exit 2 (Z108(e)). Its text form is `aidw/report.py:failures_lines(view)`, a pure function
+of the view beside `summary_lines`/`stats_lines` (Z108(g)): one header per reason group in
+the view's own order, the group's rows newest-first through §3.3's `outcome_line` and naming the
+`FailureDetail` it carries (source and name). A root with no runs prints the literal
+`no runs` `runs list` prints; a root whose runs carry no matching failure prints
+`no failures` — so "nothing was recorded" and "nothing failed" are distinguishable, the
+Z108(d) old-runs-picture distinction. `--json` emits the **full** `FailuresView.to_dict()`
+of the filtered query (a row-selecting filter is applied, unlike `stats`'s presentation
+selectors — §7.1) and an empty result is still the dict, `{"groups": []}`, never prose
+(Z109).
+
+`aidw runs sync` is the explicit rebuild §4.1 describes, and it **reports what it did**: one
+stdout line carrying `SyncResult`'s counts (synced, skipped, unreadable, removed runs and
+removed repos), exit 0 even when `unreadable > 0`, with §9's stderr note naming the skipped
+count. `SyncLockTimeout` is **exit 1**, with a message naming the peer-held lock: an explicit
+sync never falls back to the stale read a view takes, because writing the rebuild is its
+whole job. It is text-only — `--json` is refused at exit 2, the `summary` precedent
+(Z107(h)), because this synopsis gives it none (Z109).
+
 `aidw runs list` and `aidw runs show` also gain `--json`, and both switch to the §3
 taxonomy for their human output. `--json` emits a stable object with the same content as
 the text form (the `aidw run --list --json` precedent, Z30); nothing in the text form is
-invented that the JSON lacks.
+invented that the JSON lacks. `list --json` is one `{"runs": [...]}` object — the Z30
+keyed-object shape, which leaves room for additive top-level fields — whose rows are
+`run_id`/`workflow`/`outcome`/`reason`/`branch` in `list_runs` order; `reason` is `null`
+exactly when the text form is a bare outcome and `branch` is `null` when the text form prints
+`-`, and an empty root is `{"runs": []}`. `show --json` is one structured object mirroring
+that text: top-level `run_id`/`workflow`/`outcome`/`reason`/`branch`, a `stages` array
+carrying every displayed stage field **after** the Pi-log recovery (`tool_seconds` and
+`tool_breakdown` included, so JSON and text agree on a record written before those fields
+existed), a `gates` array of `name`/`decision`/`mechanism` objects, and a `gate_outcomes`
+array of structured objects over `state.GateOutcome`'s own fields — `key`, `command`,
+`tree`, `status`, `stage`, `at`, `exit_code`, `duration_seconds`, `summary`, `ignored` —
+never `verification.describe`'s rendered lines, which are presentation and free to change
+(the `gate list --json` `dataclasses.asdict` precedent, Z109).
 
 The new actions attach to the **flat** `runs` command: `summary` and `stats` declare their
 options on that shared command rather than on a sub-app of their own, so `aidw runs --help`
@@ -496,8 +552,9 @@ lists `stats`'s options for every action — the `gate` command's precedent, and
 `GlobalOptionsGroup`'s top-level-only option map needs no rework (Z107(a)). `--repo <slug>`
 on `runs` is defined by `stats` and selects one repo slug, redeclaring the global
 `--repo <path>` spelling the way `exec` redeclares `--retry-transient`; a `--repo` given to
-`list`/`show`/`resume` stays a usage error (exit 2) whose message names the global placement,
-because `runs` now owns the diagnosis the misplaced-global guard otherwise gives (Z107(b)).
+`list`/`show`/`resume`/`failures`/`sync` stays a usage error (exit 2) whose message names the
+global placement, because `runs` now owns the diagnosis the misplaced-global guard otherwise
+gives (Z107(b)).
 `summary` is **text-only** in OB3 — `--json` belongs to `stats` (and, in OB3.2, to
 `failures`/`list`/`show`) — while `SummaryView.to_dict()` already exists for the TUI and HTTP
 consumers (Z107(h)). On an empty state root `summary` prints the same literal `no runs` line
@@ -564,7 +621,9 @@ the returned shape rather than a convention.
   "returned rather than printed" reason `Outcome` (§3) and `SyncResult` (§4) are frozen
   (Z105(b)). `--json` always emits that **full** dict — all three groupings and every metric —
   so `--by`/`--metric` select the text rendering only and two invocations differing in nothing
-  but those flags emit identical JSON (Z107(c)).
+  but those flags emit identical JSON (Z107(c)). A filter that **selects rows** — `failures`'s
+  `reason`/`since`/`until` — is applied to `--json` too, because it changes which rows the
+  view holds rather than how they are printed (Z109).
 - **`failures` carries its detail and its filters**, because §6.3's one-rendering rule and the
   Failures bullet above put the failing stage/gate and the `reason`/`since`/`until`/`repo`
   selection in the shared structure rather than in each consumer (Z105(e)). The gate it names
@@ -672,9 +731,15 @@ with the index about whether a lock is live.
   stderr note that the numbers may lag that peer's sync — the WAL reader path, not a second
   rebuild — exiting 1 only when the DB cannot be opened or read at all: a file the
   read-only open cannot make sense of, or one a query fails on (Z93(d), Z107(e), Z108(b)).
+  Only the index-backed views (`summary`, `stats`, `failures`) can fail on the index at all:
+  `list`/`show` render `state.json`, so a lock timeout or an unusable index costs them at
+  most that note and they proceed (§4, Z109). An **explicit** `aidw runs sync` is not a view —
+  a peer still holding the lock past the timeout is exit 1 naming the peer-held lock, never
+  the stale read, because publishing the rebuild is the command's whole job (§6.2, Z109).
 - **A lazy sync that skipped damaged runs:** the view prints one stderr line naming the
   `SyncResult.unreadable` count before rendering, so an aggregate that excludes damaged runs
-  is never silent; stdout and `--json` are unchanged by it (Z107(f)).
+  is never silent; stdout and `--json` are unchanged by it (Z107(f)). An explicit sync reports
+  the same count inside its `SyncResult` line and still exits 0 (§6.2, Z109).
 - **New toolkit versions:** the classifier runs over `RunState`, whose fields are
   additive at `SCHEMA_VERSION` 1; a future field the classifier does not know simply does
   not affect the derivation, and a future `SCHEMA_VERSION` bump is refused by `load`
@@ -706,12 +771,14 @@ with the index about whether a lock is live.
 
 - `AC-1`: `aidw runs summary` on an empty state root prints the literal `no runs` line `aidw runs list` prints and exits 0; with runs present it prints today's outcome counts, active runs, recent failures and today's cost.
 - `AC-2`: `aidw runs stats --by model --metric cost` aggregates cost per model across every repo in the state root; `--by day` and `--by workflow` aggregate the same; `--json` emits the identical numbers — the full `StatsView` dict, so `--by`/`--metric` select only the text rendering (Z107(c)).
-- `AC-3`: `aidw runs failures` groups the runs that carry a taxonomy `reason` — `failed`, `blocked`, `aborted` and `interrupted`, never `succeeded` or `running` — by that `reason` and names the failing stage or gate; `--reason <r>` filters to one reason.
+- `AC-3`: `aidw runs failures` groups the runs that carry a taxonomy `reason` — `failed`, `blocked`, `aborted` and `interrupted`, never `succeeded` or `running` — by that `reason` and names the failing stage or gate; `--reason <r>` filters to one reason, a value outside the closed vocabulary being the exit-2 usage error; an empty root prints the literal `no runs`, a root with no matching failure prints `no failures`, and `--json` emits the filtered `FailuresView` dict (`{"groups": []}` when nothing matched).
 - `AC-4`: a `running` record with its worktree lock held is listed under "active"; the same record with the lock absent is classified `interrupted` and appears in failures, never under active.
 - `AC-5`: deleting `<state root>/observability.db` and re-running any query reproduces identical results; no `state.json` byte is ever modified by any command in this design.
 - `AC-6`: `aidw runs list`/`show` and the workflow final status line name the same `outcome (reason)` the summary views do, for the same run: `list`/`show` print it in place of the bare `status` word using §3.3's literal rendering (the parenthetical exactly when `reason` is not `None`, so `succeeded`/`running` are bare and `aborted`/`interrupted` print `aborted (aborted)`/`interrupted (interrupted)`), a `running` record's `lock_held` comes from the read-only `is_held` probe, and each `state.json`-writing workflow prints one new `status: <outcome> (<reason>)` line on every terminal exit with its existing success and stderr lines unchanged.
 - `AC-7`: `aidw dashboard serve` binds 127.0.0.1 by default, serves the JSON API and page, and refuses to bind `0.0.0.0` unless `--host 0.0.0.0` is given; all endpoints are read-only.
 - `AC-8`: no new hard dependency is added to the core package; `textual` is the only new optional dependency.
+- `AC-9`: `aidw runs sync` prints one line of `SyncResult` counts and exits 0, naming an `unreadable` count on stderr; a peer holding the sync lock past the timeout is exit 1 naming that lock, never a stale read, and `--json` is refused at exit 2.
+- `AC-10`: `aidw runs list --json` emits one `{"runs": [...]}` object of `run_id`/`workflow`/`outcome`/`reason`/`branch` rows in `list_runs` order — `reason` and `branch` `null` where the text form is a bare outcome or `-`, `{"runs": []}` on an empty root — and `aidw runs show --json` emits one object of `run_id`/`workflow`/`outcome`/`reason`/`branch`/`stages`/`gates`/`gate_outcomes` whose stage fields are the ones the text form displays (Pi-log recovery included) and whose `gate_outcomes` are `state.GateOutcome`'s structured fields, never `verification.describe`'s rendered lines.
 
 ## 12. Test approach
 
@@ -748,7 +815,11 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   root, `stats`'s `--repo` slug filter beside the non-`stats` exit-2 refusal, `summary`'s
   text-only surface, `--json`'s full-dict shape under a `--by`/`--metric` selection, a missing
   or stale DB syncing before the view, and the lock-timeout stale read and skipped-run stderr
-  notes — Z107), and the `runs list`/`show` taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
+  notes — Z107; `failures`' grouping and filters with its `no runs`/`no failures` empty forms
+  and `--reason`'s exit-2 refusal, the filtered `FailuresView` dict, `sync`'s counts line
+  beside its exit-1 lock timeout and `--json` refusal, `list`/`show`'s `--json` key inventory
+  and null rules, and a `list`/`show` that still renders `state.json` when the index cannot be
+  read — Z109), and the `runs list`/`show` taxonomy wording — §3.3's literal rendering (the bare `succeeded`/`running` forms and the
   `aborted (aborted)`/`interrupted (interrupted)` ones) and the live/dead `running` split,
   driven by the probe over a worktree whose lock is and is not held (`tests/test_lock.py` pins
   that probing takes nothing).

@@ -243,12 +243,17 @@ aidw tasks     [--todo] [--phase NN] [--epic X] [--show "<phase> <epic> <task>"]
 aidw agents    list | show <id> | validate [--strict]
 aidw exec      --agent <id> --prompt <name|path> [--var ...] [--workflow <label>]
                [--label <label>] [--strict] [--dry-run]
-aidw runs      summary | stats --by model|day|workflow [--metric cost|tokens|duration|all]
+aidw runs      summary
+               | stats --by model|day|workflow [--metric cost|tokens|duration|all]
                [--since <date>] [--until <date>] [--repo <slug>] [--json]
-               | list | show <run-id> | resume <run-id>
+               | failures [--reason <r>] [--since <date>] [--until <date>] [--json]
+               | sync [--full]
+               | list [--json] | show <run-id> [--json] | resume <run-id>
                `stats`'s `--repo <slug>` is `runs`'s own redeclared option — a repo slug,
-               not a path — and `list`/`show`/`resume` refuse it with the exit-2 usage
-               error naming the global placement (docs/specs/run-observability.md §6.2)
+               not a path — and `list`/`show`/`resume`/`failures`/`sync` refuse it with the
+               exit-2 usage error naming the global placement; `--reason` takes one taxonomy
+               reason and is that same exit-2 usage error otherwise, and `sync` is text-only
+               (docs/specs/run-observability.md §6.2, §17 Z109)
 aidw prompts   list | check
 aidw gate      run <key> -- <command> [args...] | list
                run a whole-repo verification gate once per tree; a later stage of the
