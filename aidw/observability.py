@@ -48,9 +48,17 @@ precedent), and every returned structure is deterministically ordered (Z105(g)):
 ascend by group key, failure and active rows are newest-first by ``created_at`` with
 ``(repo_slug, run_id)`` breaking ties.
 
-Not this module's job (the phase's later tasks): the ``aidw runs sync`` command and lazy
-sync-on-query (OB3.2), the CLI/TUI/HTTP views (OB3.1/OB4.1/OB5.1) and any materialized
-rollup table (§5 rules those out).
+The read side also carries the three small primitives the CLI views need and must not
+implement for themselves (10-OB3.1): :func:`is_stale` (the §4.1 lazy-sync rule as a pure
+read), :func:`open_db_readonly` (the read-only open the lock-timeout path needs, because
+:func:`open_db` is the write path) and :func:`run_count` (the empty-root rule, which is
+"zero indexed runs", not an empty :class:`SummaryView`). §7.1's one-query-path rule is why
+they live here: no surface queries the tables itself.
+
+Not this module's job (the phase's later tasks): the ``aidw runs sync`` command and the
+CLI views themselves with their lazy-sync wiring (OB3.1 ships ``summary``/``stats``,
+OB3.2 extends it to ``failures``/``list``/``show``), the TUI/HTTP views (OB4.1/OB5.1) and
+any materialized rollup table (§5 rules those out).
 """
 
 from __future__ import annotations
@@ -414,6 +422,113 @@ def _connect(path: Path) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+class IndexUnavailable(RuntimeError):
+    """An existing index that cannot be opened for reading at all (§9, Z107(e)).
+
+    Distinct from :class:`sqlite3.DatabaseError` on purpose: the write path *answers* that
+    one by replacing the file whole, while a view may not (it holds no sync lock), so the
+    one case a view exits 1 for needs a name the CLI can catch without importing
+    :mod:`sqlite3` (docs/specs/run-observability.md §9, §7.1).
+    """
+
+
+def _readonly_connect(path: Path) -> sqlite3.Connection:
+    """Open an existing ``path`` through SQLite's ``mode=ro`` URI form.
+
+    The query string is ours and the file name is URI-escaped by :meth:`Path.as_uri`, so a
+    state root containing a space still opens. ``mode=ro`` makes the missing-file case an
+    error instead of a new empty database: reading must never create one (§9).
+    """
+    return sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True)
+
+
+def open_db_readonly(state_root: Path) -> sqlite3.Connection:
+    """Open an **existing** ``<state root>/observability.db`` for reading only (§9).
+
+    Never :func:`open_db`: that is the write path, whose whole-file replacement (§4,
+    Z92(f)) must not run while a peer holds the sync lock — replacing the file under a
+    syncing peer is exactly what §4's lock prevents. ``mode=ro`` means nothing is created
+    and nothing is repaired here; a file the driver cannot open, or whose index tables are
+    missing, is :class:`IndexUnavailable`, the one condition §9 exits 1 for (Z107(e)).
+
+    The probe statement is deliberately one page: ``sqlite3.connect`` is lazy and reports
+    "file is not a database" only on the first statement, so without it a corrupt file
+    would surface as a traceback inside a renderer instead of as this refusal.
+    """
+    path = db_path(state_root)
+    try:
+        conn = _readonly_connect(path)
+    except (sqlite3.Error, OSError, ValueError) as error:
+        raise IndexUnavailable(f"cannot open {path} for reading: {error}") from error
+    try:
+        conn.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+    except sqlite3.Error as error:
+        conn.close()
+        raise IndexUnavailable(f"cannot read {path}: {error}") from error
+    return conn
+
+
+def _newest_state_mtime(state_root: Path) -> float | None:
+    """The newest ``state.json`` ``mtime`` under the whole-root base, or ``None``.
+
+    The walk is §4.1's: every immediate child directory is a repo slug and every child of
+    its ``runs/`` is a run directory. ``None`` means the tree has no run at all, which is
+    never *older* than a sync (an empty root is not stale). A path that cannot be stat'ed
+    is skipped: the next sync's own guard decides what it is (§9).
+    """
+    newest: float | None = None
+    if not state_root.is_dir():
+        return None
+    for slug_dir in state_root.iterdir():
+        runs_root = slug_dir / "runs"
+        if not runs_root.is_dir():
+            continue
+        for run_directory in runs_root.iterdir():
+            if not run_directory.is_dir():
+                continue
+            try:
+                mtime = state_module.state_path(run_directory).stat().st_mtime
+            except OSError:
+                continue
+            newest = mtime if newest is None else max(newest, mtime)
+    return newest
+
+
+def is_stale(state_root: Path) -> bool:
+    """Whether a view must :func:`sync` before reading (§4.1, Z107(d)).
+
+    True when ``<state root>/observability.db`` is missing, or its stored
+    ``meta.last_sync_at`` is **older than the newest ``state.json`` mtime** — the literal
+    §4.1 rule the lazy sync implements. ``state_root`` is the whole-root base
+    (``WorkspacePaths.state_root.parent``), the same argument :func:`sync` takes, so a
+    view is never silently scoped to one repo (Z92(b)).
+
+    A pure read: one read-only open plus a directory walk — no ``open_db``, no write, no
+    lock, and no ``state.json`` byte touched. Fail-open toward "rebuild": an index that
+    cannot be opened or whose stamp cannot be parsed answers ``True``, because syncing is
+    then the delete-safe answer (§4, §9) and :func:`open_db` replaces a corrupt file whole.
+    """
+    base = Path(state_root)
+    path = db_path(base)
+    if not path.is_file():
+        return True
+    try:
+        conn = _readonly_connect(path)
+    except (sqlite3.Error, OSError, ValueError):
+        return True
+    try:
+        stored = _meta(conn, META_LAST_SYNC_AT)
+    except sqlite3.Error:
+        return True
+    finally:
+        conn.close()
+    last_sync = _stamp_seconds(stored)
+    if last_sync is None:
+        return True
+    newest = _newest_state_mtime(base)
+    return newest is not None and newest > last_sync
 
 
 def open_db(state_root: Path) -> sqlite3.Connection:
@@ -1294,6 +1409,21 @@ def _run_filter(
         clauses.append(f"{alias}.repo_slug = ?")
         params.append(repo)
     return (" AND ".join(clauses) if clauses else "1 = 1"), params
+
+
+def run_count(conn: sqlite3.Connection) -> int:
+    """How many runs the index holds — the empty-root rule (§6.2, Z107(g), AC-1).
+
+    "Empty root" is **zero indexed runs**, not an empty :class:`SummaryView`: a root whose
+    runs are all older than seven days has an empty today-picture and is not empty, so the
+    literal ``no runs`` line must not stand in for that picture. A view's command asks this
+    before rendering; putting it here rather than in the CLI keeps §7.1's one-query-path
+    rule (no surface queries the tables itself).
+
+    Pure over ``conn``: one SELECT, no ``open_db`` and no write (Z105(a)).
+    """
+    row = conn.execute("SELECT COUNT(*) FROM runs").fetchone()
+    return 0 if row is None else int(row[0] or 0)
 
 
 def _stat_groups(
