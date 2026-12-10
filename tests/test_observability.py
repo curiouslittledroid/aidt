@@ -1,4 +1,4 @@
-"""Contract tests for the derived SQLite index (10-OB2.1).
+"""Contract tests for the derived SQLite index and its query views (10-OB2.1, 10-OB2.2).
 
 ``sync`` is a function over a fixture state tree, so everything the design claims about the
 index is provable from files and rows — no Pi model, no workflow run and no network
@@ -9,6 +9,13 @@ derivation, the mtime-skip/``--full`` boundary, run- and repo-level delete-on-re
 start stamp), §5 (the DDL, ``repos.root``, the JSON-encoded ``gate_outcomes.command``), §8
 (``is_active`` from the read-only probe) and §9 (corrupt DB, unreadable run), and of the nine
 pinned rules in docs/specs/08-decisions.md §17 Z92.
+
+The second half is the four query views (§7, §7.1, Z105): aggregation correctness on a
+seeded index with hand-calculated numbers, the seven-UTC-day window at both edges with the
+injected ``today``, the reason-carrying failures predicate and its single failing stage/gate,
+the inclusive ``since``/``until`` bounds and the ``reason``/``repo`` filters, the
+deterministic order, and the purity/immutability contract (SELECT-only over the caller's
+connection, no write, frozen containers).
 
 The tree is built the way §9.1 lays it out — ``<base>/<repo-slug>/runs/<run-id>/state.json``
 — with the real :meth:`aidw.state.RunState.to_dict` bytes, so the parse path under test is
@@ -23,7 +30,9 @@ import os
 import random
 import shutil
 import sqlite3
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from dataclasses import FrozenInstanceError, is_dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1571,3 +1580,1190 @@ def test_sync_property(tmp_path: Path) -> None:
             (row["repo_slug"], row["run_id"]) for row in _read(base, "runs")
         } == set(written), case
         assert {row["slug"] for row in _read(base, "repos")} == set(slugs), case
+
+
+# --------------------------------------------------------------------------- #
+# The four query views (10-OB2.2, docs/specs/run-observability.md §7, §7.1, Z105)
+# --------------------------------------------------------------------------- #
+
+#: The injected "today" (§7.1, Z105(c)). Every window assertion is relative to it, so no
+#: test stubs the clock: ``summary`` takes ``today`` as a keyword-only argument.
+QUERY_TODAY = date(2026, 12, 8)
+
+QUERY_OPUS = "anthropic/claude-opus-4.5"
+QUERY_GPT = "openai/gpt-5"
+#: A model whose only stage row has NULL counters, for the coalescing pin (§7, Z93).
+QUERY_GPT_MINI = "openai/gpt-5-mini"
+
+SUCCEEDED_RUN = "20261208T090000Z-10-OB2.2-implement"
+REVIEW_RUN = "20261208T120000Z-10-OB2.2-review"
+PROMPT_RUN = "20261202T080000Z-10-OB2.2-prompt"
+LIVE_RUN = "20261208T150000Z-10-OB2.2-fix"
+DEAD_RUN = "20261208T160000Z-10-OB2.2-fix"
+STAGE_ERROR_RUN = "20261207T100000Z-10-OB2.2-implement"
+TEST_FAILED_RUN = "20261208T180000Z-10-OB2.2-implement"
+TIE_A_RUN = "20261206T090000Z-10-OB2.2-fix"
+TIE_B_RUN = "20261206T090000Z-10-OB2.1-fix"
+#: ``QUERY_TODAY - 7``: a failure outside the seven-day recent window and inside every
+#: ``failures`` view, so the window edges are observable at both ends.
+OLD_RUN = "20261201T090000Z-10-OB2.2-fix"
+
+#: Worktree paths for the live/dead ``running`` pair. No git repository is needed: the lock
+#: is keyed on the resolved path, so ``lock.acquire``/``is_held`` agree without one.
+LIVE_WORKTREE = Path("/workspace/live-task")
+DEAD_WORKTREE = Path("/workspace/dead-task")
+
+
+def _query_stage(
+    name: str,
+    *,
+    model: str = QUERY_OPUS,
+    status: str = SUCCEEDED,
+    duration: float | None = 10.0,
+    total_tokens: int = 12,
+    cost: float = 0.10,
+    error: str | None = None,
+    stop_reason: str | None = "stop",
+    usage: bool = True,
+    artifacts: dict[str, Any] | None = None,
+) -> StageRecord:
+    """One stage with hand-set counters, so every aggregate below is checkable by eye."""
+    return StageRecord(
+        name=name,
+        agent="implementer",
+        model=model,
+        status=status,
+        exit_code=0,
+        stop_reason=stop_reason,
+        attempts=1,
+        started_at="2026-12-08T09:00:00Z",
+        ended_at="2026-12-08T09:00:10Z",
+        duration_seconds=duration,
+        usage={"total_tokens": total_tokens, "cost_usd": cost} if usage else None,
+        error=error,
+        artifacts={} if artifacts is None else artifacts,
+    )
+
+
+def _query_gate(key: str, status: str = GATE_FAILED, *, stage: str = "record") -> GateOutcome:
+    """One recorded gate outcome; its key is what ``failures`` names when it is red."""
+    return GateOutcome(
+        key=key,
+        command=["uv", "run", "--frozen", "pytest"],
+        tree=f"tree-{key}",
+        status=status,
+        stage=stage,
+        at="2026-12-08T09:10:00Z",
+        exit_code=0 if status == PASSED else 1,
+        duration_seconds=1.0,
+        summary="412 passed" if status == PASSED else "1 failed",
+    )
+
+
+def _seed_query_tree(base: Path) -> None:
+    """Seed the index behind every query assertion, then ``sync`` it once.
+
+    Hand-calculated fixtures (``created_at`` day in brackets)::
+
+        repo        run                                   [day]     outcome      cost  tok  dur
+        acme-aidt   SUCCEEDED_RUN  implement, OPUS x2      [12-08]   succeeded    0.15   18   15
+        acme-aidt   REVIEW_RUN     review, GPT            [12-08]   failed       0.02    4    3
+        acme-aidt   PROMPT_RUN     prompt, GPT-mini(NULL) [12-02]   blocked      0      0    0
+        acme-aidt   TIE_A_RUN      fix, no stages         [12-06]   aborted      0      0    0
+        acme-other  LIVE_RUN       fix, OPUS              [12-08]   running      0.01    3    2
+        acme-other  DEAD_RUN       fix, no stages         [12-08]   interrupted  0      0    0
+        acme-other  STAGE_ERROR_RUN implement, OPUS x2    [12-07]   failed       0.03   10    5
+        acme-other  TEST_FAILED_RUN implement, no stages  [12-08]   blocked      0      0    0
+        acme-other  TIE_B_RUN      fix, no stages         [12-06]   aborted      0      0    0
+        acme-other  OLD_RUN        fix, no stages         [12-01]   failed       0      0    0
+
+    The interesting properties are all in the *differences*: ``SUCCEEDED_RUN`` carries two
+    stages (so a stage-scoped group must not double count the parent run), ``REVIEW_RUN`` has
+    two red gates and a failing stage (gate wins, smallest key), ``STAGE_ERROR_RUN`` has two
+    failing stages (smallest name), ``TIE_A_RUN``/``TIE_B_RUN`` share a ``created_at`` (the
+    ``(repo_slug, run_id)`` tie-break), ``LIVE_RUN``/``DEAD_RUN`` split on the held lock, and
+    ``OLD_RUN`` sits exactly one day outside the seven-day window.
+    """
+    _write_run(
+        base,
+        BASE_SLUG,
+        SUCCEEDED_RUN,
+        RunState(
+            run_id=SUCCEEDED_RUN,
+            workflow="implement",
+            created_at="2026-12-08T09:00:00Z",
+            repo_root="/workspace/succeeded",
+            status=SUCCEEDED,
+            stages=[
+                _query_stage("impliment-task"),
+                _query_stage("test", duration=5.0, total_tokens=6, cost=0.05),
+            ],
+            gate_outcomes=[_query_gate("suite", PASSED)],
+        ),
+    )
+    _write_run(
+        base,
+        BASE_SLUG,
+        REVIEW_RUN,
+        RunState(
+            run_id=REVIEW_RUN,
+            workflow="review",
+            created_at="2026-12-08T12:00:00Z",
+            repo_root="/workspace/review",
+            status=FAILED,
+            stages=[
+                _query_stage(
+                    "task-review",
+                    model=QUERY_GPT,
+                    status=FAILED,
+                    duration=3.0,
+                    total_tokens=4,
+                    cost=0.02,
+                    error="exit code 1",
+                )
+            ],
+            gate_outcomes=[_query_gate("suite"), _query_gate("build")],
+        ),
+    )
+    _write_run(
+        base,
+        BASE_SLUG,
+        PROMPT_RUN,
+        RunState(
+            run_id=PROMPT_RUN,
+            workflow="prompt",
+            created_at="2026-12-02T08:00:00Z",
+            repo_root="/workspace/prompt",
+            status=BLOCKED,
+            # The author reported the block itself: ``author-blocked`` (§3.2), whose signals
+            # live in ``gates``/``pr`` — tables §5 does not index — so the detail is None.
+            stages=[
+                _query_stage(
+                    "author",
+                    model=QUERY_GPT_MINI,
+                    duration=None,
+                    usage=False,
+                    # A final text was produced, so §3.2's ``no-output`` (exit 0,
+                    # succeeded, no ``out`` artifact) does not outrank ``author-blocked``.
+                    artifacts={"out": "blocked: the task prompt is ambiguous"},
+                )
+            ],
+        ),
+    )
+    _write_run(
+        base,
+        BASE_SLUG,
+        TIE_A_RUN,
+        RunState(
+            run_id=TIE_A_RUN,
+            workflow="fix",
+            created_at="2026-12-06T09:00:00Z",
+            repo_root="/workspace/tie-a",
+            status=ABORTED,
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        LIVE_RUN,
+        RunState(
+            run_id=LIVE_RUN,
+            workflow="fix",
+            created_at="2026-12-08T15:00:00Z",
+            repo_root=str(LIVE_WORKTREE),
+            status=RUNNING,
+            stages=[_query_stage("fix", duration=2.0, total_tokens=3, cost=0.01)],
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        DEAD_RUN,
+        RunState(
+            run_id=DEAD_RUN,
+            workflow="fix",
+            created_at="2026-12-08T16:00:00Z",
+            repo_root=str(DEAD_WORKTREE),
+            status=RUNNING,
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        STAGE_ERROR_RUN,
+        RunState(
+            run_id=STAGE_ERROR_RUN,
+            workflow="implement",
+            created_at="2026-12-07T10:00:00Z",
+            repo_root="/workspace/stage-error",
+            status=FAILED,
+            # No ``stop_reason == "error"`` anywhere: that would be rank-2 ``provider-error``
+            # instead of rank-4 ``stage-error`` (§3.2).
+            stages=[
+                _query_stage(
+                    "impliment-task",
+                    status=FAILED,
+                    duration=4.0,
+                    total_tokens=8,
+                    cost=0.03,
+                    error="boom",
+                ),
+                _query_stage("test", status=FAILED, duration=1.0, total_tokens=2, cost=0.0),
+            ],
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        TEST_FAILED_RUN,
+        RunState(
+            run_id=TEST_FAILED_RUN,
+            workflow="implement",
+            created_at="2026-12-08T18:00:00Z",
+            repo_root="/workspace/test-failed",
+            status=BLOCKED,
+            # ``test-failed`` (§3.2) reads ``pr.test_verdict`` — not indexed — so no detail.
+            pr={"test_verdict": "Fail"},
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        TIE_B_RUN,
+        RunState(
+            run_id=TIE_B_RUN,
+            workflow="fix",
+            created_at="2026-12-06T09:00:00Z",
+            repo_root="/workspace/tie-b",
+            status=ABORTED,
+        ),
+    )
+    _write_run(
+        base,
+        OTHER_SLUG,
+        OLD_RUN,
+        RunState(
+            run_id=OLD_RUN,
+            workflow="fix",
+            created_at="2026-12-01T09:00:00Z",
+            repo_root="/workspace/old",
+            status=FAILED,
+        ),
+    )
+
+    # The live half of §8's live/dead split: `LIVE_RUN`'s worktree lock is held across the
+    # sync, so `is_active` is 1; `DEAD_WORKTREE` has no lock file at all.
+    with lock.acquire(base / OTHER_SLUG, LIVE_WORKTREE):
+        obs.sync(base)
+
+
+@pytest.fixture
+def query_index(tmp_path: Path) -> Iterator[tuple[Path, sqlite3.Connection]]:
+    """The seeded index and a **caller-owned** connection, as OB3.1/OB3.2 would open it."""
+    base = _base(tmp_path)
+    _seed_query_tree(base)
+    conn = _connect(base)
+    try:
+        yield base, conn
+    finally:
+        conn.close()
+
+
+def _stats_dict(view: obs.StatsView) -> dict[str, Any]:
+    return view.to_dict()
+
+
+def _group_tuples(groups: tuple[obs.StatGroup, ...]) -> list[tuple[str, float, int, float]]:
+    return [
+        (group.key, round(group.cost_usd, 6), group.total_tokens, group.duration_seconds)
+        for group in groups
+    ]
+
+
+def test_stats_aggregates_cost_tokens_and_duration_by_model_day_and_workflow(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """All three §7 aggregations in the one §7.1 structure, hand-calculated.
+
+    By model: OPUS 0.15+0.01+0.03+0.00 = 0.19 / 18+3+8+2 = 31 tokens / 15+2+4+1 = 22s;
+    GPT 0.02/4/3; GPT-mini a NULL row coalesced to 0 (requirement 4). By day: 12-08 runs
+    0.18/25/20, 12-07 0.03/10/5, and the stage-free runs 0. By workflow: implement
+    (0.15+0.03)/28/20, fix 0.01/3/2, prompt 0, review 0.02/4/3.
+    """
+    _, conn = query_index
+
+    view = obs.stats(conn)
+
+    assert _group_tuples(view.by_model) == [
+        (QUERY_OPUS, 0.19, 31, 22.0),
+        (QUERY_GPT, 0.02, 4, 3.0),
+        (QUERY_GPT_MINI, 0.0, 0, 0.0),
+    ]
+    assert _group_tuples(view.by_day) == [
+        ("2026-12-01", 0.0, 0, 0.0),
+        ("2026-12-02", 0.0, 0, 0.0),
+        ("2026-12-06", 0.0, 0, 0.0),
+        ("2026-12-07", 0.03, 10, 5.0),
+        ("2026-12-08", 0.18, 25, 20.0),
+    ]
+    assert _group_tuples(view.by_workflow) == [
+        ("fix", 0.01, 3, 2.0),
+        ("implement", 0.18, 28, 20.0),
+        ("prompt", 0.0, 0, 0.0),
+        ("review", 0.02, 4, 3.0),
+    ]
+    # §7.1: one structure carries all three groupings and all three metrics — no ``--by`` or
+    # ``--metric`` selection happens in the query.
+    assert set(_stats_dict(view)) == {"by_model", "by_day", "by_workflow"}
+
+
+def test_stats_preserves_the_sql_sum_precision_for_model_costs(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """The model grouping returns ``SUM(stages.cost_usd)`` without inventing rounding.
+
+    The persisted run total is a separately-derived, six-decimal value, but §7's model
+    grouping is explicitly stage-scoped.  A sub-microdollar fixture distinguishes the SQL
+    sum (five stages × 0.0000003 = 0.0000015) from a presentation rounding to six decimals.
+    """
+    _, conn = query_index
+    conn.execute(
+        "UPDATE stages SET cost_usd = ? WHERE model = ?",
+        (0.0000003, QUERY_OPUS),
+    )
+    conn.commit()
+
+    opus = {group.key: group for group in obs.stats(conn).by_model}[QUERY_OPUS]
+
+    assert opus.cost_usd == pytest.approx(0.0000015, abs=1e-15)
+
+
+def test_stats_groups_ascend_by_key_not_by_magnitude(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(g): key order, so equal inputs give byte-equal structures.
+
+    ``fix`` (0.01) precedes ``implement`` (0.18) and the NULL model precedes the others by
+    name: a magnitude order would move both whenever a number changed.
+    """
+    _, conn = query_index
+
+    view = obs.stats(conn)
+
+    assert [group.key for group in view.by_workflow] == sorted(
+        group.key for group in view.by_workflow
+    )
+    assert [group.key for group in view.by_model] == sorted(
+        group.key for group in view.by_model
+    )
+    assert [group.key for group in view.by_day] == sorted(
+        group.key for group in view.by_day
+    )
+    costs = {group.key: group.cost_usd for group in view.by_workflow}
+    assert costs["fix"] < costs["implement"]
+
+
+def test_stats_coalesces_an_all_null_sum_to_zero(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Requirement 4 / Z93: a group whose every counter is NULL sums to 0, not NULL.
+
+    The underlying row is genuinely NULL — asserted against the index — so this pins the
+    coalescing instead of a zero that happened to be stored.
+    """
+    base, conn = query_index
+
+    row = _one(base, "stages", "WHERE model = ?", (QUERY_GPT_MINI,))
+    assert (row["cost_usd"], row["total_tokens"], row["duration_seconds"]) == (
+        None,
+        None,
+        None,
+    )
+
+    group = {g.key: g for g in obs.stats(conn).by_model}[QUERY_GPT_MINI]
+    assert (group.cost_usd, group.total_tokens, group.duration_seconds) == (0.0, 0, 0.0)
+
+
+def test_stats_since_and_until_are_inclusive_utc_day_bounds(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(f): both bounds are inclusive calendar dates on the run's ``created_at`` day.
+
+    ``until="2026-12-07"`` must include the run created *on* 12-07 — the off-by-one an
+    exclusive/half-open reading produces — and ``since="2026-12-07"`` must drop 12-06.
+    """
+    _, conn = query_index
+
+    since_only = obs.stats(conn, since="2026-12-07")
+    assert [group.key for group in since_only.by_day] == ["2026-12-07", "2026-12-08"]
+    assert _group_tuples(since_only.by_workflow) == [
+        ("fix", 0.01, 3, 2.0),
+        ("implement", 0.18, 28, 20.0),
+        ("review", 0.02, 4, 3.0),
+    ]
+
+    until_only = obs.stats(conn, until="2026-12-07")
+    assert [group.key for group in until_only.by_day] == [
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-06",
+        "2026-12-07",
+    ]
+    # The 12-07 run (0.03/10/5) is in — and so is the stage-free 12-06 pair.
+    assert _group_tuples(until_only.by_workflow) == [
+        ("fix", 0.0, 0, 0.0),
+        ("implement", 0.03, 10, 5.0),
+        ("prompt", 0.0, 0, 0.0),
+    ]
+
+    both = obs.stats(conn, since="2026-12-06", until="2026-12-07")
+    assert [group.key for group in both.by_day] == ["2026-12-06", "2026-12-07"]
+
+    outside = obs.stats(conn, since="2026-12-09")
+    assert outside == obs.StatsView(by_model=(), by_day=(), by_workflow=())
+
+
+def test_stats_repo_filter_selects_one_slug(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """``repo`` narrows every grouping to one slug (§7.1, Z105(e))."""
+    _, conn = query_index
+
+    aidt = obs.stats(conn, repo=BASE_SLUG)
+    assert _group_tuples(aidt.by_day) == [
+        ("2026-12-02", 0.0, 0, 0.0),
+        ("2026-12-06", 0.0, 0, 0.0),
+        ("2026-12-08", 0.17, 22, 18.0),
+    ]
+    assert _group_tuples(aidt.by_workflow) == [
+        ("fix", 0.0, 0, 0.0),
+        ("implement", 0.15, 18, 15.0),
+        ("prompt", 0.0, 0, 0.0),
+        ("review", 0.02, 4, 3.0),
+    ]
+
+    other = obs.stats(conn, repo=OTHER_SLUG)
+    assert _group_tuples(other.by_day) == [
+        ("2026-12-01", 0.0, 0, 0.0),
+        ("2026-12-06", 0.0, 0, 0.0),
+        ("2026-12-07", 0.03, 10, 5.0),
+        ("2026-12-08", 0.01, 3, 2.0),
+    ]
+    assert [group.key for group in other.by_model] == [QUERY_OPUS]
+
+    assert obs.stats(conn, repo="no-such-repo") == obs.StatsView(
+        by_model=(), by_day=(), by_workflow=()
+    )
+
+
+def test_stats_and_failures_refuse_a_malformed_day_bound(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Fail closed on a bound that is not a calendar date (Z105(f)).
+
+    Silently matching nothing would report "no data" for a typo; the parameter name is in
+    the message so the caller knows which one.
+    """
+    _, conn = query_index
+
+    with pytest.raises(ValueError, match="since"):
+        obs.stats(conn, since="yesterday")
+    with pytest.raises(ValueError, match="until"):
+        obs.failures(conn, until="2026-13-01")
+
+
+def test_failures_are_the_reason_carrying_outcomes_grouped_by_reason(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(d): ``failed``/``blocked``/``aborted``/``interrupted`` — never ``succeeded``
+    or ``running`` — grouped by ``reason``, groups ascending (Z105(g)).
+    """
+    _, conn = query_index
+
+    groups = obs.failures(conn).groups
+    assert [group.reason for group in groups] == [
+        "aborted",
+        "author-blocked",
+        "gate-red",
+        "interrupted",
+        "stage-error",
+        "test-failed",
+        "unknown",
+    ]
+    for group in groups:
+        assert group.runs, group.reason
+        assert {run.reason for run in group.runs} == {group.reason}
+        assert {run.outcome for run in group.runs} <= set(obs.FAILURE_OUTCOMES)
+
+    rows = {run.run_id: run for group in groups for run in group.runs}
+    assert set(rows) == {
+        TIE_A_RUN,
+        TIE_B_RUN,
+        PROMPT_RUN,
+        REVIEW_RUN,
+        DEAD_RUN,
+        STAGE_ERROR_RUN,
+        TEST_FAILED_RUN,
+        OLD_RUN,
+    }
+    # Both exclusions the entry's trap names: a succeeded run and a *live* running one.
+    assert SUCCEEDED_RUN not in rows
+    assert LIVE_RUN not in rows
+    assert rows[DEAD_RUN].outcome == "interrupted"
+
+
+def test_failures_names_the_single_failing_gate_or_stage(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(e)'s single-detail rule, one case per branch.
+
+    A red gate beats a failing stage (``REVIEW_RUN`` has both, and two red gates: the
+    smallest key wins); within ``stages`` the smallest name wins (``STAGE_ERROR_RUN`` has
+    two failing stages); and the detail is ``None`` when neither table carries a signal.
+    """
+    _, conn = query_index
+
+    rows = {
+        run.run_id: run for group in obs.failures(conn).groups for run in group.runs
+    }
+
+    # Gate before stage, smallest gate key ("build" < "suite"), and the gate's own status.
+    assert rows[REVIEW_RUN].detail == obs.FailureDetail(
+        source=obs.DETAIL_GATE, name="build", status=GATE_FAILED
+    )
+    # Two failing stages: the smallest name wins; a stage is failing on `error` alone.
+    assert rows[STAGE_ERROR_RUN].detail == obs.FailureDetail(
+        source=obs.DETAIL_STAGE, name="impliment-task", status=FAILED
+    )
+    # Reasons whose evidence lives in `gates`/`pr` — tables §5 does not index.
+    assert rows[PROMPT_RUN].reason == "author-blocked"
+    assert rows[PROMPT_RUN].detail is None
+    assert rows[TEST_FAILED_RUN].reason == "test-failed"
+    assert rows[TEST_FAILED_RUN].detail is None
+    assert rows[DEAD_RUN].detail is None
+    assert rows[OLD_RUN].detail is None
+
+
+def test_failures_reason_since_until_and_repo_filters(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """``reason``/``since``/``until``/``repo`` on ``failures``, with inclusive bounds."""
+    _, conn = query_index
+
+    only_gate_red = obs.failures(conn, reason="gate-red").groups
+    assert [group.reason for group in only_gate_red] == ["gate-red"]
+    assert [run.run_id for run in only_gate_red[0].runs] == [REVIEW_RUN]
+
+    since = obs.failures(conn, since="2026-12-07").groups
+    assert {run.run_id for group in since for run in group.runs} == {
+        REVIEW_RUN,
+        STAGE_ERROR_RUN,
+        TEST_FAILED_RUN,
+        DEAD_RUN,
+    }
+
+    # Inclusive both ways: 12-06 is in with `until`, 12-01 is out.
+    until = obs.failures(conn, since="2026-12-01", until="2026-12-06").groups
+    assert {run.run_id for group in until for run in group.runs} == {
+        OLD_RUN,
+        PROMPT_RUN,
+        TIE_A_RUN,
+        TIE_B_RUN,
+    }
+
+    other = obs.failures(conn, repo=OTHER_SLUG).groups
+    assert [group.reason for group in other] == [
+        "aborted",
+        "interrupted",
+        "stage-error",
+        "test-failed",
+        "unknown",
+    ]
+    assert obs.failures(conn, repo="no-such-repo") == obs.FailuresView(groups=())
+
+
+def test_active_reads_the_stored_column_across_repos(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """§7's Active runs: every ``is_active`` row, from the stored column (§8, Z92(c)).
+
+    The live ``running`` record is listed; the same status with no held lock is
+    ``interrupted`` and must not be. Nothing is re-probed here: the column ``sync`` wrote is
+    the answer.
+    """
+    base, conn = query_index
+
+    rows = obs.active(conn).runs
+
+    assert [(row.repo_slug, row.run_id) for row in rows] == [(OTHER_SLUG, LIVE_RUN)]
+    assert rows[0].workflow == "fix"
+    assert rows[0].created_at == "2026-12-08T15:00:00Z"
+    # The DB itself says the dead run is not active, and the view reads that fact.
+    assert _one(base, "runs", "WHERE run_id = ?", (DEAD_RUN,))["is_active"] == 0
+
+
+def test_active_never_reprobes_the_lock(
+    query_index: tuple[Path, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-6/Z92(c): ``active`` reads sync's stored fact and leaves freshness to its caller."""
+    _, conn = query_index
+
+    def unexpected_probe(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("active must not probe the worktree lock")
+
+    monkeypatch.setattr(obs, "is_held", unexpected_probe)
+
+    assert [run.run_id for run in obs.active(conn).runs] == [LIVE_RUN]
+
+
+def test_summary_answers_today_and_the_seven_day_window(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """§7.1's ``summary`` with an injected ``today`` (Z105(c)).
+
+    Today's counts/cost cover 12-08 only (five runs, 0.18, every outcome listed ascending);
+    ``STAGE_ERROR_RUN`` (12-07) is outside today but inside the window. The recent window is
+    ``[today-6, today]``: the failure created on ``today-6`` is in, the one on ``today-7`` is
+    out, uncapped and newest first with ``(repo_slug, run_id)`` breaking the 12-06 tie.
+    """
+    _, conn = query_index
+
+    view = obs.summary(conn, today=QUERY_TODAY)
+
+    assert view.today == "2026-12-08"
+    assert [(count.outcome, count.count) for count in view.outcome_counts] == [
+        ("blocked", 1),
+        ("failed", 1),
+        ("interrupted", 1),
+        ("running", 1),
+        ("succeeded", 1),
+    ]
+    assert view.cost_usd_today == pytest.approx(0.18)
+    assert [(run.repo_slug, run.run_id) for run in view.active_runs] == [
+        (OTHER_SLUG, LIVE_RUN)
+    ]
+    assert [run.run_id for run in view.recent_failures] == [
+        TEST_FAILED_RUN,  # 12-08T18:00
+        DEAD_RUN,  # 12-08T16:00
+        REVIEW_RUN,  # 12-08T12:00
+        STAGE_ERROR_RUN,  # 12-07T10:00
+        TIE_A_RUN,  # 12-06T09:00 (acme-aidt before acme-other)
+        TIE_B_RUN,
+        PROMPT_RUN,  # 12-02T08:00 == today - 6: the last day inside
+    ]
+    # ``OLD_RUN`` is 12-01 == today - 7: one day outside, so seven days and not eight.
+    assert OLD_RUN not in {run.run_id for run in view.recent_failures}
+    # The same set of runs ``failures`` answers for the same window — the grouping differs
+    # (``summary`` is one flat list, ``failures`` groups by reason), the rows do not.
+    window = {
+        run
+        for group in obs.failures(conn, since="2026-12-02", until="2026-12-08").groups
+        for run in group.runs
+    }
+    assert set(view.recent_failures) == window
+
+
+def test_summary_defaults_to_the_current_utc_date(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """No injected ``today`` means the current **UTC** date, never the local one."""
+    _, conn = query_index
+
+    before = datetime.now(timezone.utc).date().isoformat()
+    view = obs.summary(conn)
+    after = datetime.now(timezone.utc).date().isoformat()
+
+    assert view.today in {before, after}
+
+
+def test_an_empty_index_returns_empty_views(
+    tmp_path: Path,
+) -> None:
+    """A fresh install has no runs: every view is empty, and ``summary`` still answers."""
+    base = _base(tmp_path)
+    obs.sync(base)
+    conn = _connect(base)
+    try:
+        assert obs.stats(conn) == obs.StatsView(by_model=(), by_day=(), by_workflow=())
+        assert obs.failures(conn) == obs.FailuresView(groups=())
+        assert obs.active(conn) == obs.ActiveView(runs=())
+        view = obs.summary(conn, today=QUERY_TODAY)
+    finally:
+        conn.close()
+
+    assert view == obs.SummaryView(
+        today="2026-12-08",
+        outcome_counts=(),
+        cost_usd_today=0.0,
+        active_runs=(),
+        recent_failures=(),
+    )
+
+
+def test_every_view_is_deterministic_and_ordered(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(g): equal inputs return byte-equal structures, in the fixed order.
+
+    The 12-06 pair shares a ``created_at``, so the ``(repo_slug, run_id)`` tie-break is the
+    only thing that makes their order total; and the failure rows inside a group are
+    newest-first.
+    """
+    _, conn = query_index
+
+    def dump() -> str:
+        return json.dumps(
+            {
+                "summary": obs.summary(conn, today=QUERY_TODAY).to_dict(),
+                "stats": obs.stats(conn).to_dict(),
+                "failures": obs.failures(conn).to_dict(),
+                "active": obs.active(conn).to_dict(),
+            },
+            sort_keys=False,
+        )
+
+    assert dump() == dump()
+
+    groups = {group.reason: group for group in obs.failures(conn).groups}
+    assert [run.run_id for run in groups["aborted"].runs] == [TIE_A_RUN, TIE_B_RUN]
+    for group in groups.values():
+        created = [run.created_at for run in group.runs]
+        assert created == sorted(created, reverse=True)
+
+
+def test_the_views_only_select_and_write_nothing(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(a) / §12: every function is pure over the caller's connection.
+
+    Three independent proofs around the four calls: an sqlite3 authorizer that permits only
+    read actions and records any other request, a whole-tree byte snapshot (every
+    ``state.json``, every lock, every non-DB file), and a full dump of all five tables —
+    plus the file set, so a call can neither create nor remove a file.
+    """
+    base, conn = query_index
+
+    # One read on the caller's connection first: opening a WAL database materialises its
+    # ``-wal``/``-shm`` siblings on first *access*, which is the connection's doing, not a
+    # query's. After that, a function that created a file would still show up below.
+    conn.execute("SELECT COUNT(*) FROM runs").fetchone()
+    paths_before = sorted(path.relative_to(base).as_posix() for path in base.rglob("*"))
+    tree_before = _snapshot(base)
+    tables_before = _table_dump(base)
+    json_before = {
+        key: value for key, value in tree_before.items() if key.endswith("state.json")
+    }
+
+    allowed = {
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_FUNCTION,
+        sqlite3.SQLITE_TRANSACTION,
+    }
+    seen: set[int] = set()
+    denied: list[tuple[int, str | None, str | None]] = []
+
+    def authorizer(
+        action: int,
+        arg1: str | None,
+        arg2: str | None,
+        _dbname: str | None,
+        _trigger: str | None,
+    ) -> int:
+        seen.add(action)
+        if action in allowed:
+            return sqlite3.SQLITE_OK
+        denied.append((action, arg1, arg2))
+        return sqlite3.SQLITE_DENY
+
+    conn.set_authorizer(authorizer)
+    try:
+        obs.summary(conn, today=QUERY_TODAY)
+        obs.stats(conn, since="2026-12-01", until="2026-12-08", repo=BASE_SLUG)
+        obs.failures(conn, reason="gate-red")
+        obs.active(conn)
+        obs.failures(conn)
+    finally:
+        conn.set_authorizer(None)
+
+    write_actions = {
+        sqlite3.SQLITE_INSERT,
+        sqlite3.SQLITE_UPDATE,
+        sqlite3.SQLITE_DELETE,
+        sqlite3.SQLITE_CREATE_TABLE,
+        sqlite3.SQLITE_DROP_TABLE,
+        sqlite3.SQLITE_ALTER_TABLE,
+        sqlite3.SQLITE_PRAGMA,
+        sqlite3.SQLITE_ATTACH,
+        sqlite3.SQLITE_DETACH,
+    }
+    assert denied == []
+    assert sqlite3.SQLITE_SELECT in seen
+    assert sqlite3.SQLITE_READ in seen
+    assert seen & write_actions == set()
+
+    assert _snapshot(base) == tree_before
+    assert {
+        key: value for key, value in _snapshot(base).items() if key.endswith("state.json")
+    } == json_before
+    assert _table_dump(base) == tables_before
+    assert sorted(path.relative_to(base).as_posix() for path in base.rglob("*")) == (
+        paths_before
+    )
+
+
+def test_each_query_returns_one_frozen_view_dataclass(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(b): every query view has one frozen dataclass as its top-level container.
+
+    The decision says the four views share a frozen-dataclass shape; a tuple of rows is not
+    an equivalent top-level container even when each row inside it is frozen.
+    """
+    _, conn = query_index
+
+    for view in (
+        obs.summary(conn, today=QUERY_TODAY),
+        obs.stats(conn),
+        obs.failures(conn),
+        obs.active(conn),
+    ):
+        assert is_dataclass(view)
+        assert getattr(view, "__dataclass_params__").frozen
+
+
+def test_the_views_are_frozen_and_their_dict_form_is_deterministic(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(b): one frozen dataclass per view, primitive/tuple fields, fixed key order.
+
+    A frozen dataclass with a ``list`` field would still be mutable in place, so the
+    containers are tuples; assigning to any field raises :class:`FrozenInstanceError`.
+    """
+    _, conn = query_index
+
+    summary = obs.summary(conn, today=QUERY_TODAY)
+    stats = obs.stats(conn)
+    groups = obs.failures(conn)
+    actives = obs.active(conn)
+
+    for value, field in (
+        (summary, "today"),
+        (groups, "groups"),
+        (actives, "runs"),
+        (summary.recent_failures[0], "run_id"),
+        (summary.outcome_counts[0], "count"),
+        (summary.active_runs[0], "repo_slug"),
+        (stats, "by_model"),
+        (stats.by_model[0], "key"),
+        (groups.groups[0], "reason"),
+        (
+            next(
+                run.detail
+                for group in groups.groups
+                for run in group.runs
+                if run.detail
+            ),
+            "name",
+        ),
+        (actives.runs[0], "run_id"),
+    ):
+        with pytest.raises(FrozenInstanceError):
+            setattr(value, field, "mutated")
+
+    for container in (
+        summary.outcome_counts,
+        summary.active_runs,
+        summary.recent_failures,
+        stats.by_model,
+        stats.by_day,
+        stats.by_workflow,
+        groups.groups,
+        actives.runs,
+    ):
+        assert isinstance(container, tuple)
+    assert all(isinstance(group.runs, tuple) for group in groups.groups)
+    # The dict form is JSON-ready: lists, never tuples, and the same key order every call.
+    assert json.dumps(summary.to_dict()) == json.dumps(
+        obs.summary(conn, today=QUERY_TODAY).to_dict()
+    )
+    assert list(stats.to_dict()) == ["by_model", "by_day", "by_workflow"]
+    assert list(groups.to_dict()) == ["groups"]
+    assert list(groups.groups[0].to_dict()) == ["reason", "count", "runs"]
+    assert list(actives.to_dict()) == ["runs"]
+
+
+# --------------------------------------------------------------------------- #
+# Seeded property run over generated indexes (query views)
+# --------------------------------------------------------------------------- #
+
+#: Pinned ``seed`` + ``numRuns`` (pytest only, no ``hypothesis`` in this repo: AGENTS.md
+#: "Tests"). The sample *is* the seed, so a failure reproduces exactly.
+QUERY_PROPERTY_SEED = 20261209
+QUERY_PROPERTY_RUNS = 12
+
+_PROPERTY_DAYS = (
+    "2026-12-01",
+    "2026-12-02",
+    "2026-12-03",
+    "2026-12-05",
+    "2026-12-07",
+    "2026-12-08",
+)
+
+
+def _property_run_filter(
+    rows: list[dict[str, Any]],
+    *,
+    since: str | None,
+    until: str | None,
+    repo: str | None,
+) -> list[dict[str, Any]]:
+    """The spec's filter, recomputed in Python — the oracle for the SQL predicate."""
+
+    def keep(row: dict[str, Any]) -> bool:
+        day = str(row["created_at"] or "")[:10]
+        if repo is not None and row["repo_slug"] != repo:
+            return False
+        if since is not None and not day >= since:
+            return False
+        if until is not None and not day <= until:
+            return False
+        return True
+
+    return [row for row in rows if keep(row)]
+
+
+def _property_day(row: dict[str, Any]) -> str:
+    return str(row["created_at"] or "")[:10]
+
+
+def _property_sums(
+    rows: list[dict[str, Any]], group_of: Any
+) -> dict[str, tuple[float, int, float]]:
+    """An independent Python sum per group key — the oracle for the SQL aggregation."""
+    sums: dict[str, tuple[float, int, float]] = {}
+    for row in rows:
+        group = str(group_of(row) or "")
+        cost, tokens, duration = sums.get(group, (0.0, 0, 0.0))
+        sums[group] = (
+            cost + float(row["cost_usd"] or 0.0),
+            tokens + int(row["total_tokens"] or 0),
+            duration + float(row["duration_seconds"] or 0.0),
+        )
+    return sums
+
+
+def _property_failure_order(
+    rows: list[dict[str, Any]],
+) -> list[tuple[str, str]]:
+    """Z105(g)'s order: ``created_at`` descending, then ``(repo_slug, run_id)`` ascending."""
+    ordered = sorted(
+        rows,
+        key=lambda row: (
+            str(row["repo_slug"]),
+            str(row["run_id"]),
+        ),
+    )
+    ordered.sort(key=lambda row: str(row["created_at"]), reverse=True)
+    return [(str(row["repo_slug"]), str(row["run_id"])) for row in ordered]
+
+
+def test_views_property(tmp_path: Path) -> None:
+    """Seeded property run (pinned ``seed``/``numRuns`` above) over generated indexes.
+
+    Invariants for every sample: the views never raise and never leave their closed
+    vocabularies; every stat group ascends by key; each grouping's numbers equal an
+    independent Python sum over the indexed rows (unfiltered and for a random
+    ``repo``/``since``/``until``); the failure set is exactly the reason-carrying outcomes and
+    each row's single detail follows Z105(e)'s rule (gate before stage, then the smallest
+    key/name, ``None`` when neither table has a signal); the failure rows are in Z105(g)'s
+    order; ``active`` lists exactly the stored ``is_active`` rows newest first; and
+    ``summary``'s counts/cost cover the injected day while its recent failures are exactly
+    that window of the failure list. Two consecutive calls are byte-equal.
+    """
+    rng = random.Random(QUERY_PROPERTY_SEED)
+
+    for case in range(QUERY_PROPERTY_RUNS):
+        base = tmp_path / f"case-{case}" / "state"
+        repos = rng.sample(_PROPERTY_SLUGS, rng.randint(1, len(_PROPERTY_SLUGS)))
+        for slug in repos:
+            for index in range(rng.randint(1, 3)):
+                day = rng.choice(_PROPERTY_DAYS)
+                run_id = f"2026{day[5:7]}{day[8:10]}T{index + 9:02d}0000Z-{case}-{slug}"
+                record = _random_state(rng, run_id)
+                record = replace(
+                    record, created_at=f"{day}T{index + 9:02d}:00:00Z"
+                )
+                _write_run(base, slug, run_id, record)
+
+        obs.sync(base)
+        conn = _connect(base)
+        try:
+            runs = _read(base, "runs")
+            stages = _read(base, "stages")
+            gates = _read(base, "gate_outcomes")
+
+            # -- stats: every grouping, unfiltered and randomly filtered ---------------
+            view = obs.stats(conn)
+            assert view.to_dict() == obs.stats(conn).to_dict(), case
+            for groups in (view.by_model, view.by_day, view.by_workflow):
+                keys = [group.key for group in groups]
+                assert keys == sorted(keys), case
+
+            # By model is stage-scoped (summed over `stages` rows); by day and by workflow
+            # are run-scoped (summed over `runs` rows) — so the oracle reads the same rows
+            # the query must, without re-deriving a single one.
+            for groups, rows, group_of in (
+                (view.by_workflow, runs, lambda row: row["workflow"]),
+                (view.by_day, runs, _property_day),
+                (view.by_model, stages, lambda row: row["model"]),
+            ):
+                expected = _property_sums(rows, group_of)
+                actual = {
+                    group.key: (group.cost_usd, group.total_tokens, group.duration_seconds)
+                    for group in groups
+                }
+                assert actual.keys() == expected.keys(), case
+                for name, (cost, tokens, duration) in expected.items():
+                    assert actual[name][0] == pytest.approx(cost), (case, name)
+                    assert actual[name][1] == tokens, (case, name)
+                    assert actual[name][2] == pytest.approx(duration), (case, name)
+
+            repo = rng.choice([*repos, None])
+            since = rng.choice([*_PROPERTY_DAYS, None])
+            until = rng.choice([*_PROPERTY_DAYS, None])
+            filtered = obs.stats(conn, since=since, until=until, repo=repo)
+            kept_runs = _property_run_filter(runs, since=since, until=until, repo=repo)
+            kept = {(row["repo_slug"], row["run_id"]) for row in kept_runs}
+            kept_stages = [
+                row for row in stages if (row["repo_slug"], row["run_id"]) in kept
+            ]
+            for groups, rows, group_of in (
+                (filtered.by_day, kept_runs, _property_day),
+                (filtered.by_workflow, kept_runs, lambda row: row["workflow"]),
+                (filtered.by_model, kept_stages, lambda row: row["model"]),
+            ):
+                assert [group.key for group in groups] == sorted(
+                    group.key for group in groups
+                ), case
+                expected = _property_sums(rows, group_of)
+                actual = {
+                    group.key: (group.cost_usd, group.total_tokens, group.duration_seconds)
+                    for group in groups
+                }
+                assert actual.keys() == expected.keys(), (case, since, until, repo)
+                for name, (cost, tokens, duration) in expected.items():
+                    assert actual[name][0] == pytest.approx(cost), (case, name)
+                    assert actual[name][1] == tokens, (case, name)
+                    assert actual[name][2] == pytest.approx(duration), (case, name)
+
+            # -- failures: the reason-carrying predicate and the single detail ---------
+            groups = obs.failures(conn).groups
+            flat = [run for group in groups for run in group.runs]
+            assert [group.reason for group in groups] == sorted(
+                {run.reason for run in flat}
+            ), case
+            failing_rows = [
+                row for row in runs if row["outcome"] in obs.FAILURE_OUTCOMES
+            ]
+            assert {(run.repo_slug, run.run_id) for run in flat} == {
+                (row["repo_slug"], row["run_id"]) for row in failing_rows
+            }, case
+            # Groups follow the run rows, so the order is asserted per group: Z105(g)'s
+            # newest-first with the `(repo_slug, run_id)` tie-break, inside one reason.
+            for group in groups:
+                assert [(run.repo_slug, run.run_id) for run in group.runs] == (
+                    _property_failure_order(
+                        [
+                            row
+                            for row in failing_rows
+                            if str(row["reason"] or "") == group.reason
+                        ]
+                    )
+                ), case
+            for run in flat:
+                assert run.outcome in OUTCOMES, case
+                assert run.reason in REASONS, case
+                key = (run.repo_slug, run.run_id)
+                red_gates = sorted(
+                    (
+                        row
+                        for row in gates
+                        if (row["repo_slug"], row["run_id"]) == key
+                        and row["status"] != PASSED
+                    ),
+                    key=lambda row: (row["key"], row["tree"], row["at"]),
+                )
+                failing_stages = sorted(
+                    (
+                        row
+                        for row in stages
+                        if (row["repo_slug"], row["run_id"]) == key
+                        and (
+                            row["status"] == FAILED
+                            or row["stop_reason"] == "error"
+                            or row["error"] is not None
+                        )
+                    ),
+                    key=lambda row: row["name"],
+                )
+                if red_gates:
+                    expected_detail = (
+                        obs.DETAIL_GATE,
+                        red_gates[0]["key"],
+                        red_gates[0]["status"],
+                    )
+                elif failing_stages:
+                    expected_detail = (
+                        obs.DETAIL_STAGE,
+                        failing_stages[0]["name"],
+                        failing_stages[0]["status"],
+                    )
+                else:
+                    expected_detail = None
+                actual_detail = (
+                    None
+                    if run.detail is None
+                    else (run.detail.source, run.detail.name, run.detail.status)
+                )
+                assert actual_detail == expected_detail, (case, key)
+
+            # -- active: the stored column, newest first ------------------------------
+            active_rows = [row for row in runs if row["is_active"] == 1]
+            assert [(run.repo_slug, run.run_id) for run in obs.active(conn).runs] == (
+                _property_failure_order(active_rows)
+            ), case
+
+            # -- summary: today's counts/cost and the seven-day window ---------------
+            today = rng.choice(_PROPERTY_DAYS)
+            summary = obs.summary(conn, today=date.fromisoformat(today))
+            assert summary.to_dict() == obs.summary(
+                conn, today=date.fromisoformat(today)
+            ).to_dict(), case
+            today_rows = [
+                row for row in runs if str(row["created_at"] or "")[:10] == today
+            ]
+            counts: dict[str, int] = {}
+            for row in today_rows:
+                counts[str(row["outcome"])] = counts.get(str(row["outcome"]), 0) + 1
+            assert {
+                count.outcome: count.count for count in summary.outcome_counts
+            } == counts, case
+            assert summary.cost_usd_today == pytest.approx(
+                sum(float(row["cost_usd"] or 0.0) for row in today_rows)
+            ), case
+            assert summary.today == today, case
+
+            window_start = (
+                date.fromisoformat(today)
+                - timedelta(days=obs.RECENT_FAILURE_DAYS - 1)
+            ).isoformat()
+            window = _property_run_filter(
+                failing_rows, since=window_start, until=today, repo=None
+            )
+            assert [(run.repo_slug, run.run_id) for run in summary.recent_failures] == (
+                _property_failure_order(window)
+            ), case
+        finally:
+            conn.close()

@@ -1,6 +1,7 @@
 # Run observability — a presentation and history layer for `aidw` runs
 
-**Status.** **Planned. Nothing in this document is implemented.** It is the design of
+**Status.** **Partially implemented.** The taxonomy (§3) and the derived index (§4–§5,
+§8–§9) shipped in Phase 10 OB1–OB2; the surfaces (§6) are pending. It is the design of
 record for the run-observability presentation layer, written before the code so the
 vocabulary, the storage rule and the surface split are settled once rather than
 negotiated per task. Implementation is Phase 10, tracked in

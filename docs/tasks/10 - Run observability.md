@@ -188,7 +188,7 @@ Two citation traps, worth stating once:
     corrupt-DB replacement, `last_sync_at`'s ISO-8601 start stamp, the repo-level delete scope
     and `gate_outcomes.command`'s JSON encoding. Implement them; do not re-decide one locally.
 
-- [ ] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
+- [x] **OB2.2. Provide the query functions** (docs/specs/07-quality.md §16)
   - Done when: `aidw/observability.py` exposes pure read functions that take a caller-owned
     `sqlite3.Connection` and only SELECT — no `open_db`, mkdir, schema creation or write, because
     the missing/corrupt-DB rebuild and the lazy sync stay with the query commands that own them —
@@ -217,6 +217,38 @@ Two citation traps, worth stating once:
     dataclasses, the seven-UTC-day recent window, the reason-carrying failures predicate with its
     stage/gate detail and filters, the inclusive date bounds, and the deterministic ordering.
     Implement them; do not re-decide one locally.
+
+- [ ] **OB2.1a. Fix the `gate_outcomes` identity so a multi-command gate group can be indexed** (docs/specs/run-observability.md §4, §5, §9, docs/specs/08-decisions.md §17)
+  - Done when: `gate_outcomes`'s primary key is `(repo_slug, run_id, ordinal)` — `ordinal`
+    being the outcome's position in the run's append-ordered `gate_outcomes` list — with
+    `key`, `tree` and `at` kept as ordinary columns for the failures view's detail query, so
+    a run whose gate outcomes share one `(key, tree, at)` indexes every row instead of
+    aborting the sync; `INDEX_SCHEMA_VERSION` is `"2"`, which `open_db`'s existing
+    stored-version check already answers by replacing the file whole, so an old cache
+    rebuilds itself with no migration; a `sqlite3.IntegrityError` raised inside the per-run
+    savepoint counts one `unreadable` run rather than rolling back the whole transaction,
+    with `sqlite3.ProgrammingError` still escaping (the Z94 rule, so a wrong statement is
+    never mistaken for damaged evidence); and the new tests are green.
+  - Tests: `tests/test_observability.py` — a seeded run carrying a multi-command gate group
+    that repeats `(key, tree, at)` (two `GateOutcome`s differing only in `command`/`summary`:
+    the `lint`-at-stage-`pr` shape) indexes both rows, `failures`'s detail still resolves to
+    one of them deterministically, and the rest of the tree is still reported as synced; and a
+    forced collision counts one `unreadable` while every other run's rows survive.
+  - Deliverable: `aidw/observability.py` (the `gate_outcomes` primary key,
+    `INDEX_SCHEMA_VERSION`, the per-run guard) plus its tests.
+  - Notes: found by running 10-OB2.2's integration guide, scenario L4, against this machine's
+    real state root — six runs already carry such a group, because the `pr` stage's `lint`
+    gate records `aidw doctor`, `aidw agents validate --strict` and `aidw prompts check` and
+    two of them land in the same second. `sync` therefore raised `IntegrityError`, rolled the
+    transaction back and left the cache empty, which is exactly the index OB3.1 would have
+    shipped against; the same shape is legal for any gate group, so this is a wrong identity
+    in the §5 schema rather than damaged history. Rejected: `INSERT OR REPLACE` on the present
+    key, which keeps one row per group and silently drops the other's evidence (doctor's 26
+    checks and the agents/prompts checks are separate results); and adding `command` to the
+    key, which a same-command retry inside one second collides on again. The ordinal cannot
+    collide, because the list is append-only. Record the change as a new row in
+    `docs/specs/08-decisions.md` §17 and land this before OB3.1 — it is the first consumer that
+    would show an empty index to an operator.
 
 ## Epic OB3: CLI views
 
