@@ -1,8 +1,10 @@
 """Phase 0 tests for the AIDW CLI surface, plus E1.4 run-location tests.
 
-The last section is the 10-OB3.1 `runs summary`/`runs stats` surface: its text views,
-its `--json` shape, the per-action option validity and the §4.1/§9 lazy sync
-(docs/specs/run-observability.md §6.2, §7, §7.1, §9, §11 AC-1/AC-2/AC-5, §17 Z107).
+The `runs` sections are the run-observability surfaces: 10-OB3.1's `summary`/`stats` text
+views, `--json` shape, per-action option validity and §4.1/§9 lazy sync
+(docs/specs/run-observability.md §6.2, §7, §7.1, §9, §11 AC-1/AC-2/AC-5, §17 Z107), then
+10-OB3.2's `failures`/`sync` plus the `list`/`show` `--json` surfaces (§6.2, §7.1, §9, AC-3,
+AC-9, AC-10, §17 Z109).
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import pytest
 
 from typer.testing import CliRunner
 
-from aidw import __version__, github, inventory, lock, report
+from aidw import __version__, github, inventory, lock, outcome as outcome_mod, report
 from aidw import observability as obs
 from aidw.config import ERROR, Issue
 from aidw import state as state_mod
@@ -3499,6 +3501,7 @@ def _seed_run(
     created_at: str,
     stages: Sequence[state_mod.StageRecord] = (),
     status: str = state_mod.SUCCEEDED,
+    gates: Sequence[state_mod.GateRecord] = (),
     gate_outcomes: Sequence[state_mod.GateOutcome] = (),
 ) -> state_mod.RunState:
     """Publish one run the way a workflow does: `<base>/<slug>/runs/<run-id>/state.json`.
@@ -3513,6 +3516,7 @@ def _seed_run(
         created_at=created_at,
         status=status,
         stages=list(stages),
+        gates=list(gates),
         gate_outcomes=list(gate_outcomes),
     )
     state_mod.save(runs_root / record.run_id, record)
@@ -3930,7 +3934,14 @@ def test_runs_summary_on_a_root_with_only_old_runs_prints_the_zero_today_picture
 
 @pytest.mark.parametrize(
     "action_tail",
-    [["list"], ["show", "20260101T000000Z-10-OB3.1-implement"], ["resume", "x"], ["summary"]],
+    [
+        ["list"],
+        ["show", "20260101T000000Z-10-OB3.1-implement"],
+        ["resume", "x"],
+        ["summary"],
+        ["failures"],
+        ["sync"],
+    ],
 )
 def test_a_repo_flag_on_a_non_stats_action_is_the_global_placement_usage_error(
     tmp_path: Path, monkeypatch, action_tail: list[str]
@@ -3995,8 +4006,9 @@ def test_the_global_repo_flag_before_the_subcommand_still_selects_the_target(
 ) -> None:
     """Z107(b) unchanged: `aidw --repo <path> runs …` resolves the target as it always did.
 
-    The bare form still defaults to `list` (Z107(a)), and `list` stays a view-free read:
-    no index is built for it.
+    The bare form still defaults to `list` (Z107(a)). Since Z109(6) `list` refreshes the
+    index best-effort before reading, so the DB exists — and its output is still
+    ``state.json``'s, byte-identical to the explicit form.
     """
     _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
 
@@ -4007,7 +4019,7 @@ def test_the_global_repo_flag_before_the_subcommand_still_selects_the_target(
     assert bare.exit_code == 0, bare.output
     assert bare.stdout == result.stdout
     assert runs["a1"].run_id in result.stdout
-    assert obs.db_path(tmp_path / "state").exists() is False  # `list` is not a view
+    assert obs.db_path(tmp_path / "state").is_file()  # the best-effort lazy sync ran
 
 
 def test_each_view_syncs_lazily_when_the_index_is_missing_or_stale(
@@ -4408,6 +4420,16 @@ def test_a_lazy_sync_that_skips_a_damaged_run_names_it_on_stderr(
             "until must be an ISO-8601 UTC calendar date (YYYY-MM-DD)",
         ),
         (("summary", "--json"), "`runs summary` is text-only"),
+        (("sync", "--json"), "`runs sync` is text-only"),
+        (("failures", "--reason", "bogus"), "invalid --reason: bogus"),
+        (
+            ("failures", "--since", "08/12/2026"),
+            "since must be an ISO-8601 UTC calendar date (YYYY-MM-DD)",
+        ),
+        (
+            ("failures", "--until", "2026-13-01"),
+            "until must be an ISO-8601 UTC calendar date (YYYY-MM-DD)",
+        ),
     ],
 )
 def test_runs_view_usage_errors_exit_two_without_a_traceback(
@@ -4624,11 +4646,13 @@ def test_runs_help_and_unknown_action_name_the_observability_actions(
     laptop and fails in CI (PR #292's check).
     """
     help_text = _plain_help(["runs"])
-    assert "list | show | resume | summary | stats" in help_text
+    assert "list | show | resume | summary | stats | failures | sync" in help_text
     assert "--by" in help_text
     assert "--metric" in help_text
     assert "--since" in help_text
     assert "--until" in help_text
+    assert "--reason" in help_text
+    assert "--full" in help_text
     assert "--json" in help_text
 
     _, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
@@ -4636,7 +4660,8 @@ def test_runs_help_and_unknown_action_name_the_observability_actions(
     assert unknown.exit_code == EXIT_USAGE, unknown.output
     assert unknown.stdout == ""
     assert unknown.stderr == (
-        "unknown action: nonsense (expected list | show | resume | summary | stats)\n"
+        "unknown action: nonsense "
+        "(expected list | show | resume | summary | stats | failures | sync)\n"
     )
 
 
@@ -4657,36 +4682,1103 @@ def test_stats_repo_slug_filter_does_not_change_global_target_resolution(
     ]
 
 
-@pytest.mark.parametrize("action", ["list", "show", "resume", "summary"])
+@pytest.mark.parametrize(
+    "action", ["list", "show", "resume", "summary", "sync", "failures", "stats"]
+)
 def test_shared_runs_view_options_remain_parseable_on_non_stats_actions(
     tmp_path: Path, monkeypatch, action: str
 ) -> None:
-    """Requirement 2: shared options are optional until the action validates them."""
+    """Requirement 2/Z108(e): shared options are optional until the action validates them.
+
+    Every option of the flat command is accepted by every action: `--reason`/`--full` are
+    read only by `failures`/`sync` (accepted-and-unread elsewhere, the Z108(e) precedent),
+    and `--by`/`--metric` are validated only by `stats`. A Typer ``Choice`` on any of them
+    would fail the other actions at parse time, which is why each is optional here.
+    """
     _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
     tail = [action]
     if action == "show":
         tail.append(runs["a1"].run_id)
     elif action == "resume":
         tail.append("not-a-real-run")
-    tail.extend(
-        [
-            "--by",
-            "model",
-            "--metric",
-            "cost",
-            "--since",
-            "2000-01-01",
-            "--until",
-            "2099-12-31",
-        ]
-    )
+    if action == "stats":
+        tail.extend(["--by", "model", "--metric", "cost"])
+    tail.extend(["--since", "2000-01-01", "--until", "2099-12-31"])
+    if action != "stats":
+        # Accepted-and-unread on the non-owning actions (`summary` ignores them, Z108(e)).
+        tail.extend(["--by", "model", "--metric", "cost"])
+    if action != "failures":
+        tail.extend(["--reason", "gate-red"])
+    if action != "sync":
+        tail.append("--full")
 
     result = _invoke(alpha, *tail)
 
     assert "Missing option" not in result.stderr
+    assert "No such option" not in result.stderr
     assert "Traceback" not in result.stderr
     if action == "resume":
         assert result.exit_code == EXIT_USAGE
         assert "wired per-workflow" in result.stderr
     else:
         assert result.exit_code == 0, result.output
+
+
+# --------------------------------------------------------------------------- #
+# 10-OB3.2: `runs failures`/`sync` and the `list`/`show` `--json` surfaces
+# (docs/specs/run-observability.md §6.2, §7.1, §9, §11 AC-3/AC-5/AC-9/AC-10, §17 Z109)
+# --------------------------------------------------------------------------- #
+
+
+def _denied_gate(mechanism: str = "human") -> state_mod.GateRecord:
+    """A person's denied approval gate — §3.2's `human-denied` signal, which lives in `gates`."""
+    return state_mod.GateRecord(
+        name="approve-task-prompt",
+        decision="denied",
+        mechanism=mechanism,
+        at="2026-12-08T09:00:00Z",
+    )
+
+
+def _failed_stage(name: str = "reviewer") -> state_mod.StageRecord:
+    """A failed stage — §3.2's `stage-error` signal and the failures detail's stage source."""
+    return state_mod.StageRecord(
+        name=name,
+        agent="code-reviewer",
+        model=OPUS,
+        status=state_mod.FAILED,
+        exit_code=1,
+        stop_reason="stop",
+    )
+
+
+def _seed_failures_tree(
+    tmp_path: Path, monkeypatch
+) -> tuple[Path, Path, dict[str, state_mod.RunState]]:
+    """One repo with every reason-carrying outcome, two exclusions and three distinct days.
+
+    Hand-calculated from §3.2's predicates: a red gate outcome is `gate-red`, a person's
+    denied gate is `human-denied`, an ``aborted`` record carries its own word, a ``running``
+    record with no live lock is `interrupted` (§3.1) and a failed run whose stage is failed is
+    `stage-error`. The ``succeeded`` run is the "runs present, nothing failed" case, and the
+    index supplies a stage/gate detail only where the evidence exists (`gate suite`,
+    `stage reviewer`); `human-denied`'s evidence lives in ``gates``/``pr`` and has none.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    today, yesterday, three_days = _utc_day(0), _utc_day(-1), _utc_day(-3)
+    runs = {
+        "ok": _seed_run(
+            alpha,
+            label="10-OB3.2-ok",
+            workflow="implement",
+            created_at=f"{today}T08:00:00Z",
+        ),
+        "gate": _seed_run(
+            alpha,
+            label="10-OB3.2-gate",
+            workflow="review",
+            created_at=f"{today}T09:00:00Z",
+            status=state_mod.FAILED,
+            gate_outcomes=[_red_gate()],
+        ),
+        "human": _seed_run(
+            alpha,
+            label="10-OB3.2-human",
+            workflow="implement",
+            created_at=f"{yesterday}T09:00:00Z",
+            status=state_mod.BLOCKED,
+            gates=[_denied_gate()],
+        ),
+        "abort": _seed_run(
+            alpha,
+            label="10-OB3.2-abort",
+            workflow="fix",
+            created_at=f"{yesterday}T10:00:00Z",
+            status=state_mod.ABORTED,
+        ),
+        "dead": _seed_run(
+            alpha,
+            label="10-OB3.2-dead",
+            workflow="implement",
+            created_at=f"{three_days}T09:00:00Z",
+            status=state_mod.RUNNING,
+        ),
+        "stage": _seed_run(
+            alpha,
+            label="10-OB3.2-stage",
+            workflow="review",
+            created_at=f"{three_days}T10:00:00Z",
+            status=state_mod.FAILED,
+            stages=[_failed_stage()],
+        ),
+    }
+    return tmp_path / "state", alpha, runs
+
+
+def _indexed_run_count(base: Path) -> int:
+    """How many runs the index holds — the proof that a lazy sync actually ran."""
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        return obs.run_count(conn)
+    finally:
+        conn.close()
+
+
+def _group_headers(stdout: str) -> list[str]:
+    """`failures`' group header lines: every line that is not an indented run row."""
+    return [line for line in stdout.splitlines() if not line.startswith("  ")]
+
+
+def test_runs_failures_groups_the_reason_carrying_runs_with_their_detail(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-3/Z109(1)-(2): one header per reason group, in the view's order, with the detail.
+
+    Hand-calculated from the seed: the groups ascend by reason — ``aborted``, ``gate-red``,
+    ``human-denied``, ``interrupted``, ``stage-error`` — the succeeded run is absent entirely,
+    and only the two runs whose evidence ``stages``/``gate_outcomes`` index name a failing
+    gate or stage. The ``interrupted`` row is a ``running`` record with no live lock (§3.1).
+    """
+    _, alpha, runs = _seed_failures_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, "failures")
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [
+        "aborted: 1",
+        f"  alpha  {runs['abort'].run_id}  fix  aborted (aborted)",
+        "gate-red: 1",
+        f"  alpha  {runs['gate'].run_id}  review  failed (gate-red)  gate suite",
+        "human-denied: 1",
+        f"  alpha  {runs['human'].run_id}  implement  blocked (human-denied)",
+        "interrupted: 1",
+        f"  alpha  {runs['dead'].run_id}  implement  interrupted (interrupted)",
+        "stage-error: 1",
+        f"  alpha  {runs['stage'].run_id}  review  failed (stage-error)  stage reviewer",
+    ]
+    assert runs["ok"].run_id not in result.stdout
+
+
+def test_runs_failures_never_lists_a_live_running_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§8/AC-4: a ``running`` record whose worktree lock is held belongs to active, not here.
+
+    The literal non-``succeeded`` scan this view must not perform would show it with an
+    empty reason; calling the shipped ``failures`` query excludes it by construction
+    (Z105(d), Z109(1)).
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    state_root = _runs_root(alpha).parent
+
+    with lock.acquire(state_root, alpha):
+        live = _seed_run(
+            alpha,
+            label="10-OB3.2-live",
+            workflow="implement",
+            created_at=f"{_utc_day(0)}T11:00:00Z",
+            status=state_mod.RUNNING,
+        )
+        result = _invoke(alpha, "failures")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "no failures\n"
+    assert live.run_id not in result.stdout
+
+
+def test_runs_failures_reason_and_inclusive_day_bounds_select_rows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§7.1/Z105(f)/Z109(4): the filters select rows, and both day bounds are inclusive.
+
+    ``--until <yesterday>`` keeps that whole day (the ``aborted`` and ``human-denied`` runs)
+    and drops today's ``gate-red``; ``--since <yesterday>`` drops the three-days-ago pair;
+    the two bounds together keep exactly yesterday. ``--reason`` selects one reason.
+    """
+    _, alpha, _ = _seed_failures_tree(tmp_path, monkeypatch)
+    yesterday = _utc_day(-1)
+
+    until = _invoke(alpha, "failures", "--until", yesterday)
+    since = _invoke(alpha, "failures", "--since", yesterday)
+    both = _invoke(alpha, "failures", "--since", yesterday, "--until", yesterday)
+    reason = _invoke(alpha, "failures", "--reason", "gate-red")
+
+    for result in (until, since, both, reason):
+        assert result.exit_code == 0, result.output
+    assert _group_headers(until.stdout) == [
+        "aborted: 1",
+        "human-denied: 1",
+        "interrupted: 1",
+        "stage-error: 1",
+    ]
+    assert _group_headers(since.stdout) == [
+        "aborted: 1",
+        "gate-red: 1",
+        "human-denied: 1",
+    ]
+    assert _group_headers(both.stdout) == ["aborted: 1", "human-denied: 1"]
+    assert _group_headers(reason.stdout) == ["gate-red: 1"]
+
+
+def test_runs_failures_distinguishes_no_runs_from_no_failures(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§6.2/Z109(2)/Z108(d): "nothing was recorded" is not "nothing failed".
+
+    The empty-root branch is keyed on ``run_count`` — never on the group list — so a root
+    full of successful runs prints ``no failures``. ``--json`` keeps one shape either way:
+    the (here empty) filtered view dict, never prose.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+
+    empty = _invoke(alpha, "failures")
+    assert empty.exit_code == 0, empty.output
+    assert empty.stdout == "no runs\n"
+    empty_json = _invoke(alpha, "failures", "--json")
+    assert empty_json.exit_code == 0, empty_json.output
+    assert json.loads(empty_json.stdout) == {"groups": []}
+
+    _seed_run(
+        alpha,
+        label="10-OB3.2-clean",
+        workflow="implement",
+        created_at=f"{_utc_day(0)}T09:00:00Z",
+        stages=[_view_stage("test", model=OPUS, cost=0.125, tokens=10, duration=5.0, day=_utc_day(0))],
+    )
+    clean = _invoke(alpha, "failures")
+    assert clean.exit_code == 0, clean.output
+    assert clean.stdout == "no failures\n"
+    clean_json = _invoke(alpha, "failures", "--json")
+    assert json.loads(clean_json.stdout) == {"groups": []}
+
+
+def test_runs_failures_json_is_the_filtered_view_dict(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-3/Z109(3)/§7.1: the full ``FailuresView`` dict of the **filtered** query.
+
+    A row-selecting filter (``--reason``/``--since``/``--until``) is applied to the JSON
+    too — unlike ``stats``'s presentation selectors — and the dict is the shipped
+    ``to_dict()`` whole, detail objects included.
+    """
+    base, alpha, _ = _seed_failures_tree(tmp_path, monkeypatch)
+
+    full = _invoke(alpha, "failures", "--json")
+    filtered = _invoke(alpha, "failures", "--reason", "gate-red", "--json")
+    assert full.exit_code == 0, full.output
+    assert filtered.exit_code == 0, filtered.output
+
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        assert json.loads(full.stdout) == obs.failures(conn).to_dict()
+        assert json.loads(filtered.stdout) == obs.failures(conn, reason="gate-red").to_dict()
+    finally:
+        conn.close()
+
+    payload = json.loads(filtered.stdout)
+    assert payload != json.loads(full.stdout)  # the filter selected rows
+    assert [group["reason"] for group in payload["groups"]] == ["gate-red"]
+    assert payload["groups"][0]["count"] == 1
+    assert payload["groups"][0]["runs"][0]["detail"] == {
+        "source": obs.DETAIL_GATE,
+        "name": "suite",
+        "status": state_mod.GATE_FAILED,
+    }
+
+
+def test_runs_failures_accepts_the_reserved_reason_that_matches_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z85(b)/Z109(4): `preflight-refused` is in the vocabulary but no writer records it."""
+    _, alpha, _ = _seed_failures_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, "failures", "--reason", "preflight-refused")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "no failures\n"
+
+
+def test_runs_failures_reason_refusal_names_the_whole_vocabulary(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z109(4)/Z105(iv): an unknown reason is exit 2 naming the set, never an empty view.
+
+    The expected set is sorted `aidw.outcome.REASONS`, so the message and the validator
+    cannot disagree, and the reserved reason is named too.
+    """
+    _, alpha, _ = _seed_failures_tree(tmp_path, monkeypatch)
+
+    result = _invoke(alpha, "failures", "--reason", "gate_red")
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert result.stderr.splitlines() == [
+        "invalid --reason: gate_red "
+        "(expected aborted | author-blocked | gate-red | human-denied | interrupted | "
+        "no-output | preflight-refused | provider-error | review-blocked | stage-error | "
+        "test-failed | unknown)"
+    ]
+
+
+def test_runs_sync_prints_one_counts_line_and_exits_zero(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-9/Z109(5): one ``SyncResult`` counts line, exit 0, no stderr.
+
+    Hand-calculated: the first sync indexes the seed's four runs; with every ``state.json``
+    older than the stored stamp §4.1's mtime rule skips all four; a deleted run directory
+    drops one run's rows; and ``--full`` rescans the remaining three.
+    """
+    base, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+
+    first = _invoke(alpha, "sync")
+    assert first.exit_code == 0, first.output
+    assert first.stdout.splitlines() == [
+        "synced=4 skipped=0 unreadable=0 removed_runs=0 removed_repos=0"
+    ]
+    assert first.stderr == ""
+
+    past = time.time() - 3600
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (past, past))
+    second = _invoke(alpha, "sync")
+    assert second.exit_code == 0, second.output
+    assert second.stdout.splitlines() == [
+        "synced=0 skipped=4 unreadable=0 removed_runs=0 removed_repos=0"
+    ]
+
+    shutil.rmtree(_runs_root(alpha) / runs["a2"].run_id)
+    third = _invoke(alpha, "sync")
+    assert third.exit_code == 0, third.output
+    assert third.stdout.splitlines() == [
+        "synced=0 skipped=3 unreadable=0 removed_runs=1 removed_repos=0"
+    ]
+
+    forced = _invoke(alpha, "sync", "--full")
+    assert forced.exit_code == 0, forced.output
+    assert forced.stdout.splitlines() == [
+        "synced=3 skipped=0 unreadable=0 removed_runs=0 removed_repos=0"
+    ]
+
+
+def test_runs_sync_exits_zero_with_a_damaged_run_and_names_the_count(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z109(5): one damaged directory must not make every explicit sync fail.
+
+    The count rides on stderr (§9's note) while stdout stays the one counts line and the
+    exit stays 0 — the delete-safe-cache property that also lets a view proceed.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    damaged = base / "alpha" / "runs" / "20261130T000000Z-10-OB3.2-damaged-implement"
+    damaged.mkdir(parents=True)
+    (damaged / "state.json").write_text("{not json", encoding="utf-8")
+
+    result = _invoke(alpha, "sync")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [
+        "synced=4 skipped=0 unreadable=1 removed_runs=0 removed_repos=0"
+    ]
+    assert result.stderr.splitlines() == [
+        "note: 1 run(s) could not be read and are left out of the index"
+    ]
+
+
+def test_runs_sync_exits_one_when_a_peer_holds_the_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-9/§9/Z109(5): an explicit sync never takes the stale read a view takes.
+
+    Publishing the rebuild is the command's whole job, so a peer holding the lock past the
+    bounded wait is exit 1 naming the lock — and nothing is rebuilt.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stalled = _invoke(alpha, "sync")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    assert stalled.exit_code == EXIT_STAGE_FAILURE, stalled.output
+    assert stalled.stdout == ""
+    assert "Traceback" not in stalled.stderr
+    assert str(obs.db_lock_path(base)) in stalled.stderr
+    assert "another sync held" in stalled.stderr
+    assert not obs.db_path(base).exists()  # nothing was rebuilt behind the peer's lock
+
+
+def test_runs_list_json_is_the_pinned_row_shape(tmp_path: Path, monkeypatch) -> None:
+    """AC-10/Z109(7)+(i): one ``{"runs": [...]}`` object of five-field rows.
+
+    Hand-calculated from the seed: ``reason`` is ``null`` exactly where the text column is a
+    bare outcome (``succeeded``), and ``branch`` is ``null`` where the text form prints
+    ``-`` for an unrecorded branch. The rows are in ``list_runs`` order — the order the text
+    form prints — and an empty root is the empty object, never the ``no runs`` line.
+    """
+    _, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+    aborted = _seed_run(
+        alpha,
+        label="10-OB3.2-aborted",
+        workflow="fix",
+        created_at=f"{_utc_day(0)}T22:00:00Z",
+        status=state_mod.ABORTED,
+    )
+    bare = _seed_run(
+        alpha,
+        label="10-OB3.2-bare",
+        workflow="fix",
+        created_at=f"{_utc_day(0)}T23:00:00Z",
+    )
+    bare.git = {}
+    state_mod.save(_runs_root(alpha) / bare.run_id, bare)
+
+    text = _invoke(alpha, "list")
+    payload = _invoke(alpha, "list", "--json")
+
+    assert payload.exit_code == 0, payload.output
+    assert payload.stderr == ""
+    document = json.loads(payload.stdout)
+    assert list(document) == ["runs"]
+    rows = document["runs"]
+    assert all(
+        set(row) == {"run_id", "workflow", "outcome", "reason", "branch"} for row in rows
+    )
+    assert {row["run_id"]: row for row in rows} == {
+        runs["a1"].run_id: {
+            "run_id": runs["a1"].run_id,
+            "workflow": "implement",
+            "outcome": "succeeded",
+            "reason": None,
+            "branch": "10-OB3.1-a1",
+        },
+        runs["a2"].run_id: {
+            "run_id": runs["a2"].run_id,
+            "workflow": "fix",
+            "outcome": "succeeded",
+            "reason": None,
+            "branch": "10-OB3.1-a2",
+        },
+        aborted.run_id: {
+            "run_id": aborted.run_id,
+            "workflow": "fix",
+            "outcome": "aborted",
+            "reason": "aborted",
+            "branch": "10-OB3.2-aborted",
+        },
+        bare.run_id: {
+            "run_id": bare.run_id,
+            "workflow": "fix",
+            "outcome": "succeeded",
+            "reason": None,
+            "branch": None,
+        },
+    }
+    # `list_runs` order: the JSON rows and the text rows are the same sequence.
+    assert [row["run_id"] for row in rows] == [
+        line.split()[0] for line in text.stdout.splitlines()
+    ]
+    # The two null rules are the text form's own: `-` for the unrecorded branch, and the
+    # parenthetical exactly where `reason` is not null.
+    assert any(line.endswith("  -") for line in text.stdout.splitlines())
+    assert (
+        f"{aborted.run_id}  fix  aborted (aborted)  10-OB3.2-aborted"
+        in text.stdout.splitlines()
+    )
+
+
+def test_runs_list_json_on_an_empty_root_is_the_empty_object(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-10/Z109(7): ``{"runs": []}``, never the ``no runs`` prose line."""
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+
+    result = _invoke(alpha, "list", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"runs": []}
+    assert _invoke(alpha, "list").stdout == "no runs\n"
+
+
+def test_runs_show_json_is_the_structured_mirror_of_the_text(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-10/Z109(8)+(ii): five top-level fields, the gates trio, ``GateOutcome``'s own set.
+
+    The stage objects are ``dataclasses.asdict`` of the loaded record — the field set is
+    ``StageRecord``'s, not an author-picked subset — and ``gate_outcomes`` are the whole
+    ``GateOutcome``, ``exit_code`` included even though ``verification.describe`` omits it.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    today = _utc_day(0)
+    gates = [
+        state_mod.GateRecord(
+            name="approve-task-prompt",
+            decision="approved",
+            mechanism="human",
+            at=f"{today}T08:00:00Z",
+        )
+    ]
+    run = _seed_run(
+        alpha,
+        label="10-OB3.2-show",
+        workflow="implement",
+        created_at=f"{today}T09:00:00Z",
+        status=state_mod.FAILED,
+        stages=[
+            _view_stage("test", model=OPUS, cost=0.125, tokens=10, duration=5.0, day=today)
+        ],
+        gates=gates,
+        gate_outcomes=[_red_gate()],
+    )
+
+    shown = _invoke(alpha, "show", run.run_id)
+    payload = _invoke(alpha, "show", run.run_id, "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert payload.exit_code == 0, payload.output
+    assert payload.stderr == ""
+    data = json.loads(payload.stdout)
+    assert list(data) == [
+        "run_id",
+        "workflow",
+        "outcome",
+        "reason",
+        "branch",
+        "stages",
+        "gates",
+        "gate_outcomes",
+    ]
+    assert {key: data[key] for key in ("run_id", "workflow", "outcome", "reason", "branch")} == {
+        "run_id": run.run_id,
+        "workflow": "implement",
+        "outcome": "failed",
+        "reason": "gate-red",
+        "branch": "10-OB3.2-show",
+    }
+    loaded = state_mod.find_run(_runs_root(alpha), run.run_id)
+    assert loaded is not None
+    assert data["stages"] == [dataclasses.asdict(stage) for stage in loaded.stages]
+    assert set(data["stages"][0]) == {
+        field.name for field in dataclasses.fields(state_mod.StageRecord)
+    }
+    assert data["gates"] == [
+        {"name": "approve-task-prompt", "decision": "approved", "mechanism": "human"}
+    ]
+    assert data["gate_outcomes"] == [
+        dataclasses.asdict(outcome) for outcome in loaded.gate_outcomes
+    ]
+    assert data["gate_outcomes"][0]["exit_code"] == 1
+    # The text form is unchanged beside it, and it renders no exit code for the outcome.
+    assert f"status:   failed (gate-red)" in shown.stdout
+    assert "  gate approve-task-prompt: approved (human)" in shown.stdout
+    assert "exit" not in shown.stdout
+
+
+def test_runs_show_json_serialises_the_post_recovery_stage_fields(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Trap/Z109(8)/AC-5: the Pi-log recovery runs *before* serialization.
+
+    A record written before ``tool_seconds``/``tool_breakdown`` existed still has Pi's
+    per-call ``durationMs`` in its stage log. The JSON stage carries the recovered values the
+    text shows, the key inventory stays ``StageRecord``'s, and no ``state.json`` byte moves —
+    the recovery is display-only.
+    """
+    monkeypatch.setenv("AIDW_STATE_DIR", str(tmp_path / "state"))
+    alpha = _view_repo(tmp_path / "alpha")
+    run = _seed_run(
+        alpha,
+        label="10-OB3.2-old",
+        workflow="implement",
+        created_at=f"{_utc_day(0)}T09:00:00Z",
+        stages=[
+            state_mod.StageRecord(
+                name="test",
+                agent="tester",
+                model=OPUS,
+                status=state_mod.SUCCEEDED,
+                duration_seconds=100.0,
+                generation_seconds=10.0,
+                log="stages/test.jsonl",
+            )
+        ],
+    )
+    stages = _runs_root(alpha) / run.run_id / "stages"
+    stages.mkdir(parents=True)
+    (stages / "test.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": call,
+                    "toolName": name,
+                    "durationMs": millis,
+                }
+            )
+            for call, name, millis in (("a", "read", 42000), ("b", "bash", 8000))
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    state_json = _runs_root(alpha) / run.run_id / "state.json"
+    recorded = state_json.read_bytes()
+
+    shown = _invoke(alpha, "show", run.run_id)
+    payload = _invoke(alpha, "show", run.run_id, "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert payload.exit_code == 0, payload.output
+    assert "timing: ai=50s tools=50s" in shown.stdout
+    assert "tools:  read=42s bash=8s" in shown.stdout
+    (stage,) = json.loads(payload.stdout)["stages"]
+    # The stored record has neither field; the JSON carries the recovered ones.
+    assert stage["tool_seconds"] == 50.0
+    assert stage["tool_breakdown"] == {"read": 42.0, "bash": 8.0}
+    assert set(stage) == {
+        field.name for field in dataclasses.fields(state_mod.StageRecord)
+    }
+    assert state_json.read_bytes() == recorded  # display-only (AC-5)
+
+
+def test_list_show_and_failures_refresh_a_missing_or_stale_index(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Z109(6)/§4.1: the lazy sync runs before all three, `list`/`show` best-effort.
+
+    The index is the proof: nothing exists before the first invocation, and a run written
+    afterwards is indexed by the next ``list``/``show`` — which render ``state.json`` and
+    would look identical without it.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert not obs.db_path(base).exists()
+
+    assert _invoke(alpha, "list").exit_code == 0
+    assert _indexed_run_count(base) == 4
+
+    shown_run = _seed_run(
+        alpha,
+        label="10-OB3.2-shown",
+        workflow="fix",
+        created_at=f"{_utc_day(0)}T22:00:00Z",
+    )
+    assert _invoke(alpha, "show", shown_run.run_id).exit_code == 0
+    assert _indexed_run_count(base) == 5
+
+    listed_run = _seed_run(
+        alpha,
+        label="10-OB3.2-listed",
+        workflow="review",
+        created_at=f"{_utc_day(0)}T23:00:00Z",
+        status=state_mod.FAILED,
+        gate_outcomes=[_red_gate()],
+    )
+    failure = _invoke(alpha, "failures")
+    assert failure.exit_code == 0, failure.output
+    assert _indexed_run_count(base) == 6
+    # The freshly synced index is what the failures view renders.
+    assert f"  alpha  {listed_run.run_id}  review  failed (gate-red)  gate suite" in failure.stdout
+
+
+def test_deleting_the_index_reproduces_the_new_query_outputs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-5: the new query surfaces rebuild a deleted cache without changing the tree."""
+    base, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+    recorded = _state_json_bytes(base)
+
+    first = {
+        "failures": _invoke(alpha, "failures"),
+        "list": _invoke(alpha, "list"),
+        "show": _invoke(alpha, "show", runs["a1"].run_id),
+    }
+    assert all(result.exit_code == 0 for result in first.values())
+
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{obs.db_path(base)}{suffix}").unlink(missing_ok=True)
+    assert not obs.db_path(base).exists()
+
+    second = {
+        "failures": _invoke(alpha, "failures"),
+        "list": _invoke(alpha, "list"),
+        "show": _invoke(alpha, "show", runs["a1"].run_id),
+    }
+    assert all(result.exit_code == 0 for result in second.values())
+    for action in first:
+        assert second[action].stdout == first[action].stdout
+        assert second[action].stderr == first[action].stderr
+    assert _state_json_bytes(base) == recorded
+
+
+def test_list_and_show_render_the_tree_even_when_the_index_cannot_be_used(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AC-5/§9/Z109(6): an unreadable index or a held lock never fails ``list``/``show``.
+
+    The cache is broken where ``open_db_readonly`` would refuse it (a missing table, current
+    version) and the lazy sync is due, so the sync is attempted — under a peer's lock it
+    times out, and with the lock released it cannot rebuild the damaged cache. Either way
+    the two commands render ``state.json`` unchanged, in silence, and move no
+    ``state.json`` byte. The index-backed views are the ones that refuse.
+    """
+    base, alpha, _, runs = _seed_view_tree(tmp_path, monkeypatch)
+    recorded = _state_json_bytes(base)
+    listed = _invoke(alpha, "list")
+    shown = _invoke(alpha, "show", runs["a1"].run_id)
+    assert listed.exit_code == 0, listed.output
+    assert shown.exit_code == 0, shown.output
+
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("DROP TABLE stages")
+        conn.commit()
+    finally:
+        conn.close()
+    # Make the records newer than the stored stamp, so the lazy sync is due and the held
+    # lock is what reroutes it (the #299 sub-second trap).
+    stored = _last_sync(base)
+    assert stored is not None
+    stamp_epoch = datetime.strptime(stored, obs.SYNC_STAMP_FORMAT).replace(
+        tzinfo=timezone.utc
+    ).timestamp()
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (stamp_epoch + 1, stamp_epoch + 1))
+    assert obs.is_stale(base) is True
+
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_list = _invoke(alpha, "list")
+        locked_show = _invoke(alpha, "show", runs["a1"].run_id)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    assert locked_list.exit_code == 0, locked_list.output
+    assert locked_show.exit_code == 0, locked_show.output
+    assert locked_list.stdout == listed.stdout
+    assert locked_show.stdout == shown.stdout
+    assert locked_list.stderr == ""
+    assert locked_show.stderr == ""
+
+    # Released: the sync runs for real and still cannot rebuild the damaged cache. The two
+    # readers render anyway — that is the difference between them and `summary`/`stats`.
+    rebuilt = _invoke(alpha, "list")
+    assert rebuilt.exit_code == 0, rebuilt.output
+    assert rebuilt.stdout == listed.stdout
+    assert "Traceback" not in rebuilt.stderr
+    assert _state_json_bytes(base) == recorded
+
+
+# --------------------------------------------------------------------------- #
+# Seeded property runs for the OB3.2 renderer and the list/show/failures surfaces
+# (pinned seed + numRuns; stdlib `random`, no hypothesis in this repo: AGENTS.md "Tests")
+# --------------------------------------------------------------------------- #
+
+FAILURES_RENDER_PROPERTY_SEED = 20261212
+FAILURES_RENDER_PROPERTY_RUNS = 40
+
+OB32_SURFACE_PROPERTY_SEED = 20261213
+OB32_SURFACE_PROPERTY_RUNS = 4
+
+
+def test_property_failures_lines_render_every_group_and_row() -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated views.
+
+    Invariants for every sample: the text is deterministic; there is exactly one header per
+    group, in the view's own order and carrying the group's own count; exactly one row per
+    run, in the group's order, through §3.3's ``outcome_line`` and with the detail's source
+    and name appended exactly when the row carries one; the empty view is ``no failures``;
+    and the renderer mutates nothing it was handed.
+    """
+    rng = random.Random(FAILURES_RENDER_PROPERTY_SEED)
+    reasons = tuple(sorted(outcome_mod.REASONS))
+
+    for case in range(FAILURES_RENDER_PROPERTY_RUNS):
+        groups = tuple(
+            obs.FailureGroup(
+                reason=rng.choice(reasons),
+                runs=tuple(
+                    obs.FailureRun(
+                        repo_slug=rng.choice(("alpha", "beta")),
+                        run_id=f"2026120{day}T000000Z-prop-{index}-{workflow}",
+                        workflow=workflow,
+                        outcome=rng.choice(
+                            ("failed", "blocked", "aborted", "interrupted")
+                        ),
+                        reason=rng.choice(reasons),
+                        created_at=f"2026-12-0{day}T00:00:00Z",
+                        detail=rng.choice(
+                            (
+                                None,
+                                obs.FailureDetail(
+                                    source=obs.DETAIL_GATE,
+                                    name="suite",
+                                    status=state_mod.GATE_FAILED,
+                                ),
+                                obs.FailureDetail(
+                                    source=obs.DETAIL_STAGE,
+                                    name="test",
+                                    status=state_mod.FAILED,
+                                ),
+                            )
+                        ),
+                    )
+                    for index in range(rng.randint(0, 3))
+                    for day in (rng.randint(1, 9),)
+                    for workflow in (rng.choice(("implement", "fix", "review")),)
+                ),
+            )
+            for _ in range(rng.randint(0, 3))
+        )
+        view = obs.FailuresView(groups=groups)
+        before = tuple((group.reason, group.runs) for group in view.groups)
+
+        lines = report.failures_lines(view)
+
+        assert lines == report.failures_lines(view), case
+        assert tuple((group.reason, group.runs) for group in view.groups) == before, case
+        if not groups:
+            assert lines == ["no failures"], case
+            continue
+        assert [line for line in lines if not line.startswith("  ")] == [
+            f"{group.reason}: {len(group.runs)}" for group in groups
+        ], case
+        rows = [line for line in lines if line.startswith("  ")]
+        assert len(rows) == sum(len(group.runs) for group in groups), case
+        position = 0
+        for group in groups:
+            for run in group.runs:
+                expected = (
+                    f"  {run.repo_slug}  {run.run_id}  {run.workflow}  "
+                    f"{report.outcome_line(outcome_mod.Outcome(run.outcome, run.reason))}"
+                )
+                if run.detail is not None:
+                    expected += f"  {run.detail.source} {run.detail.name}"
+                assert rows[position] == expected, (case, group.reason)
+                position += 1
+
+
+def test_property_the_new_surfaces_agree_with_the_shipped_structures(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Seeded (``seed``/``numRuns`` pinned above) over generated trees.
+
+    Invariants for every sample: ``list --json`` emits one row per text row, in the same
+    order, with ``reason`` null exactly where the text outcome is bare and ``branch`` null
+    exactly where the text prints ``-``; ``show --json``'s stages are the shipped record's own
+    ``asdict`` and its ``gate_outcomes`` the recorded ones; ``failures --json`` equals the
+    shipped query's dict and its text form's headers match that dict's groups; and none of
+    the three moves a ``state.json`` byte (AC-5).
+    """
+    rng = random.Random(OB32_SURFACE_PROPERTY_SEED)
+
+    for case in range(OB32_SURFACE_PROPERTY_RUNS):
+        root = tmp_path / f"case-{case}"
+        monkeypatch.setenv("AIDW_STATE_DIR", str(root / "state"))
+        repo = _view_repo(root / "repo")
+        base = root / "state"
+        bare_branch = rng.random() < 0.5
+        for index in range(rng.randint(1, 3)):
+            day = _utc_day(rng.choice((-9, -1, 0)))
+            status = rng.choice(
+                (state_mod.SUCCEEDED, state_mod.FAILED, state_mod.ABORTED)
+            )
+            seeded = _seed_run(
+                repo,
+                label=f"prop-{case}-{index}",
+                workflow=rng.choice(("implement", "fix", "review")),
+                created_at=f"{day}T{index + 9:02d}:00:00Z",
+                status=status,
+                stages=[
+                    _view_stage(
+                        "s",
+                        model=rng.choice((OPUS, HAIKU)),
+                        cost=rng.choice(_PROPERTY_COSTS),
+                        tokens=rng.choice((10, 100)),
+                        duration=rng.choice((1.0, 5.0)),
+                        day=day,
+                    )
+                ],
+                gates=(
+                    [_denied_gate()] if status == state_mod.FAILED and index == 0 else []
+                ),
+                gate_outcomes=[_red_gate()] if status == state_mod.FAILED else [],
+            )
+            if index == 0 and bare_branch:
+                seeded.git = {}
+                state_mod.save(_runs_root(repo) / seeded.run_id, seeded)
+
+        recorded = _state_json_bytes(base)
+        text = _invoke(repo, "list")
+        payload = _invoke(repo, "list", "--json")
+        assert text.exit_code == 0, (case, text.output)
+        assert payload.exit_code == 0, (case, payload.output)
+        rows = json.loads(payload.stdout)["runs"]
+        text_lines = text.stdout.splitlines()
+        assert [row["run_id"] for row in rows] == [
+            line.split()[0] for line in text_lines
+        ], case
+        for row, line in zip(rows, text_lines):
+            # The row format is `<run id>  <workflow>  <outcome (reason)>  <branch>`, so a
+            # two-space split is the four cells (the outcome cell's own spaces are single).
+            run_id, workflow, outcome_cell, branch_cell = line.split("  ")
+            assert run_id == row["run_id"], (case, line)
+            assert workflow == row["workflow"], (case, line)
+            assert row["outcome"] == outcome_cell.split(" ")[0], (case, line)
+            # `outcome (reason)` is one column: bare exactly when `reason` is null.
+            assert (row["reason"] is None) == ("(" not in outcome_cell), (case, line)
+            assert (row["branch"] is None) == (branch_cell == "-"), (case, line)
+
+        for row in rows:
+            shown = _invoke(repo, "show", row["run_id"], "--json")
+            assert shown.exit_code == 0, (case, shown.output)
+            data = json.loads(shown.stdout)
+            loaded = state_mod.find_run(_runs_root(repo), row["run_id"])
+            assert loaded is not None
+            assert {key: data[key] for key in row} == row, (case, row["run_id"])
+            assert data["stages"] == [
+                dataclasses.asdict(stage) for stage in loaded.stages
+            ], case
+            assert data["gate_outcomes"] == [
+                dataclasses.asdict(record) for record in loaded.gate_outcomes
+            ], case
+            assert data["gates"] == [
+                {"name": gate.name, "decision": gate.decision, "mechanism": gate.mechanism}
+                for gate in loaded.gates
+            ], case
+
+        failure_payload = _invoke(repo, "failures", "--json")
+        failure_text = _invoke(repo, "failures")
+        assert failure_payload.exit_code == 0, (case, failure_payload.output)
+        assert failure_text.exit_code == 0, (case, failure_text.output)
+        conn = sqlite3.connect(obs.db_path(base))
+        try:
+            expected = obs.failures(conn).to_dict()
+        finally:
+            conn.close()
+        assert json.loads(failure_payload.stdout) == expected, case
+        if expected["groups"]:
+            assert _group_headers(failure_text.stdout) == [
+                f"{group['reason']}: {group['count']}" for group in expected["groups"]
+            ], case
+        else:
+            assert failure_text.stdout in ("no failures\n", "no runs\n"), case
+
+        # `--full` rescans every run of an unchanged tree: one counts line, and no
+        # `state.json` byte moves (AC-5).
+        sync = _invoke(repo, "sync", "--full")
+        assert sync.exit_code == 0, (case, sync.output)
+        assert sync.stdout.splitlines() == [
+            f"synced={len(rows)} skipped=0 unreadable=0 removed_runs=0 removed_repos=0"
+        ], case
+        assert _state_json_bytes(base) == recorded, case
+
+
+def test_failures_lines_is_pure_and_performs_no_io(monkeypatch) -> None:
+    """§7.1/Z109(2): the renderer is a pure function of the view it is handed.
+
+    Two hand-written groups, a frozen container, and every plausible I/O entry point
+    forbidden: the text arrives from the structure alone, and the view a caller passed in
+    still compares equal afterwards.
+    """
+    def forbidden(*args, **kwargs):
+        raise AssertionError("failures_lines must not perform I/O")
+
+    monkeypatch.setattr("builtins.open", forbidden)
+    monkeypatch.setattr(Path, "open", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+
+    detail = obs.FailureDetail(source=obs.DETAIL_GATE, name="suite", status=state_mod.GATE_FAILED)
+    view = obs.FailuresView(
+        groups=(
+            obs.FailureGroup(
+                reason="gate-red",
+                runs=(
+                    obs.FailureRun(
+                        repo_slug="alpha",
+                        run_id="20261211T090000Z-10-OB3.2-a-review",
+                        workflow="review",
+                        outcome="failed",
+                        reason="gate-red",
+                        created_at="2026-12-11T09:00:00Z",
+                        detail=detail,
+                    ),
+                ),
+            ),
+            obs.FailureGroup(
+                reason="interrupted",
+                runs=(
+                    obs.FailureRun(
+                        repo_slug="beta",
+                        run_id="20261209T090000Z-10-OB3.2-b-implement",
+                        workflow="implement",
+                        outcome="interrupted",
+                        reason="interrupted",
+                        created_at="2026-12-09T09:00:00Z",
+                        detail=None,
+                    ),
+                ),
+            ),
+        )
+    )
+    before = view.groups
+
+    assert report.failures_lines(view) == [
+        "gate-red: 1",
+        "  alpha  20261211T090000Z-10-OB3.2-a-review  review  failed (gate-red)"
+        "  gate suite",
+        "interrupted: 1",
+        "  beta  20261209T090000Z-10-OB3.2-b-implement  implement"
+        "  interrupted (interrupted)",
+    ]
+    assert view.groups is before
+
+
+def test_an_index_backed_view_refuses_a_cache_the_lazy_sync_cannot_repair(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z108(b): a sync that cannot heal the cache is exit 1, never a traceback.
+
+    A cache whose tables and version are current but which lost a *column* is beyond
+    ``open_db``'s whole-file replacement (``CREATE TABLE IF NOT EXISTS`` restores a missing
+    table, never a renamed column). With the records newer than the stamp the lazy sync is
+    due and raises a raw ``sqlite3.Error`` inside ``sync`` — the one shape §9 still owes the
+    same refusal the read-only open gives. `failures` inherits it as an index-backed view;
+    `list`/`show` render the tree regardless (Z109(6)).
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "summary").exit_code == 0
+
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
+        conn.commit()
+    finally:
+        conn.close()
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (time.time(), time.time()))
+    assert obs.is_stale(base) is True  # the lazy sync is due and cannot repair the cache
+
+    for argv in (("summary",), ("stats", "--by", "model"), ("failures",)):
+        result = _invoke(alpha, *argv)
+        assert result.exit_code == EXIT_STAGE_FAILURE, (argv, result.output)
+        assert result.stdout == "", argv
+        assert str(obs.db_path(base)) in result.stderr, argv
+        assert "Traceback" not in result.stderr, argv
+
+    listed = _invoke(alpha, "list")
+    assert listed.exit_code == 0, listed.output
+    assert "Traceback" not in listed.stderr

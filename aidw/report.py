@@ -10,12 +10,12 @@ the same reason: docs/specs/run-observability.md §3.3 requires **one** formatte
 surface that prints a classified run, so ``aidw runs list``/``show``, each workflow's final
 status line and the later OB3 views cannot word the same outcome differently (Z88(a)).
 
-So do the two run-observability text views, :func:`summary_lines` and :func:`stats_lines`
-(10-OB3.1, docs/specs/run-observability.md §6.2, §7, §7.1): they render the query functions'
-frozen containers and own the whole text form — column selection, labels and number
-formatting — so a CLI, a TUI and an HTTP view print the same thing from the same
-structure (Z105(b), Z107(c)). Rounding here is *presentation only*: the stored aggregates
-are never re-rounded into each other (Z105(iii)).
+So do the three run-observability text views, :func:`summary_lines`, :func:`stats_lines` and
+:func:`failures_lines` (10-OB3.1/10-OB3.2, docs/specs/run-observability.md §6.2, §7, §7.1):
+they render the query functions' frozen containers and own the whole text form — column
+selection, labels and number formatting — so a CLI, a TUI and an HTTP view print the same
+thing from the same structure (Z105(b), Z107(c), Z108(g), Z109(2)). Rounding here is
+*presentation only*: the stored aggregates are never re-rounded into each other (Z105(iii)).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from aidw.cost import is_unpriced, total_tokens
-from aidw.observability import StatGroup, StatsView, SummaryView
+from aidw.observability import FailuresView, StatGroup, StatsView, SummaryView
 from aidw.outcome import Outcome, classify_run
 from aidw.state import (
     PLANNED,
@@ -316,6 +316,40 @@ def stats_lines(view: StatsView, *, by: str, metric: str = STATS_METRIC_ALL) -> 
     for group in groups:
         cells = "  ".join(_metric_cell(group, name) for name in columns)
         lines.append(f"  {group.key}  {cells}")
+    return lines
+
+
+def failures_lines(view: FailuresView) -> list[str]:
+    """The ``aidw runs failures`` text: one header per reason group, then its rows (§6.2).
+
+    Every line is derived from the frozen :class:`FailuresView` alone, so the renderer cannot
+    disagree with the query (§7.1) and no consumer re-derives a group, a count or a detail
+    (Z109(2)). Groups print in the view's own order — ascending by reason (Z105(g)) — each
+    headed ``<reason>: <count>``; the rows underneath are the group's own newest-first order,
+    printed through :func:`outcome_line`, the one §3.3 formatter, and naming the
+    ``FailureDetail`` the row carries (the gate key or the stage name). A run whose reason
+    lives in ``gates``/``pr`` rather than in ``stages``/``gate_outcomes`` legitimately has no
+    detail and prints no trailing segment (§3.2).
+
+    An empty view is the literal ``no failures`` — the distinction §6.2 draws between a root
+    with nothing recorded (``no runs``, printed by the command from ``run_count``) and a
+    root whose runs carry no matching failure (Z108(d), Z109(2)).
+
+    Pure: the view in, lines out — no I/O, no mutation, deterministic.
+    """
+    if not view.groups:
+        return ["no failures"]
+    lines: list[str] = []
+    for group in view.groups:
+        lines.append(f"{group.reason}: {len(group.runs)}")
+        for run in group.runs:
+            line = (
+                f"  {run.repo_slug}  {run.run_id}  {run.workflow}  "
+                f"{outcome_line(Outcome(run.outcome, run.reason))}"
+            )
+            if run.detail is not None:
+                line += f"  {run.detail.source} {run.detail.name}"
+            lines.append(line)
     return lines
 
 

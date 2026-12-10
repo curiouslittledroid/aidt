@@ -49,7 +49,7 @@ from aidw.doctor import run_doctor
 from aidw.gates import GateDefault
 from aidw.layout import LayoutError, check_layout
 from aidw.log import NullLogger, RunLogger
-from aidw.outcome import Outcome, classify_run
+from aidw.outcome import REASONS, Outcome, classify_run
 from aidw.paths import (
     PROVENANCE_ABSENT,
     RUN_ID_ENV_VAR,
@@ -1745,10 +1745,35 @@ def _run_outcome(record: state_mod.RunState, state_root: Path) -> Outcome:
     return classify_run(record, lock_held=lock_held)
 
 
-#: `aidw runs`'s actions. `summary`/`stats` are the run-observability views OB3.1 ships;
-#: they are flat on this command (the `gate` precedent) rather than a sub-app, so
-#: `GlobalOptionsGroup`'s top-level-only option map needs no rework (§6.2, Z107(a)).
-RUNS_VIEW_ACTIONS: tuple[str, ...] = ("summary", "stats")
+#: `aidw runs`'s actions, in the order the help and the unknown-action message list them.
+#: One vocabulary for both, so `aidw runs --help` and a refusal cannot disagree.
+RUNS_ACTIONS: tuple[str, ...] = (
+    "list",
+    "show",
+    "resume",
+    "summary",
+    "stats",
+    "failures",
+    "sync",
+)
+
+#: The actions that render one of the shipped query functions over the derived index
+#: (`summary`/`stats` from OB3.1, `failures` from OB3.2). They are flat on this command
+#: (the `gate` precedent) rather than a sub-app, so `GlobalOptionsGroup`'s top-level-only
+#: option map needs no rework (§6.2, Z107(a)), and each pays the full lazy-sync contract:
+#: a lock timeout reads the existing DB with a note, an unusable index is exit 1 (§9).
+RUNS_VIEW_ACTIONS: tuple[str, ...] = ("summary", "stats", "failures")
+
+#: The actions whose source is ``state.json`` rather than the index. §4.1's lazy sync runs
+#: before them too (Z107(d), Z109(6)) but **best-effort**: their data never depends on the
+#: index, so neither a peer's lock nor a damaged cache may fail them (AC-5, §9).
+RUNS_STATE_ACTIONS: tuple[str, ...] = ("list", "show")
+
+#: `aidw runs failures --reason`'s vocabulary, ordered for the usage message only. The
+#: closed set is `aidw.outcome.REASONS` (Z109(4)); this is that set sorted, so the message
+#: cannot drift from the validator and the reserved `preflight-refused` is accepted here
+#: exactly as the query accepts it (it matches nothing, because no writer records it).
+RUNS_FAILURE_REASONS: tuple[str, ...] = tuple(sorted(REASONS))
 
 #: `aidw runs stats --by`'s vocabulary — the keys of :data:`aidw.report.STATS_GROUPINGS`,
 #: which is also the renderer's lookup, so the two cannot spell a grouping differently.
@@ -1821,6 +1846,23 @@ def _runs_refuse_repo(action: str, run_id: Optional[str]) -> None:
     raise typer.Exit(EXIT_USAGE)
 
 
+def _runs_reason_selection(reason: Optional[str]) -> Optional[str]:
+    """Validate `failures`'s `--reason` against the closed vocabulary (Z109(4)).
+
+    Checked here, in the body, rather than by a Typer ``Choice``: `--reason` is declared on
+    the shared `runs` command, so a parse-time constraint would fail bare `runs`, `list`,
+    `show`, `resume`, `summary`, `stats` and `sync` before the action branch runs (the same
+    reason `_runs_stats_selection` exists). An unknown value is §14's usage error (exit 2)
+    naming the expected set — never a silent empty result, which would read as "nothing
+    failed" (Z105(iv)).
+    """
+    if reason is None or reason in REASONS:
+        return reason
+    expected = " | ".join(RUNS_FAILURE_REASONS)
+    typer.echo(f"invalid --reason: {reason} (expected {expected})", err=True)
+    raise typer.Exit(EXIT_USAGE)
+
+
 def _runs_stats_selection(by: Optional[str], metric: str) -> str:
     """Validate `stats`'s two presentation selectors, returning the grouping (Z107(a)).
 
@@ -1868,32 +1910,42 @@ def _view_connection(base: Path) -> sqlite3.Connection:
     write path — it replaces a corrupt file whole — and must not run under a peer's sync
     lock, nor on a plain read (§7.1, Z105(a)). A DB that cannot be opened at all is the one
     condition §9 exits 1 for.
+
+    The lazy sync runs under :func:`aidw.observability.read_guard` for that same §9 rule:
+    a cache whose tables and version are current but which lost a column cannot be repaired
+    by ``open_db`` (its ``CREATE TABLE IF NOT EXISTS`` adds back a *missing table*, never a
+    renamed column) and cannot be inserted into either, so the sync itself raises a raw
+    ``sqlite3.Error``. §9 allows exactly one form there — the DB cannot be read, so exit 1
+    with a message naming the file — and never a traceback (Z108(b)); the guard turns the
+    sync's residue into the same :class:`IndexUnavailable` the read-only open raises.
     """
     lagging = False
     try:
-        if observability.is_stale(base):
-            # The module constant is read at call time so a test can bound the wait; the
-            # production value is the one §4/Z93(d) fixes.
-            result = observability.sync(
-                base, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
-            )
-            if result.unreadable:
-                typer.echo(
-                    f"note: {result.unreadable} run(s) could not be read and are left "
-                    "out of the index",
-                    err=True,
+        with observability.read_guard(base):
+            if observability.is_stale(base):
+                # The module constant is read at call time so a test can bound the wait; the
+                # production value is the one §4/Z93(d) fixes.
+                result = observability.sync(
+                    base, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
                 )
+                if result.unreadable:
+                    typer.echo(
+                        f"note: {result.unreadable} run(s) could not be read and are left "
+                        "out of the index",
+                        err=True,
+                    )
     except observability.SyncLockTimeout:
         # A peer is mid-sync: the designed reader path is to read the WAL snapshot, not to
         # rebuild behind a lock this process does not hold (§9, Z107(e)). The note is
         # printed only once the read actually succeeds, so it never promises numbers that
         # do not exist.
         lagging = True
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
     try:
         conn = observability.open_db_readonly(base)
     except observability.IndexUnavailable as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(EXIT_STAGE_FAILURE)
+        _exit_unreadable(error)
     if lagging:
         typer.echo(
             "note: another sync holds the index lock; showing the last synced numbers, "
@@ -1903,11 +1955,86 @@ def _view_connection(base: Path) -> sqlite3.Connection:
     return conn
 
 
+def _refresh_index(base: Path) -> None:
+    """Best-effort lazy sync before `list`/`show` read ``state.json`` (Z109(6), §9).
+
+    Z107(d) extends §4.1's lazy sync to the two ``state.json`` readers so the index stays
+    fresh for the views that need it, but it must never make them *depend* on it: their
+    source is the tree (:func:`aidw.state.list_runs`/`find_run`), so a peer holding the sync
+    lock is simply skipped and an unusable cache heals through :func:`aidw.observability.open_db`'s
+    whole-file replacement instead of failing the command. AC-5 is the point — deleting the
+    DB reproduces identical output — and the delete-safe-cache property is what makes a
+    swallowed index failure acceptable here and a refusal (§9's exit 1) wrong.
+
+    Neither note :func:`_view_connection` prints applies: "showing the last synced numbers"
+    would be false for a command that shows none, and "left out of the index" is not why a
+    damaged run is missing from a ``list_runs`` walk. So a best-effort sync stays silent.
+
+    :func:`aidw.observability.read_guard` is what makes "best-effort" true for a *damaged*
+    index as well: a cache whose tables are present and versioned but broken one level down
+    (a dropped column, a missing table) is one ``_sync`` insert away from a raw
+    ``sqlite3.Error``, and a raw error here would be a traceback out of the two commands that
+    never needed the index (AC-5). The guard turns it into the :class:`IndexUnavailable`
+    swallowed below — the same refusal the index-backed views exit 1 for — while keeping
+    ``sqlite3`` out of this module's imports (Z108(b)) and letting
+    ``sqlite3.ProgrammingError``, a code defect, keep its traceback.
+    """
+    try:
+        if observability.is_stale(base):
+            with observability.read_guard(base):
+                observability.sync(
+                    base, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
+                )
+    except (observability.IndexUnavailable, observability.SyncLockTimeout, OSError):
+        return
+
+
+def _run_row(item: state_mod.RunState, state_root: Path) -> dict[str, Any]:
+    """One ``--json`` run row — ``list``'s objects and ``show``'s top level (Z109(7)).
+
+    Exactly §6.2's five fields. The two null rules are the text form's own, so a script and
+    a reader see one answer: ``reason`` is ``null`` exactly when the text row is a bare
+    outcome (§3.3 — ``succeeded``/``running`` carry no reason), and ``branch`` is ``null``
+    where the text prints ``-``, because an absent branch must stay distinguishable from one
+    literally named ``-`` (Z109's sub-seam (i)).
+    """
+    outcome = _run_outcome(item, state_root)
+    return {
+        "run_id": item.run_id,
+        "workflow": item.workflow,
+        "outcome": outcome.outcome,
+        "reason": outcome.reason,
+        "branch": item.git.get("branch") or None,
+    }
+
+
+def _recovered_stage(
+    run_directory: Path, stage: state_mod.StageRecord
+) -> state_mod.StageRecord:
+    """``stage`` with ``tool_seconds``/``tool_breakdown`` recovered from its Pi log (AC-5).
+
+    A record written before these fields existed still has Pi's per-call ``durationMs`` in
+    its stage log, so the split is recovered rather than hidden. Display-only: the returned
+    record lives in memory and ``state.json`` is left untouched by a read command (AC-5).
+    ``show``'s text loop and its ``--json`` stages both render *this* result, which is what
+    makes the two forms agree on a pre-recovery record (Z109(8)) — and the log is parsed once
+    per stage, for the total and the per-tool split together.
+    """
+    if (stage.tool_seconds is None or not stage.tool_breakdown) and stage.log:
+        recovered = pi_mod.tool_breakdown_from_log(run_directory / stage.log)
+        if recovered:
+            if stage.tool_seconds is None:
+                stage = dataclasses.replace(
+                    stage, tool_seconds=round(sum(recovered.values()), 3)
+                )
+            if not stage.tool_breakdown:
+                stage = dataclasses.replace(stage, tool_breakdown=recovered)
+    return stage
+
+
 @_command()
 def runs(
-    action: str = typer.Argument(
-        "list", help="list | show | resume | summary | stats"
-    ),
+    action: str = typer.Argument("list", help=" | ".join(RUNS_ACTIONS)),
     run_id: Optional[str] = typer.Argument(None, help="Run id for `show`/`resume`."),
     by: Optional[str] = typer.Option(
         None,
@@ -1920,16 +2047,32 @@ def runs(
         help=f"`stats` columns: {' | '.join(RUNS_STATS_METRICS)}.",
     ),
     since: Optional[str] = typer.Option(
-        None, "--since", help="`stats`: inclusive UTC start date (YYYY-MM-DD)."
+        None,
+        "--since",
+        help="`stats`/`failures`: inclusive UTC start date (YYYY-MM-DD).",
     ),
     until: Optional[str] = typer.Option(
-        None, "--until", help="`stats`: inclusive UTC end date (YYYY-MM-DD)."
+        None,
+        "--until",
+        help="`stats`/`failures`: inclusive UTC end date (YYYY-MM-DD).",
+    ),
+    reason: Optional[str] = typer.Option(
+        None,
+        "--reason",
+        help=f"`failures`: one taxonomy reason ({' | '.join(RUNS_FAILURE_REASONS)}).",
+    ),
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="`sync`: rescan every run, not only the ones changed since the last sync.",
     ),
     repo_slug: Optional[str] = typer.Option(
         None, "--repo", help="`stats`: select one repo slug (not a path)."
     ),
     json_output: bool = typer.Option(
-        False, "--json", help="`stats`: emit one JSON object instead of text."
+        False,
+        "--json",
+        help="`stats`/`failures`/`list`/`show`: emit one JSON object instead of text.",
     ),
 ) -> None:
     """List, inspect, resume, or aggregate workflow runs.
@@ -1940,14 +2083,19 @@ def runs(
     task — ``...-03-E4.1-prompt`` and ``...-03-E4.1-implement`` — are distinguishable
     without opening each ``state.json``.
 
-    ``summary`` renders today's picture and ``stats`` the by-model/by-day/by-workflow
-    aggregations of docs/specs/run-observability.md §6.2/§7 — both from the derived index,
-    synced lazily first when it is missing or stale (§4.1, Z107(d)). `stats`'s options are
-    declared here on the shared command (the `gate` precedent) and checked per action in
-    the body, so bare ``runs`` and the other actions parse unchanged (Z107(a)).
+    ``summary`` renders today's picture, ``stats`` the by-model/by-day/by-workflow
+    aggregations and ``failures`` the reason-carrying runs with their failing stage or gate
+    — all three from the derived index, synced lazily first when it is missing or stale
+    (§4.1, §6.2, Z107(d), Z109(1)) — and ``sync`` rebuilds that index and reports what it
+    did (Z109(5)). ``list``/``show`` keep reading ``state.json`` and render it as text or as
+    one ``--json`` object (Z109(7)/(8)); their lazy sync is best-effort, so a damaged or
+    locked cache cannot break them (AC-5, Z109(6)). The shared options are declared here (the
+    `gate` precedent) and checked per action in the body, so bare ``runs`` and the other
+    actions parse unchanged (Z107(a), Z108(e)).
     """
     repo, _aidt, workspace = _roots()
     runs_root = workspace.state_root / "runs"
+    base = workspace.state_root.parent
 
     # Z107(b): `--repo` on this command is `stats`'s slug filter (a redeclaration of the
     # global spelling, like `exec`'s `--retry-transient`). Every other action still leaves
@@ -1957,8 +2105,20 @@ def runs(
     if repo_slug is not None and action != "stats":
         _runs_refuse_repo(action, run_id)
 
+    if action in RUNS_STATE_ACTIONS:
+        _refresh_index(base)
+
     if action == "list":
         states = state_mod.list_runs(runs_root)
+        if json_output:
+            # Z109(7): one keyed object in `list_runs` order; an empty root is still the
+            # object, never the text line.
+            typer.echo(
+                json.dumps(
+                    {"runs": [_run_row(item, workspace.state_root) for item in states]}
+                )
+            )
+            return
         if not states:
             typer.echo("no runs")
             return
@@ -1978,25 +2138,42 @@ def runs(
         if loaded is None:
             typer.echo(f"unknown run: {run_id}", err=True)
             raise typer.Exit(EXIT_USAGE)
+        run_directory = state_mod.run_dir(runs_root, loaded.run_id)
+        # A run recorded before the tool-timing fields existed still has Pi's per-call
+        # ``durationMs`` in its stage log, so the split is recovered rather than hidden —
+        # once, for both forms, so `--json` carries exactly the values the text shows
+        # (Z109(8), AC-5).
+        stages = [_recovered_stage(run_directory, stage) for stage in loaded.stages]
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        **_run_row(loaded, workspace.state_root),
+                        "stages": [dataclasses.asdict(stage) for stage in stages],
+                        "gates": [
+                            {
+                                "name": gate.name,
+                                "decision": gate.decision,
+                                "mechanism": gate.mechanism,
+                            }
+                            for gate in loaded.gates
+                        ],
+                        # `gate list --json`'s own `dataclasses.asdict` (Z109 sub-seam
+                        # (ii)): one recorded outcome cannot be described two ways, and
+                        # `exit_code` is carried even though the text omits it.
+                        "gate_outcomes": [
+                            dataclasses.asdict(record)
+                            for record in loaded.gate_outcomes
+                        ],
+                    }
+                )
+            )
+            return
         typer.echo(f"run:      {loaded.run_id}")
         typer.echo(f"workflow: {loaded.workflow}")
         typer.echo(f"status:   {outcome_line(_run_outcome(loaded, workspace.state_root))}")
         typer.echo(f"branch:   {loaded.git.get('branch') or '-'}")
-        run_directory = state_mod.run_dir(runs_root, loaded.run_id)
-        for stage in loaded.stages:
-            # A run recorded before these fields existed still has Pi's per-call
-            # ``durationMs`` in its stage log, so recover the split rather than hiding
-            # it. Display-only: ``state.json`` is left untouched by a read command. The
-            # log is parsed once and both the total and the per-tool split come from it.
-            if (stage.tool_seconds is None or not stage.tool_breakdown) and stage.log:
-                recovered = pi_mod.tool_breakdown_from_log(run_directory / stage.log)
-                if recovered:
-                    if stage.tool_seconds is None:
-                        stage = dataclasses.replace(
-                            stage, tool_seconds=round(sum(recovered.values()), 3)
-                        )
-                    if not stage.tool_breakdown:
-                        stage = dataclasses.replace(stage, tool_breakdown=recovered)
+        for stage in stages:
             detail = f"{stage.status} ({stage.agent}, {stage.model})"
             if stage.duration_seconds is not None:
                 detail += f", {stage.duration_seconds:g}s"
@@ -2036,11 +2213,23 @@ def runs(
         )
         raise typer.Exit(EXIT_USAGE)
 
+    if action == "sync":
+        if json_output:
+            # Z109(5): §6.2's synopsis gives `sync` no `--json`, and the counts line is the
+            # whole report. Refusing beats silently ignoring a flag a script may rely on
+            # (the `summary` precedent, Z107(h)).
+            typer.echo(
+                "`runs sync` is text-only; it reports its counts on one line", err=True
+            )
+            raise typer.Exit(EXIT_USAGE)
+        _print_sync(base, full=full)
+        return
+
     if action in RUNS_VIEW_ACTIONS:
         if action == "summary":
-            # Z107(h): `summary` is text-only in OB3; `--json` is `stats`'s (and, in
-            # OB3.2, `failures`/`list`/`show`'s). Refusing beats silently ignoring a
-            # flag a script might be relying on.
+            # Z107(h): `summary` is text-only; `--json` is `stats`'s, and (OB3.2)
+            # `failures`/`list`/`show`'s. Refusing beats silently ignoring a flag a script
+            # might be relying on.
             if json_output:
                 typer.echo(
                     "`runs summary` is text-only; use `runs stats --json` for a JSON "
@@ -2048,12 +2237,22 @@ def runs(
                     err=True,
                 )
                 raise typer.Exit(EXIT_USAGE)
-            _print_summary(workspace.state_root.parent)
+            _print_summary(base)
+            return
+
+        if action == "failures":
+            _print_failures(
+                base,
+                reason=_runs_reason_selection(reason),
+                since=since,
+                until=until,
+                json_output=json_output,
+            )
             return
 
         grouping = _runs_stats_selection(by, metric)
         _print_stats(
-            workspace.state_root.parent,
+            base,
             by=grouping,
             metric=metric,
             since=since,
@@ -2064,8 +2263,7 @@ def runs(
         return
 
     typer.echo(
-        f"unknown action: {action} (expected list | show | resume | summary | stats)",
-        err=True,
+        f"unknown action: {action} (expected {' | '.join(RUNS_ACTIONS)})", err=True
     )
     raise typer.Exit(EXIT_USAGE)
 
@@ -2146,6 +2344,90 @@ def _print_stats(
         _exit_unreadable(error)
     finally:
         conn.close()
+
+
+def _print_failures(
+    base: Path,
+    *,
+    reason: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+    json_output: bool,
+) -> None:
+    """`aidw runs failures`: the reason groups as text, or the **filtered** view as JSON.
+
+    The query is :func:`aidw.observability.failures` itself — §7.1's single query path — so
+    the reason-carrying predicate (`failed`/`blocked`/`aborted`/`interrupted`, never
+    ``running``) and the inclusive UTC day bounds are the shipped ones and this command
+    never re-queries the tables (Z109(1), AC-3).
+
+    ``--json`` emits the **filtered** view's :meth:`FailuresView.to_dict` whole (Z109(3)):
+    ``--reason``/``--since``/``--until`` select *rows* here, not the rendering, so unlike
+    ``stats``'s presentation selectors they are applied to the JSON too, and an empty result
+    is still the dict (``{"groups": []}``), never prose.
+
+    The text form's two empty cases are distinguishable (§6.2, Z109(2)): zero indexed runs is
+    Z107(g)'s literal ``no runs``, printed here from :func:`aidw.observability.run_count`
+    (never from an empty group list), while a root whose runs carry no matching failure
+    renders :func:`aidw.report.failures_lines`'s ``no failures``.
+    """
+    conn = _view_connection(base)
+    try:
+        with observability.read_guard(base):
+            try:
+                view = observability.failures(
+                    conn, reason=reason, since=since, until=until
+                )
+            except ValueError as error:
+                # A malformed `--since`/`--until` is the query's own refusal — §14's usage
+                # error, never a traceback (Z108(e)).
+                typer.echo(str(error), err=True)
+                raise typer.Exit(EXIT_USAGE)
+            if json_output:
+                typer.echo(json.dumps(view.to_dict()))
+                return
+            if observability.run_count(conn) == 0:
+                typer.echo("no runs")
+                return
+            for line in report.failures_lines(view):
+                typer.echo(line)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
+    finally:
+        conn.close()
+
+
+def _print_sync(base: Path, *, full: bool) -> None:
+    """`aidw runs sync`: rebuild the index and report what it did (§6.2, AC-9, Z109(5)).
+
+    One stdout line carries :class:`SyncResult`'s five counts — the reason OB2.1 returned the
+    result instead of printing it (Z93(c)) — and the exit stays **0** even when a run was
+    unreadable: §9's note names that count on stderr, because one damaged directory must not
+    turn every explicit sync into a failure.
+
+    ``SyncLockTimeout`` is the one **exit 1**, and its message names the peer-held lock. A
+    view falls back to the numbers it already has (§9, Z107(e)); an explicit sync may not,
+    because publishing the rebuild is its whole job — a stale read here would report work
+    that was never done (Z109(5)).
+    """
+    try:
+        result = observability.sync(
+            base, full=full, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
+        )
+    except observability.SyncLockTimeout as error:
+        typer.echo(f"`runs sync` could not take the index lock: {error}", err=True)
+        raise typer.Exit(EXIT_STAGE_FAILURE)
+    if result.unreadable:
+        typer.echo(
+            f"note: {result.unreadable} run(s) could not be read and are left out of the "
+            "index",
+            err=True,
+        )
+    typer.echo(
+        f"synced={result.synced} skipped={result.skipped} "
+        f"unreadable={result.unreadable} removed_runs={result.removed_runs} "
+        f"removed_repos={result.removed_repos}"
+    )
 
 
 @_command(
