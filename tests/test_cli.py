@@ -4271,44 +4271,55 @@ def test_a_view_exits_one_when_an_index_table_is_missing(
     assert "Traceback" not in result.stderr
 
 
-def test_a_view_read_that_fails_mid_render_exits_one_instead_of_a_traceback(
+def test_a_view_refuses_a_drifted_cache_while_a_peer_holds_the_sync_lock(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Review follow-ups #295/#296: an error only the query can hit is still §9's refusal.
+    """§9/Z107(e) with Z111: drift is *healed* by the lazy sync, refused when it cannot run.
 
-    The probe validates the read contract at object level — every §5 table present and the
-    current index schema — so a cache that keeps both but lost a *column* (a hand edit, a
-    truncation ``PRAGMA quick_check`` still calls ``ok``) opens cleanly and fails inside the
-    renderer. ``read_guard`` carries that residue to the same §9 refusal the probe's own
-    failures get: one stderr line naming the file, exit 1, never a traceback, and the
-    SQLite cause kept so a genuine query bug stays diagnosable.
+    Z111 turned a renamed column into a recognised rebuild trigger, so a view repairs the
+    cache whenever it can take the sync lock (its sibling below). Behind a peer's lock it
+    cannot, and the read-only open must still give §9's one form — one stderr line naming
+    the file and the drift, exit 1, never a traceback — which is the residue
+    ``read_guard`` and this probe exist for. Review follow-ups #295/#296 are the reason the
+    probe checks the full read contract rather than one table.
     """
     base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
     assert _invoke(alpha, "stats", "--by", "model").exit_code == 0
-    past = time.time() - 3600
-    for path in base.glob("*/runs/*/state.json"):
-        os.utime(path, (past, past))
-    assert obs.is_stale(base) is False  # fresh stamp: no lazy sync repairs the file
     conn = sqlite3.connect(obs.db_path(base))
     try:
-        # RENAME rather than DROP: available since SQLite 3.25, and the query's
-        # ``no such column: r.cost_usd`` is the same either way.
+        # RENAME rather than DROP: available since SQLite 3.25, and the drift the probe
+        # names is the same either way.
         conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
         conn.commit()
     finally:
         conn.close()
+    assert obs.is_stale(base) is True  # drift is rebuild-due, so the lazy sync is due too
 
-    for args in (
-        ("summary",),
-        ("stats", "--by", "model"),
-        ("stats", "--by", "model", "--json"),
-    ):
-        result = _invoke(alpha, *args)
-        assert result.exit_code == EXIT_STAGE_FAILURE, (args, result.output)
-        assert result.stdout == "", args
-        assert str(obs.db_path(base)) in result.stderr, args
-        assert "no such column" in result.stderr, args
-        assert "Traceback" not in result.stderr, args
+    monkeypatch.setattr(obs, "SYNC_LOCK_TIMEOUT_SECONDS", 0.05)
+    fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for args in (
+            ("summary",),
+            ("stats", "--by", "model"),
+            ("stats", "--by", "model", "--json"),
+            ("failures",),
+        ):
+            result = _invoke(alpha, *args)
+            assert result.exit_code == EXIT_STAGE_FAILURE, (args, result.output)
+            assert result.stdout == "", args
+            assert str(obs.db_path(base)) in result.stderr, args
+            assert "missing column(s): cost_usd" in result.stderr, args
+            assert "Traceback" not in result.stderr, args
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # The peer's lock was the only thing standing between the view and the repair: gone, the
+    # same command rebuilds the cache whole and answers.
+    healed = _invoke(alpha, "stats", "--by", "model")
+    assert healed.exit_code == 0, healed.output
+    assert healed.stderr == ""
 
 
 def test_stats_json_also_rebuilds_a_fresh_v1_index(
@@ -5117,20 +5128,31 @@ def test_runs_sync_exits_one_when_a_peer_holds_the_lock(
     assert not obs.db_path(base).exists()  # nothing was rebuilt behind the peer's lock
 
 
-def test_runs_sync_refuses_a_cache_the_rebuild_cannot_repair(
+def _renamed_column_is_gone(base: Path) -> bool:
+    """The repaired index carries ``runs.cost_usd`` and no trace of the hand rename."""
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(runs)")]
+    finally:
+        conn.close()
+    return "cost_usd" in columns and "cost_usd_moved" not in columns
+
+
+def test_runs_sync_rebuilds_a_cache_whose_column_was_renamed(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """§9/Z108(b): the explicit rebuild refuses a cache it cannot heal — never a traceback.
+    """§9/Z111: `runs sync` — the operator's recovery path — heals a drifted cache.
 
-    The `sync` counterpart of
-    :func:`test_an_index_backed_view_refuses_a_cache_the_lazy_sync_cannot_repair`:
-    `runs sync` is the recovery path an operator runs precisely when the cache is
-    suspect, so a renamed-column cache (current tables and version, one column lost —
-    beyond ``open_db``'s whole-file replacement) must reach the operator as the same
-    exit-1 refusal naming ``observability.db``, with and without ``--full``.
+    Before Z111 the write path could not see this damage: the tables and
+    ``meta.schema_version`` were current, so ``CREATE TABLE IF NOT EXISTS`` was a no-op and
+    the rebuild died on ``table runs has no column named cost_usd`` — leaving `rm
+    observability.db` as the only exit. The column set is now checked on open against the
+    same source the DDL and every INSERT derive from, so the delete-safe whole-file
+    replacement a corrupt file gets applies here too, with and without ``--full``.
     """
     base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
-    assert _invoke(alpha, "summary").exit_code == 0
+    before = _invoke(alpha, "summary")
+    assert before.exit_code == 0
 
     conn = sqlite3.connect(obs.db_path(base))
     try:
@@ -5140,14 +5162,20 @@ def test_runs_sync_refuses_a_cache_the_rebuild_cannot_repair(
         conn.close()
     for path in base.glob("*/runs/*/state.json"):
         os.utime(path, (time.time(), time.time()))
-    assert obs.is_stale(base) is True  # the rebuild is due and cannot repair the cache
+    assert obs.is_stale(base) is True  # the rebuild is due, and now it can repair the cache
 
     for argv in (("sync",), ("sync", "--full")):
         result = _invoke(alpha, *argv)
-        assert result.exit_code == EXIT_STAGE_FAILURE, (argv, result.output)
-        assert result.stdout == "", argv
-        assert str(obs.db_path(base)) in result.stderr, argv
-        assert "Traceback" not in result.stderr, argv
+        assert result.exit_code == 0, (argv, result.output)
+        assert result.stdout.startswith("synced="), (argv, result.output)
+        assert "unreadable=0" in result.stdout, (argv, result.output)
+        assert result.stderr == "", argv
+        assert _renamed_column_is_gone(base), (argv, result.output)
+
+    # The repaired index answers with the numbers the pre-damage one printed.
+    healed = _invoke(alpha, "summary")
+    assert healed.exit_code == 0, healed.output
+    assert healed.stdout == before.stdout
 
 
 def test_runs_list_json_is_the_pinned_row_shape(tmp_path: Path, monkeypatch) -> None:
@@ -5780,20 +5808,21 @@ def test_failures_lines_is_pure_and_performs_no_io(monkeypatch) -> None:
     assert view.groups is before
 
 
-def test_an_index_backed_view_refuses_a_cache_the_lazy_sync_cannot_repair(
+def test_an_index_backed_view_heals_a_cache_whose_column_was_renamed(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """§9/Z108(b): a sync that cannot heal the cache is exit 1, never a traceback.
+    """§9/Z111: the lazy sync repairs a drifted cache instead of exiting 1 until a `rm`.
 
-    A cache whose tables and version are current but which lost a *column* is beyond
-    ``open_db``'s whole-file replacement (``CREATE TABLE IF NOT EXISTS`` restores a missing
-    table, never a renamed column). With the records newer than the stamp the lazy sync is
-    due and raises a raw ``sqlite3.Error`` inside ``sync`` — the one shape §9 still owes the
-    same refusal the read-only open gives. `failures` inherits it as an index-backed view;
-    `list`/`show` render the tree regardless (Z109(6)).
+    This is 10-OB3.2's integration-guide C10 damage, re-baselined: renaming
+    ``runs.cost_usd`` used to be invisible to every probe (tables and
+    ``meta.schema_version`` current) and unhealable by ``open_db``, so every index-backed
+    view exited 1 naming the file until a human deleted it. Z111 adds the column set to
+    what the open validates, so §4's delete-safe rule applies to this damage as it does to
+    a corrupt file: the view rebuilds whole and prints the numbers it printed before.
     """
     base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
-    assert _invoke(alpha, "summary").exit_code == 0
+    before = _invoke(alpha, "summary")
+    assert before.exit_code == 0
 
     conn = sqlite3.connect(obs.db_path(base))
     try:
@@ -5803,15 +5832,17 @@ def test_an_index_backed_view_refuses_a_cache_the_lazy_sync_cannot_repair(
         conn.close()
     for path in base.glob("*/runs/*/state.json"):
         os.utime(path, (time.time(), time.time()))
-    assert obs.is_stale(base) is True  # the lazy sync is due and cannot repair the cache
+    assert obs.is_stale(base) is True  # drift is rebuild-due; the repair is now possible
 
     for argv in (("summary",), ("stats", "--by", "model"), ("failures",)):
         result = _invoke(alpha, *argv)
-        assert result.exit_code == EXIT_STAGE_FAILURE, (argv, result.output)
-        assert result.stdout == "", argv
-        assert str(obs.db_path(base)) in result.stderr, argv
-        assert "Traceback" not in result.stderr, argv
+        assert result.exit_code == 0, (argv, result.output)
+        assert result.stderr == "", argv
+        assert _renamed_column_is_gone(base), (argv, result.output)
+
+    healed = _invoke(alpha, "summary")
+    assert healed.stdout == before.stdout  # same numbers as before the damage
 
     listed = _invoke(alpha, "list")
     assert listed.exit_code == 0, listed.output
-    assert "Traceback" not in listed.stderr
+    assert listed.stderr == ""

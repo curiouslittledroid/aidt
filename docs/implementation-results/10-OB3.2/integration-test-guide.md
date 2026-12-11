@@ -13,12 +13,20 @@ actions (`failures`, `sync`), machine-readable `--json` output on the existing `
 `show` actions, the new pure text renderer `aidw/report.py:failures_lines`, and the lazy
 sync that now runs before `failures`/`list`/`show`. It also walks the two one-line status
 repairs in `docs/specs/07-quality.md` and `docs/specs/run-observability.md` and the
-repository's own configured verification gates. It is a **hand-run procedure**: nothing in
-this document has been executed by the toolkit. Every command below is quoted from the
-changed files, the build results or the task prompt; the two rows the build results mark
-`unverified` (build, lint) stay unverified here and are called out where they belong. The
-scenarios are grouped by surface kind: repository tooling and documents, then custom CLI
-commands. This change touches **no browser UI and no external/cloud surface**, so those two
+repository's own configured verification gates. It is a **hand-run procedure**: every command
+below is quoted from the changed files, the build results or the task prompt, and the two rows
+the build results mark `unverified` (build, lint) stay unverified here and are called out
+where they belong.
+
+**Hand-run on branch `10-OB3.2`.** The procedure was executed end to end and three scenarios
+needed correcting as a result: C5 never exported `AIDW_STATE_DIR` into its lock script and
+never made the resync due before the lock-held view, C9 inherited C8's damaged run directory,
+and C10 described a renamed index column as permanently unhealable — which was true of the
+code as shipped and is not after §17 **Z111** (recorded with that fix: the drift is now a
+recognised whole-file rebuild trigger, so the guide's own recovery advice, `runs sync`, is
+true as written). The scenarios' expected results below are the post-Z111 ones. The two rows
+the build results mark `unverified` (build, lint) were not run here either. The scenarios are
+grouped by surface kind: repository tooling and documents, then custom CLI commands. This change touches **no browser UI and no external/cloud surface**, so those two
 groups carry no scenarios and are stated as empty in §2.3/§2.4.
 
 Every `aidw` command below assumes the repository root as the working directory and the
@@ -316,7 +324,13 @@ temporarily holds the run lock via `aidw.lock.acquire`, exactly as
 **Command(s) or steps.**
 
 ```bash
-AIDW_STATE_DIR=/tmp/ob32-it/state uv run --frozen python - <<'PY'
+export AIDW_STATE_DIR=/tmp/ob32-it/state
+# Make the lazy sync due *before* the lock is taken: the index already classifies this run
+# as `interrupted` from C2, and the mtime rule would otherwise skip the re-probe that sees
+# the live lock.
+touch /tmp/ob32-it/state/alpha/runs/*/state.json
+
+uv run --frozen python - <<'PY'
 import subprocess
 from pathlib import Path
 
@@ -333,20 +347,27 @@ with lock.acquire(state_root, repo):
     )
 PY
 touch /tmp/ob32-it/state/alpha/runs/*/state.json
-AIDW_STATE_DIR=/tmp/ob32-it/state uv run --frozen aidw --repo /tmp/ob32-it/alpha runs failures
+uv run --frozen aidw --repo /tmp/ob32-it/alpha runs failures
 ```
+
+`AIDW_STATE_DIR` must be **exported**, not prefixed onto the `python` line alone: the heredoc
+resolves the state root itself, and an inline assignment reaches the interpreter's environment
+only for that one command — the `subprocess.run` inside it would inherit nothing and read the
+repository's default state root instead (printing `no runs`).
 
 **Expected observable result.** While the lock is held, the seeded `running` record is active
 and therefore absent: the output has the `aborted` and `gate-red` groups only, and no
 `running` or `interrupted` group. After the lock is released, the run's `state.json` mtime is
-bumped past the stored sync stamp (the `touch`), the next command resyncs, and the same run
-now appears under `interrupted: 1` as `interrupted (interrupted)`.
+bumped past the stored sync stamp (the second `touch`), the next command resyncs, and the same
+run now appears under `interrupted: 1` as `interrupted (interrupted)`.
 
 **How to tell pass from fail.** Fail if the lock-held run lists as `running` inside
 `failures`, if it appears under any reason while the lock is held, or if it never appears as
-`interrupted` after the lock is released and the `touch`. (A missing second appearance
-usually means the `touch` did not land — re-check the run's `state.json` mtime against the
-index's `meta.last_sync_at`.)
+`interrupted` after the lock is released and the `touch`. (A missing *first* appearance is the
+pre-`touch` trap: `meta.last_sync_at` is newer than every `state.json`, so the lazy sync skips
+the run and the index keeps C2's `interrupted` row — an earlier scenario, not a lock, decided
+it. A missing *second* appearance usually means the `touch` did not land: re-check the run's
+`state.json` mtime against the index's `meta.last_sync_at`.)
 
 **Cost, permission or destructive warning.** The lock-held subprocess blocks until it
 finishes; it takes the exclusive non-blocking run lock, so a concurrent real run of the same
@@ -458,12 +479,17 @@ index is delete-safe. Do not create the damaged directory inside a real state ro
 
 #### Scenario C9 — Lazy sync: deleting the index reproduces identical output (AC-5)
 
-**Prerequisites.** The mixed tree from C0 with an index built by any earlier scenario.
+**Prerequisites.** The mixed tree from C0 with an index built by any earlier scenario, and
+C8's damaged run directory removed (the first step below).
 
 **Command(s) or steps.**
 
 ```bash
 export AIDW_STATE_DIR=/tmp/ob32-it/state
+# C8 left a deliberately unreadable run directory behind. Remove it first: `show` on it is
+# exit 1 by design, and a rebuild that must read it prints C8's unreadable note on stderr —
+# neither belongs in a reproduction check.
+rm -rf /tmp/ob32-it/state/alpha/runs/20261130T000000Z-10-OB3.2-damaged-implement
 RUN=$(ls /tmp/ob32-it/state/alpha/runs | head -1)
 
 # 1. Capture the three surfaces and the state.json digests.
@@ -501,18 +527,23 @@ you point `AIDW_STATE_DIR` somewhere you care about — don't.
 
 #### Scenario C10 — An unusable index never fails `list`/`show` (AC-6)
 
+Since §17 **Z111** (this guide's own hand run found the hole it closes), a renamed column in
+the derived index is a *recognised* rebuild trigger rather than an unhealable state, so the
+scenario has two halves: the views keep rendering `state.json` regardless (AC-6), and the
+drifted cache is **repaired** by the lazy sync — while a peer holding the sync lock, which is
+the one case the repair cannot run in, still gets §9's refusal.
+
 **Prerequisites.** The mixed tree from C0 with a built index, plus a way to damage that index.
-The steps use the `sqlite3` CLI, whose presence on the target machine is **unconfirmed** here;
-the Python form below performs the identical `ALTER TABLE` without it.
+The steps use the `sqlite3` CLI, **confirmed present** on the recorded machine (3.54.0); the
+Python form below performs the identical `ALTER TABLE` for a machine without it.
 
 **Command(s) or steps.**
 
 ```bash
 export AIDW_STATE_DIR=/tmp/ob32-it/state
 
-# Damage the cache where the read-only open would refuse it: rename a column so that
-# `open_db`'s whole-file replacement (CREATE TABLE IF NOT EXISTS) cannot heal it, and make
-# the lazy sync due by bumping the records past the stored sync stamp.
+# Damage the derived cache: rename a column, so the file's tables and its
+# meta.schema_version both stay current and only the column set is wrong.
 sqlite3 /tmp/ob32-it/state/observability.db \
   'ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved;'
 touch /tmp/ob32-it/state/alpha/runs/*/state.json
@@ -520,6 +551,7 @@ touch /tmp/ob32-it/state/alpha/runs/*/state.json
 uv run --frozen aidw --repo /tmp/ob32-it/alpha runs list
 uv run --frozen aidw --repo /tmp/ob32-it/alpha runs show "$(ls /tmp/ob32-it/state/alpha/runs | head -1)"
 uv run --frozen aidw --repo /tmp/ob32-it/alpha runs failures
+sqlite3 /tmp/ob32-it/state/observability.db 'PRAGMA table_info(runs);' | cut -d'|' -f2 | tr '\n' ' '
 ```
 
 If `sqlite3` is unavailable, the same damage from Python:
@@ -534,18 +566,62 @@ conn.close()
 PY
 ```
 
-**Expected observable result.** `list` and `show` still print their normal text, exit 0, and
-print nothing on stderr — their source is `state.json`, not the index, so the best-effort
-lazy sync swallows the damaged cache (the renamed column is why it cannot be healed:
-`open_db`'s `CREATE TABLE IF NOT EXISTS` restores a missing table, never a renamed column).
-`failures` is index-backed and refuses: exit 1 with a one-line message naming
-`/tmp/ob32-it/state/observability.db` on stderr, and no traceback anywhere.
+**Expected observable result.** All three commands print their normal text and exit 0, with
+nothing on stderr. `list` and `show` print it because their source is `state.json`, never the
+index (AC-6); `failures` prints it because its lazy sync **heals** the drifted cache — the
+column set is checked on open against the DDL's own column source, the whole file is replaced
+and rebuilt, and the second read answers with the numbers of the pre-damage view. The last
+line proves the repair: the `runs` column list again carries `cost_usd` and no
+`cost_usd_moved`.
 
-**How to tell pass from fail.** Fail if `list`/`show` exit non-zero or emit a `Traceback`
-(`sqlite3.ProgrammingError` is a code defect and is deliberately not swallowed, but the
-`sqlite3.OperationalError` from the renamed column must be), or if `failures` exits 0 with a
-stale read instead of exit 1. Recovery afterwards: `rm /tmp/ob32-it/state/observability.db*`
-and run any view again, or `runs sync`.
+The refusal §9 still owes is the case where the repair cannot run — a peer holding the sync
+lock. That half is checked against the primitive the CLI uses, in-process, so it needs no
+30 s `SYNC_LOCK_TIMEOUT_SECONDS` wait:
+
+```bash
+export AIDW_STATE_DIR=/tmp/ob32-it/state
+sqlite3 /tmp/ob32-it/state/observability.db \
+  'ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved;'
+uv run --frozen python - <<'PY'
+import fcntl
+import os
+from pathlib import Path
+
+from aidw import observability as obs
+
+base = Path("/tmp/ob32-it/state")
+fd = os.open(obs.db_lock_path(base), os.O_RDWR | os.O_CREAT)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # With the lock unavailable a plain read is the whole answer, and it is the same one
+    # `aidw runs failures` gives — the CLI merely waits out SYNC_LOCK_TIMEOUT_SECONDS first
+    # and then takes exactly this path.
+    try:
+        obs.open_db_readonly(base)
+    except obs.IndexUnavailable as error:
+        print("refused:", error)
+    else:
+        print("FAIL: the drifted cache was accepted for reading")
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+PY
+```
+
+It must print one line naming the file and the drift — `refused: cannot read
+<…>/observability.db: index table 'runs' missing column(s): cost_usd; unexpected column(s):
+cost_usd_moved` on the recorded machine; the exact path spelling follows whatever the state
+root resolved to (`/tmp` or `/private/tmp`). The CLI's own peer-lock path is pinned by
+`tests/test_cli.py::test_a_view_refuses_a_drifted_cache_while_a_peer_holds_the_sync_lock`,
+which shortens the timeout instead of waiting it out.
+
+**How to tell pass from fail.** Fail if `list`/`show` exit non-zero or emit a `Traceback`, if
+any of the three exits 1 while the lock is free (the cache is derived and rebuildable, so a
+refusal there is the hole Z111 closes), if the `runs` column list still shows
+`cost_usd_moved`, or if the lock-held read accepts the drifted cache. Recovery needs no
+manual step after Z111: `runs sync` rebuilds the file (it did not before), and so does any
+view once no peer holds the lock. `rm /tmp/ob32-it/state/observability.db*` remains safe and
+equally correct.
 
 **Cost, permission or destructive warning.** Renames a column in the **derived** index only;
 `state.json` is untouched and `rm /tmp/ob32-it/state/observability.db*` rebuilds the index from
@@ -609,9 +685,14 @@ worktree, commit, deployment or environment variable created by this guide survi
   (`stages/<name>.jsonl` with per-call `durationMs`), the shape
   `test_runs_show_json_serialises_the_post_recovery_stage_fields` fabricates. Environment that
   would exercise it: any machine holding an old run directory from before those fields shipped.
-- **The damaged-cache step of C10 without a `sqlite3` client.** The `sqlite3` binary's
-  presence is unconfirmed in this environment; the Python fallback in C10 covers it, but the
-  CLI form is unconfirmed until the target machine is checked.
+- **The damaged-cache step of C10 without a `sqlite3` client.** The binary was confirmed
+  present when this guide was hand-run (`/usr/bin/sqlite3`, 3.54.0), so the CLI form is the
+  recorded path; the Python fallback in C10 stays for machines that lack it.
+- **The CLI's own peer-held *sync*-lock refusal for a drifted cache.** C10 checks the same
+  refusal through `observability.open_db_readonly`, in-process, because the command form
+  must first wait out the 30 s `SYNC_LOCK_TIMEOUT_SECONDS`; the command-level behaviour is
+  pinned by `tests/test_cli.py::test_a_view_refuses_a_drifted_cache_while_a_peer_holds_the_sync_lock`
+  (which bounds the timeout with `monkeypatch`).
 - **CI itself.** `.github/workflows/ci.yml` (Pi install, `uv sync --frozen`, pytest, doctor)
   runs only on GitHub Actions; the build results cite local gate runs, not a CI run. A local
   shell cannot reproduce the runner image. Environment that would exercise it: the PR run on

@@ -1911,13 +1911,15 @@ def _view_connection(base: Path) -> sqlite3.Connection:
     lock, nor on a plain read (§7.1, Z105(a)). A DB that cannot be opened at all is the one
     condition §9 exits 1 for.
 
-    The lazy sync runs under :func:`aidw.observability.read_guard` for that same §9 rule:
-    a cache whose tables and version are current but which lost a column cannot be repaired
-    by ``open_db`` (its ``CREATE TABLE IF NOT EXISTS`` adds back a *missing table*, never a
-    renamed column) and cannot be inserted into either, so the sync itself raises a raw
-    ``sqlite3.Error``. §9 allows exactly one form there — the DB cannot be read, so exit 1
-    with a message naming the file — and never a traceback (Z108(b)); the guard turns the
-    sync's residue into the same :class:`IndexUnavailable` the read-only open raises.
+    The lazy sync runs under :func:`aidw.observability.read_guard` for that same §9 rule.
+    A cache whose tables, version *and* columns are the declared ones is what the open
+    validates (Z111 added the column set), so this guard is the residue: whatever a
+    ``sync`` or a caller's own SQL raises that the open could not foresee — a truncation
+    ``PRAGMA quick_check`` still calls ``ok``, an error only the query hits. §9 allows
+    exactly one form there — the DB cannot be read, so exit 1 with a message naming the
+    file — and never a traceback (Z108(b)); the guard turns that residue into the same
+    :class:`IndexUnavailable` the read-only open raises, and a ``ProgrammingError`` (a code
+    defect) keeps its traceback.
     """
     lagging = False
     try:
