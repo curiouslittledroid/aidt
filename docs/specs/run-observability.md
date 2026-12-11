@@ -1,10 +1,10 @@
 # Run observability — a presentation and history layer for `aidw` runs
 
-**Status.** **Partially implemented.** The taxonomy (§3), the derived index (§4–§5, §8–§9) and
-the CLI surfaces (§6.2) shipped in Phase 10 OB1–OB3; the TUI/HTTP views are pending. It is the
-design of record for the run-observability presentation layer, written before the code so the
-vocabulary, the storage rule and the surface split are settled once rather than
-negotiated per task. Implementation is Phase 10, tracked in
+**Status.** **Partially implemented.** The taxonomy (§3), the derived index (§4–§5, §8–§9),
+the CLI surfaces (§6.2) and the `aidw dashboard` TUI (§6.3) shipped in Phase 10 OB1–OB4; the
+HTTP view (§6.4) is pending. It is the design of record for the run-observability presentation
+layer, written before the code so the vocabulary, the storage rule and the surface split are
+settled once rather than negotiated per task. Implementation is Phase 10, tracked in
 `docs/tasks/10 - Run observability.md`. The decision row that records this document is
 §17 **Z84**; where this document and a task's implementation disagree, the implementation
 wins and this document is the bug.
@@ -592,6 +592,13 @@ consumers (Z107(h)). On an empty state root `summary` prints the same literal `n
 table filtered live by repo/workflow/outcome/model/day, a cost-by-model and cost-by-day
 panel, and `enter` on a selected row opens that run's details. It reads the index through
 the same query functions as the CLI, so there is one rendering of the data.
+
+**The run table holds focus when the screen opens**, and `tab` moves into the filter input:
+the surface's own bindings are single letters (`r`, `s`, `o`, `q`), and a focused text input
+swallows printable keys, so an input-first default makes them unreachable until the operator
+tabs away (Z114). The two empty states read differently for the same reason the CLI's do —
+`no runs` for an index with no runs at all, `no runs match these filters` when the fetched
+runs are all filtered out.
 
 The command is **flat** — one `dashboard` action command whose optional action positional
 defaults to the TUI and whose unknown action is the exit-2 usage error naming the expected

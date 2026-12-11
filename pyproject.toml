@@ -15,6 +15,11 @@ dependencies = [
 
 [project.optional-dependencies]
 rich = ["rich>=13"]
+# 10-OB4.1 (docs/specs/run-observability.md §6.1, §17 Z112(c)): the interactive
+# `aidw dashboard` TUI is the one optional dependency of the presentation layer — the core
+# statistics commands add none (AC-8). No version bound: the decision row pins the entry
+# literally, so the extra carries the name and nothing else.
+tui = ["textual"]
 
 [project.scripts]
 aidw = "aidw.cli:main"
@@ -51,6 +56,11 @@ dev = [
     "hatchling>=1.33",
     "pytest>=8.0",
     "pytest-xdist>=3.8.0",
+    # 10-OB4.1 (docs/specs/run-observability.md §12, §17 Z112(c)): `textual` is mirrored
+    # from the `tui` extra into the dev group so the unchanged frozen gate (`uv sync
+    # --frozen`, then `uv run --frozen pytest`) executes the TUI component tests instead of
+    # skipping them. AC-8's no-hard-dependency rule is about the package, not the dev env.
+    "textual",
 ]
 
 [tool.pytest.ini_options]

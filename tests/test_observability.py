@@ -2977,11 +2977,23 @@ def test_every_view_is_deterministic_and_ordered(
                 "stats": obs.stats(conn).to_dict(),
                 "failures": obs.failures(conn).to_dict(),
                 "active": obs.active(conn).to_dict(),
+                "runs": obs.runs(conn).to_dict(),
             },
             sort_keys=False,
         )
 
     assert dump() == dump()
+
+    # §7.1's order for `runs` too: ``created_at`` descending, ``(repo_slug, run_id)``
+    # ascending — the 12-06 pair is the tie the second term is there for.
+    ordered = obs.runs(conn).runs
+    assert [row.created_at for row in ordered] == sorted(
+        (row.created_at for row in ordered), reverse=True
+    )
+    ties = [row for row in ordered if row.created_at == "2026-12-06T09:00:00Z"]
+    assert [(row.repo_slug, row.run_id) for row in ties] == sorted(
+        (row.repo_slug, row.run_id) for row in ties
+    )
 
     groups = {group.reason: group for group in obs.failures(conn).groups}
     assert [run.run_id for run in groups["aborted"].runs] == [TIE_A_RUN, TIE_B_RUN]
@@ -3042,6 +3054,17 @@ def test_the_views_only_select_and_write_nothing(
         obs.failures(conn, reason="gate-red")
         obs.active(conn)
         obs.failures(conn)
+        # `runs` with no filter and with every filter (the `stages` semi-join included).
+        obs.runs(conn)
+        obs.runs(
+            conn,
+            repo=OTHER_SLUG,
+            workflow="implement",
+            outcome="failed",
+            model=QUERY_OPUS,
+            since="2026-12-06",
+            until="2026-12-08",
+        )
     finally:
         conn.set_authorizer(None)
 
@@ -3086,6 +3109,7 @@ def test_each_query_returns_one_frozen_view_dataclass(
         obs.stats(conn),
         obs.failures(conn),
         obs.active(conn),
+        obs.runs(conn),
     ):
         assert is_dataclass(view)
         assert getattr(view, "__dataclass_params__").frozen
@@ -3105,6 +3129,7 @@ def test_the_views_are_frozen_and_their_dict_form_is_deterministic(
     stats = obs.stats(conn)
     groups = obs.failures(conn)
     actives = obs.active(conn)
+    rows = obs.runs(conn)
 
     for value, field in (
         (summary, "today"),
@@ -3116,6 +3141,8 @@ def test_the_views_are_frozen_and_their_dict_form_is_deterministic(
         (stats, "by_model"),
         (stats.by_model[0], "key"),
         (groups.groups[0], "reason"),
+        (rows, "runs"),
+        (rows.runs[0], "models"),
         (
             next(
                 run.detail
@@ -3139,6 +3166,8 @@ def test_the_views_are_frozen_and_their_dict_form_is_deterministic(
         stats.by_workflow,
         groups.groups,
         actives.runs,
+        rows.runs,
+        rows.runs[0].models,
     ):
         assert isinstance(container, tuple)
     assert all(isinstance(group.runs, tuple) for group in groups.groups)
@@ -3150,6 +3179,267 @@ def test_the_views_are_frozen_and_their_dict_form_is_deterministic(
     assert list(groups.to_dict()) == ["groups"]
     assert list(groups.groups[0].to_dict()) == ["reason", "count", "runs"]
     assert list(actives.to_dict()) == ["runs"]
+    assert list(rows.to_dict()) == ["runs"]
+    assert list(rows.runs[0].to_dict()) == [
+        "repo_slug",
+        "run_id",
+        "workflow",
+        "created_at",
+        "outcome",
+        "reason",
+        "cost_usd",
+        "models",
+    ]
+    # A JSON-ready list, never the row's own tuple (the `to_dict` convention).
+    assert isinstance(rows.runs[0].to_dict()["models"], list)
+
+
+# --------------------------------------------------------------------------- #
+# The fifth view: `runs` — one row per run, all-time (10-OB4.1, run-observability §7.1,
+# §11 AC-11, §17 Z112(a))
+# --------------------------------------------------------------------------- #
+
+#: The seeded index's runs in §7.1's order — ``created_at`` descending with
+#: ``(repo_slug, run_id)`` ascending. Hand-calculated from :func:`_seed_query_tree`, and the
+#: two 12-06 runs are the tie the second term exists for (``acme-aidt`` < ``acme-other``).
+RUNS_ORDER = (
+    TEST_FAILED_RUN,
+    DEAD_RUN,
+    LIVE_RUN,
+    REVIEW_RUN,
+    SUCCEEDED_RUN,
+    STAGE_ERROR_RUN,
+    TIE_A_RUN,
+    TIE_B_RUN,
+    PROMPT_RUN,
+    OLD_RUN,
+)
+
+
+def test_runs_lists_one_row_per_run_all_time_newest_first(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """§7.1/§6.3: every run in the state root, once, in Z105(g)'s order.
+
+    Hand-calculated: ``OUT_OF_WINDOW`` (``OLD_RUN``, 12-01) is *outside* ``summary``'s
+    seven-day window yet present here — the whole reason Z112(a) added this view — and the
+    succeeded run carries its own derived ``outcome``/``reason`` and stored cost.
+    """
+    _, conn = query_index
+
+    view = obs.runs(conn)
+
+    assert [row.run_id for row in view.runs] == list(RUNS_ORDER)
+    assert len({(row.repo_slug, row.run_id) for row in view.runs}) == len(RUNS_ORDER)
+    by_run = {row.run_id: row for row in view.runs}
+    # §3.3's null rule on the row: a bare outcome carries no reason, a parenthetical one does.
+    assert (by_run[SUCCEEDED_RUN].outcome, by_run[SUCCEEDED_RUN].reason) == (
+        "succeeded",
+        None,
+    )
+    assert (by_run[LIVE_RUN].outcome, by_run[LIVE_RUN].reason) == ("running", None)
+    assert (by_run[TIE_A_RUN].outcome, by_run[TIE_A_RUN].reason) == (
+        "aborted",
+        "aborted",
+    )
+    assert (by_run[REVIEW_RUN].outcome, by_run[REVIEW_RUN].reason) == (
+        "failed",
+        "gate-red",
+    )
+    # The stored `runs.cost_usd` (§4.1's derivation), not a re-sum of the rows.
+    assert by_run[SUCCEEDED_RUN].cost_usd == pytest.approx(0.15)
+    assert by_run[DEAD_RUN].cost_usd == 0.0
+    assert by_run[OLD_RUN].created_at == "2026-12-01T09:00:00Z"
+    assert by_run[OLD_RUN].workflow == "fix"
+    assert by_run[OLD_RUN].repo_slug == OTHER_SLUG
+    assert by_run[SUCCEEDED_RUN].created_at == "2026-12-08T09:00:00Z"
+
+
+def test_runs_carries_each_runs_distinct_stage_models_ascending(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z112(a): ``models`` is the ``stages`` join's result on the row, sorted ascending.
+
+    Hand-calculated from the seed's stage models: two OPUS stages on ``SUCCEEDED_RUN`` are
+    *one* tuple entry, a run with no stages carries the empty tuple (never ``None``), and the
+    sorting is by model name so equal inputs give byte-equal rows (Z105(g)).
+    """
+    _, conn = query_index
+
+    by_run = {row.run_id: row for row in obs.runs(conn).runs}
+
+    assert by_run[SUCCEEDED_RUN].models == (QUERY_OPUS,)
+    assert by_run[REVIEW_RUN].models == (QUERY_GPT,)
+    assert by_run[PROMPT_RUN].models == (QUERY_GPT_MINI,)
+    assert by_run[STAGE_ERROR_RUN].models == (QUERY_OPUS,)
+    assert by_run[TIE_A_RUN].models == ()
+    assert by_run[OLD_RUN].models == ()
+    for row in by_run.values():
+        assert list(row.models) == sorted(row.models)
+        assert len(set(row.models)) == len(row.models)
+
+
+def test_runs_filters_select_rows_and_never_reshape(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """§7.1: each filter **selects rows** — no field is dropped, added or rewritten.
+
+    Every expectation is the unfiltered row set narrowed in Python, so a filter that
+    reshaped (say, collapsed the model dimension into one row) would fail even with the right
+    ids.
+    """
+    _, conn = query_index
+    everything = {row.run_id: row for row in obs.runs(conn).runs}
+
+    only_repo = obs.runs(conn, repo=OTHER_SLUG)
+    assert {row.run_id for row in only_repo.runs} == {
+        run_id
+        for run_id, row in everything.items()
+        if row.repo_slug == OTHER_SLUG
+    }
+    assert all(row.repo_slug == OTHER_SLUG for row in only_repo.runs)
+
+    only_implement = obs.runs(conn, workflow="implement")
+    assert {row.run_id for row in only_implement.runs} == {
+        run_id
+        for run_id, row in everything.items()
+        if row.workflow == "implement"
+    }
+
+    only_failed = obs.runs(conn, outcome="failed")
+    assert {row.run_id for row in only_failed.runs} == {
+        REVIEW_RUN,
+        STAGE_ERROR_RUN,
+        OLD_RUN,
+    }
+
+    combined = obs.runs(conn, repo=OTHER_SLUG, workflow="implement", outcome="failed")
+    assert [row.run_id for row in combined.runs] == [STAGE_ERROR_RUN]
+
+    # The returned structure is still one sequence of whole rows, in Z105(g)'s order.
+    for view in (only_repo, only_implement, only_failed, combined):
+        created = [row.created_at for row in view.runs]
+        assert created == sorted(created, reverse=True)
+        for row in view.runs:
+            assert row.to_dict() == everything[row.run_id].to_dict()
+
+
+def test_runs_model_filter_matches_any_stage_model(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z112(a): ``model`` has no ``runs`` column — it is the ``stages`` join, any stage."""
+    _, conn = query_index
+
+    opus = obs.runs(conn, model=QUERY_OPUS)
+    assert {row.run_id for row in opus.runs} == {
+        SUCCEEDED_RUN,
+        LIVE_RUN,
+        STAGE_ERROR_RUN,
+    }
+    assert all(QUERY_OPUS in row.models for row in opus.runs)
+
+    gpt = obs.runs(conn, model=QUERY_GPT)
+    assert [row.run_id for row in gpt.runs] == [REVIEW_RUN]
+
+    # A run whose only stage has a NULL model is matched by no model name, and no row is
+    # invented for it (the `stages` join selects runs, it does not add them).
+    assert obs.runs(conn, model="no-such-model").runs == ()
+    # `model` composes with the other dimensions without duplicating a run.
+    both = obs.runs(conn, model=QUERY_OPUS, repo=OTHER_SLUG)
+    assert [row.run_id for row in both.runs] == [LIVE_RUN, STAGE_ERROR_RUN]
+
+
+def test_runs_since_and_until_are_inclusive_utc_day_bounds(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(f) on the fifth view: ``since <= day <= until``, both edges included."""
+    _, conn = query_index
+
+    one_day = obs.runs(conn, since="2026-12-08", until="2026-12-08")
+    assert [row.run_id for row in one_day.runs] == [
+        TEST_FAILED_RUN,
+        DEAD_RUN,
+        LIVE_RUN,
+        REVIEW_RUN,
+        SUCCEEDED_RUN,
+    ]
+
+    # `until` alone includes its whole day (the older edge of the inclusive bound).
+    up_to_1206 = obs.runs(conn, until="2026-12-06")
+    assert {row.run_id for row in up_to_1206.runs} == {
+        TIE_A_RUN,
+        TIE_B_RUN,
+        PROMPT_RUN,
+        OLD_RUN,
+    }
+    # `since` alone includes the day it names (the newer edge).
+    from_1207 = obs.runs(conn, since="2026-12-07")
+    assert OLD_RUN not in {row.run_id for row in from_1207.runs}
+    assert STAGE_ERROR_RUN in {row.run_id for row in from_1207.runs}
+
+
+def test_runs_refuses_a_malformed_day_bound(
+    query_index: tuple[Path, sqlite3.Connection],
+) -> None:
+    """Z105(iv) on the fifth view: a typo'd bound refuses instead of matching nothing."""
+    _, conn = query_index
+
+    with pytest.raises(ValueError, match="since"):
+        obs.runs(conn, since="2026-13-01")
+    with pytest.raises(ValueError, match="until"):
+        obs.runs(conn, until="yesterday")
+
+
+def test_runs_reaches_a_succeeded_run_older_than_the_summary_window(
+    tmp_path: Path,
+) -> None:
+    """Z112(a)'s whole reason for a fifth function: a week-old **succeeded** run.
+
+    ``summary``'s picture is today's counts plus the last seven days' failures, ``active``
+    holds only live runs and ``failures`` only reason-carrying ones, so a succeeded run from
+    outside that window is unreachable through the other four and reachable here — all-time,
+    unfiltered. The index still has exactly one run, which is why the empty-root rule
+    (``run_count``) is not the thing that hides it.
+    """
+    base = _base(tmp_path)
+    old_succeeded = "20261101T090000Z-10-OB4.1-implement"
+    _write_run(
+        base,
+        BASE_SLUG,
+        old_succeeded,
+        RunState(
+            run_id=old_succeeded,
+            workflow="implement",
+            created_at="2026-11-01T09:00:00Z",
+            repo_root="/workspace/old-succeeded",
+            status=SUCCEEDED,
+            stages=[_query_stage("impliment-task")],
+        ),
+    )
+    obs.sync(base)
+    conn = _connect(base)
+    try:
+        assert obs.run_count(conn) == 1
+
+        view = obs.runs(conn)
+        assert [row.run_id for row in view.runs] == [old_succeeded]
+        assert view.runs[0].outcome == "succeeded"
+        assert view.runs[0].reason is None
+
+        # Unreachable through the other four: not active, not a failure, not in today's
+        # picture, and absent from the seven-day recent-failure window.
+        assert obs.active(conn).runs == ()
+        assert obs.failures(conn).groups == ()
+        summary = obs.summary(conn, today=QUERY_TODAY)
+        assert summary.outcome_counts == ()
+        assert summary.recent_failures == ()
+        assert summary.active_runs == ()
+        assert summary.cost_usd_today == 0.0
+
+        # And `stats` cannot list a run either: it only aggregates.
+        assert {group.key for group in obs.stats(conn).by_day} == {"2026-11-01"}
+    finally:
+        conn.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -3211,6 +3501,17 @@ def _property_sums(
             duration + float(row["duration_seconds"] or 0.0),
         )
     return sums
+
+
+def _property_models(rows: list[dict[str, Any]]) -> dict[tuple[str, str], list[str]]:
+    """The models each run's stages recorded, distinct and ascending — Z112(a)'s join."""
+    found: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        if row["model"] is None:
+            continue
+        key = (str(row["repo_slug"]), str(row["run_id"]))
+        found.setdefault(key, set()).add(str(row["model"]))
+    return {key: sorted(models) for key, models in found.items()}
 
 
 def _property_failure_order(
@@ -3428,5 +3729,63 @@ def test_views_property(tmp_path: Path) -> None:
             assert [(run.repo_slug, run.run_id) for run in summary.recent_failures] == (
                 _property_failure_order(window)
             ), case
+
+            # -- runs: every run, all-time, with its join-derived models ------------
+            all_runs = obs.runs(conn)
+            assert all_runs.to_dict() == obs.runs(conn).to_dict(), case
+            assert [(row.repo_slug, row.run_id) for row in all_runs.runs] == (
+                _property_failure_order(runs)
+            ), case
+            models_by_run = _property_models(stages)
+            assert {
+                (row.repo_slug, row.run_id): list(row.models)
+                for row in all_runs.runs
+                if row.models
+            } == models_by_run, case
+            indexed_runs = {(row["repo_slug"], row["run_id"]): row for row in runs}
+            for row in all_runs.runs:
+                indexed = indexed_runs[(row.repo_slug, row.run_id)]
+                assert row.workflow == indexed["workflow"], case
+                assert row.created_at == indexed["created_at"], case
+                assert row.outcome == indexed["outcome"], case
+                assert row.reason == indexed["reason"], case
+                assert row.cost_usd == pytest.approx(
+                    float(indexed["cost_usd"] or 0.0)
+                ), case
+
+            # Each filter narrows that one row set, `model` through the row's own models.
+            workflow_filter = rng.choice(
+                [*sorted({str(row["workflow"]) for row in runs}), None]
+            )
+            outcome_filter = rng.choice(
+                [*sorted({str(row["outcome"]) for row in runs}), None]
+            )
+            model_filter = rng.choice(
+                [*sorted({str(value) for value in models_by_run.values() for value in value}), None]
+            )
+            narrowed = obs.runs(
+                conn,
+                repo=repo,
+                workflow=workflow_filter,
+                outcome=outcome_filter,
+                model=model_filter,
+                since=since,
+                until=until,
+            )
+            oracle = _property_run_filter(runs, since=since, until=until, repo=repo)
+            oracle = [
+                row
+                for row in oracle
+                if (workflow_filter is None or row["workflow"] == workflow_filter)
+                and (outcome_filter is None or row["outcome"] == outcome_filter)
+                and (
+                    model_filter is None
+                    or model_filter
+                    in models_by_run.get((row["repo_slug"], row["run_id"]), [])
+                )
+            ]
+            assert [(row.repo_slug, row.run_id) for row in narrowed.runs] == (
+                _property_failure_order(oracle)
+            ), (case, repo, workflow_filter, outcome_filter, model_filter)
         finally:
             conn.close()

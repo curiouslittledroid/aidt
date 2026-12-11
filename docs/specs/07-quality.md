@@ -72,7 +72,7 @@ that is what a reader of this document needs:
 | Documentation | In progress | this rewrite (E9.1); the contract docs and README follow (E9.2, E9.4) |
 | Merge-readiness assessment (`aidw assess`) | Planned — nothing implemented | `docs/specs/merge-readiness.md`, §8.7, §17 Z39; Phase 08 in `docs/tasks/` |
 | Model-effectiveness evals (`model-evals/`) | Planned — nothing implemented | `docs/specs/model-evals.md`, §15.1, §17 Z45; Phase 09 in `docs/tasks/` |
-| Run observability (presentation layer) | In progress — taxonomy, derived index and CLI views implemented (Phase 10 OB1–OB3); TUI and HTTP views pending | `docs/specs/run-observability.md`, §17 Z84; Phase 10 in `docs/tasks/` |
+| Run observability (presentation layer) | In progress — taxonomy, derived index, CLI views and the `aidw dashboard` TUI implemented (Phase 10 OB1–OB4); HTTP view pending | `docs/specs/run-observability.md`, §17 Z84; Phase 10 in `docs/tasks/` |
 
 Remaining roadmap work — E9.2 (contract-doc finish), E9.3 (move `EXTRACTION.md` to
 `docs/history/`), E9.4 (README rewrite) — is tracked in this repo's own roadmap (`docs/tasks/`).

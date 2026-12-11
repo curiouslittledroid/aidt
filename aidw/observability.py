@@ -36,8 +36,9 @@ instead of being skipped (Z92(g)). ``full=True`` forces the rescan. Rows whose r
 is gone are deleted, and a removed whole ``<repo-slug>`` directory takes its ``repos`` row
 with it, so the index mirrors the tree at both levels (Z92(h)).
 
-The four views of §7 — :func:`summary`, :func:`stats`, :func:`failures` and :func:`active` —
-are the module's read side (10-OB2.2, §7.1, Z105). They are **pure over a caller-owned**
+The five views of §7.1 — :func:`summary`, :func:`stats`, :func:`failures`, :func:`active`
+and :func:`runs` (the last added by 10-OB4.1's §6.3 table, Z112(a)) — are the module's read
+side (10-OB2.2, §7.1, Z105). They are **pure over a caller-owned**
 :class:`sqlite3.Connection`: each one only SELECTs, so none of them calls :func:`open_db`
 (a write path — it mkdirs, creates the schema and replaces a corrupt file whole), creates
 the DB or writes a row (Z105(a)). §9's missing/corrupt-DB rebuild and §4.1's lazy
@@ -57,7 +58,8 @@ they live here: no surface queries the tables itself.
 
 Not this module's job (the phase's later tasks): the ``aidw runs sync`` command and the
 CLI views themselves with their lazy-sync wiring (OB3.1 ships ``summary``/``stats``,
-OB3.2 extends it to ``failures``/``list``/``show``), the TUI/HTTP views (OB4.1/OB5.1) and
+OB3.2 extends it to ``failures``/``list``/``show``), the rendered TUI/HTTP surfaces
+(OB4.1 ships ``aidw/dashboard.py`` over these five functions, OB5.1 the HTTP view) and
 any materialized rollup table (§5 rules those out).
 """
 
@@ -1276,7 +1278,7 @@ def sync(
 
 
 # --------------------------------------------------------------------------- #
-# The four query views (§7, §7.1, Z105) — pure over a caller-owned connection
+# The five query views (§7, §7.1, Z105, Z112(a)) — pure over a caller-owned connection
 # --------------------------------------------------------------------------- #
 
 #: §7.1's "recent failures" window: the last seven UTC calendar days **counting today**, so
@@ -1332,6 +1334,63 @@ class ActiveView:
     """
 
     runs: tuple[ActiveRun, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"runs": [run.to_dict() for run in self.runs]}
+
+
+@dataclass(frozen=True)
+class RunRow:
+    """One run in the state root — a ``runs`` row plus the models its stages recorded.
+
+    The field list follows the :class:`ActiveRun` precedent — the identity every run row
+    carries (``repo_slug``, ``run_id``, ``workflow``, ``created_at``) — plus what §6.3's
+    table filters and displays: the derived ``outcome``/``reason`` (§3.3, so a row words a
+    run exactly as ``runs list`` does), the run's stored ``cost_usd``, and ``models``.
+
+    ``models`` is the ``stages`` join's result carried **on the row** rather than a new
+    ``runs`` column (§5's ``_COLUMNS`` is the DDL's single source, so a column would be a
+    cache-rebuild event): the run's distinct recorded stage models, sorted ascending so
+    equal inputs give a byte-equal structure (Z105(g)). It is what §6.3's in-memory model
+    filter matches against — a row matches a model when that model is among its ``models``
+    — which is the same answer :func:`runs`'s SQL join gives (Z112(a)/(b)).
+    """
+
+    repo_slug: str
+    run_id: str
+    workflow: str
+    created_at: str
+    outcome: str
+    #: ``None`` exactly when §3.3 prints a bare outcome (``succeeded``/``running``), the
+    #: same null rule ``list --json``/``show --json`` pin (Z109(7)).
+    reason: str | None
+    cost_usd: float
+    models: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """The deterministic ``--json`` form (§7.1, Z105(b)) — fixed key order, no sets."""
+        return {
+            "repo_slug": self.repo_slug,
+            "run_id": self.run_id,
+            "workflow": self.workflow,
+            "created_at": self.created_at,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "cost_usd": self.cost_usd,
+            "models": list(self.models),
+        }
+
+
+@dataclass(frozen=True)
+class RunsView:
+    """One row per run in the state root — the row set §6.3's table renders (§7.1).
+
+    ``runs`` is a tuple for the :class:`ActiveView` reason: a list field on a frozen
+    dataclass stays mutable in place (Z105(b)). The rows are newest-first by ``created_at``
+    with ``(repo_slug, run_id)`` breaking ties (Z105(g)).
+    """
+
+    runs: tuple[RunRow, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {"runs": [run.to_dict() for run in self.runs]}
@@ -1838,6 +1897,127 @@ def active(conn: sqlite3.Connection) -> ActiveView:
                 created_at=str(created_at or ""),
             )
             for repo_slug, run_id, workflow, created_at in rows
+        )
+    )
+
+
+def _runs_where(
+    *,
+    repo: str | None,
+    workflow: str | None,
+    outcome: str | None,
+    model: str | None,
+    since: str | None,
+    until: str | None,
+) -> tuple[str, list[Any]]:
+    """``runs``' own predicate, shared by the row query and its ``models`` join (Z112(a)).
+
+    The identity/day/repo clauses are :func:`_run_filter`'s; ``workflow`` and ``outcome``
+    are plain column equality because §5 indexes both. ``model`` is the one dimension with
+    no ``runs`` column, so it is a correlated semi-join against ``stages``: a run matches
+    when **any** of its stages recorded that model — the same answer an ``INNER JOIN`` +
+    ``DISTINCT`` gives, without the duplicated run rows to de-duplicate in Python.
+    """
+    where, params = _run_filter(since=since, until=until, repo=repo)
+    clauses = [where]
+    if workflow is not None:
+        clauses.append("r.workflow = ?")
+        params.append(workflow)
+    if outcome is not None:
+        clauses.append("r.outcome = ?")
+        params.append(outcome)
+    if model is not None:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM stages AS sm"
+            " WHERE sm.repo_slug = r.repo_slug AND sm.run_id = r.run_id"
+            " AND sm.model = ?)"
+        )
+        params.append(model)
+    return " AND ".join(clauses), params
+
+
+def _run_models(
+    conn: sqlite3.Connection, where: str, params: list[Any]
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """The distinct stage models per selected run, ascending — the ``stages`` join result.
+
+    ``where`` is :func:`_runs_where`'s predicate, so the join can only return models for
+    rows the row query kept: a model can never name a run the view dropped. A NULL model is
+    absent from the tuple ("not recorded", §5's ``usage``-absent precedent) while a recorded
+    empty string is kept literally, because the ``model`` filter compares stored strings.
+    """
+    rows = conn.execute(
+        "SELECT r.repo_slug, r.run_id, s.model"
+        " FROM stages AS s"
+        " JOIN runs AS r ON r.repo_slug = s.repo_slug AND r.run_id = s.run_id"
+        f" WHERE {where} AND s.model IS NOT NULL"
+        " GROUP BY r.repo_slug, r.run_id, s.model"
+        " ORDER BY s.model ASC",
+        params,
+    ).fetchall()
+    found: dict[tuple[str, str], list[str]] = {}
+    for repo_slug, run_id, model in rows:
+        found.setdefault((str(repo_slug), str(run_id)), []).append(str(model))
+    return {key: tuple(sorted(models)) for key, models in found.items()}
+
+
+def runs(
+    conn: sqlite3.Connection,
+    *,
+    repo: str | None = None,
+    workflow: str | None = None,
+    outcome: str | None = None,
+    model: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> RunsView:
+    """One row per run in the state root — §6.3's table in §7.1's fifth view (Z112(a)).
+
+    The fifth query function exists because the other four cannot answer "every run":
+    :func:`active` returns only ``is_active`` rows, :func:`failures` only reason-carrying
+    ones and :func:`summary` only counts plus a seven-day window, so a succeeded run older
+    than a week is unreachable through them.
+
+    Every filter **selects rows** and never reshapes the answer (§7.1): ``repo``,
+    ``workflow`` and ``outcome`` are column equalities, ``model`` is the ``stages`` join (a
+    run matches when any stage recorded that model), and ``since``/``until`` are inclusive
+    UTC calendar-date bounds on the run's ``created_at`` day (Z105(f)). Rows are newest-first
+    by ``created_at`` with ``(repo_slug, run_id)`` breaking ties (Z105(g)), and each carries
+    its own distinct stage models so a caller can filter by model without re-querying
+    (Z112(b)).
+
+    Pure over ``conn``: SELECT only, no ``open_db``, no mkdir, no write (Z105(a), §7.1).
+    """
+    where, params = _runs_where(
+        repo=repo,
+        workflow=workflow,
+        outcome=outcome,
+        model=model,
+        since=_day(since, parameter="since"),
+        until=_day(until, parameter="until"),
+    )
+    rows = conn.execute(
+        "SELECT r.repo_slug, r.run_id, r.workflow, r.created_at,"
+        " COALESCE(r.outcome, ''), r.reason, COALESCE(r.cost_usd, 0.0)"
+        " FROM runs AS r"
+        f" WHERE {where}"
+        " ORDER BY r.created_at DESC, r.repo_slug ASC, r.run_id ASC",
+        params,
+    ).fetchall()
+    models = _run_models(conn, where, params) if rows else {}
+    return RunsView(
+        runs=tuple(
+            RunRow(
+                repo_slug=str(repo_slug),
+                run_id=str(run_id),
+                workflow=str(workflow or ""),
+                created_at=str(created_at or ""),
+                outcome=str(outcome_word or ""),
+                reason=None if reason is None else str(reason),
+                cost_usd=float(cost or 0.0),
+                models=models.get((str(repo_slug), str(run_id)), ()),
+            )
+            for repo_slug, run_id, workflow, created_at, outcome_word, reason, cost in rows
         )
     )
 

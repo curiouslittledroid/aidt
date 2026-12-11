@@ -25,9 +25,7 @@ from aidw import (
     __version__,
     git,
     inventory,
-    lock as lock_mod,
     observability,
-    pi as pi_mod,
     report,
     runner as runner_mod,
     state as state_mod,
@@ -49,7 +47,7 @@ from aidw.doctor import run_doctor
 from aidw.gates import GateDefault
 from aidw.layout import LayoutError, check_layout
 from aidw.log import NullLogger, RunLogger
-from aidw.outcome import REASONS, Outcome, classify_run
+from aidw.outcome import REASONS
 from aidw.paths import (
     PROVENANCE_ABSENT,
     RUN_ID_ENV_VAR,
@@ -68,15 +66,7 @@ from aidw.roadmap import (
     next_todo,
     validate_tasks,
 )
-from aidw.report import (
-    outcome_line,
-    rel_to,
-    stage_lines,
-    throughput,
-    timing_line,
-    tool_breakdown_line,
-    usage_line,
-)
+from aidw.report import outcome_line, stage_lines
 from aidw.runner import StageSpec, resolve_prompt, run_stage
 from aidw.target_config import (
     ResolvedConfig,
@@ -1730,20 +1720,31 @@ def exec_stage(
         raise typer.Exit(EXIT_STAGE_FAILURE)
 
 
-def _run_outcome(record: state_mod.RunState, state_root: Path) -> Outcome:
-    """The record's §3.3 outcome, with ``lock_held`` read from the read-only probe.
+#: The §3.3 classification, the run-row shape and the Pi-log recovery moved to
+#: :mod:`aidw.report` in 10-OB4.1 (docs/specs/run-observability.md §6.3, Z112(e)) so the
+#: dashboard's detail panel and ``runs show`` render through one implementation. These names
+#: stay as re-export shims for the two the CLI still calls (`_run_outcome`, `_run_row`) and
+#: for `_recovered_stage`, so nothing that referenced them by this module's spelling breaks.
+_run_outcome = report.run_outcome
+_recovered_stage = report.recovered_stage
+_run_row = report.run_row
 
-    Only a ``running`` record needs the lock fact — it is what separates §3.1's `running`
-    from `interrupted` — so only a ``running`` record is probed; every other record
-    classifies with ``lock_held=False``, which no reason predicate reads (Z88(b)). The probe
-    itself never takes the lock (``aidw.lock.is_held``), so ``runs list``/``show`` stay
-    read-only commands (docs/specs/run-observability.md §2, §6.5).
-    """
-    lock_held = record.status == state_mod.RUNNING and lock_mod.is_held(
-        state_root, Path(record.repo_root)
-    )
-    return classify_run(record, lock_held=lock_held)
 
+#: `aidw dashboard`'s actions, in the order the help and the unknown-action message list
+#: them. **Empty in this task** (docs/specs/run-observability.md §6.3, §17 Z112(g)): the bare
+#: command opens the TUI, and OB5.1's `serve` (the HTTP view, §6.4) is the first — and only —
+#: token this tuple gains. Keeping the set as one module constant, the `RUNS_ACTIONS`
+#: precedent, is what makes that one edited tuple plus one dispatch branch rather than a
+#: second command shape the flat-command guard and `tests/test_cli.py:SUBCOMMANDS` do not cover.
+DASHBOARD_ACTIONS: tuple[str, ...] = ()
+
+#: The one stderr line a missing `tui` extra prints (§9's missing-extra bullet, §14's
+#: exit-code paragraph, Z112(d)): exit 1 naming the extra and its install command, because
+#: the argv was valid and an unusable environment is not a usage error.
+MISSING_TUI_MESSAGE = (
+    "the dashboard needs the `tui` extra: install it with "
+    '`pip install "aidt[tui]"` (or `uv sync --extra tui`)'
+)
 
 #: `aidw runs`'s actions, in the order the help and the unknown-action message list them.
 #: One vocabulary for both, so `aidw runs --help` and a refusal cannot disagree.
@@ -1931,10 +1932,10 @@ def _view_connection(base: Path) -> sqlite3.Connection:
                     base, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
                 )
                 if result.unreadable:
+                    # The wording lives in `aidw/report.py` so the dashboard's in-app status
+                    # area cannot word the same §9 condition differently (Z112(f)).
                     typer.echo(
-                        f"note: {result.unreadable} run(s) could not be read and are left "
-                        "out of the index",
-                        err=True,
+                        report.index_unreadable_note(result.unreadable), err=True
                     )
     except observability.SyncLockTimeout:
         # A peer is mid-sync: the designed reader path is to read the WAL snapshot, not to
@@ -1949,11 +1950,7 @@ def _view_connection(base: Path) -> sqlite3.Connection:
     except observability.IndexUnavailable as error:
         _exit_unreadable(error)
     if lagging:
-        typer.echo(
-            "note: another sync holds the index lock; showing the last synced numbers, "
-            "which may lag it",
-            err=True,
-        )
+        typer.echo(report.INDEX_LAGGING_NOTE, err=True)
     return conn
 
 
@@ -1989,49 +1986,6 @@ def _refresh_index(base: Path) -> None:
                 )
     except (observability.IndexUnavailable, observability.SyncLockTimeout, OSError):
         return
-
-
-def _run_row(item: state_mod.RunState, state_root: Path) -> dict[str, Any]:
-    """One ``--json`` run row — ``list``'s objects and ``show``'s top level (Z109(7)).
-
-    Exactly §6.2's five fields. The two null rules are the text form's own, so a script and
-    a reader see one answer: ``reason`` is ``null`` exactly when the text row is a bare
-    outcome (§3.3 — ``succeeded``/``running`` carry no reason), and ``branch`` is ``null``
-    where the text prints ``-``, because an absent branch must stay distinguishable from one
-    literally named ``-`` (Z109's sub-seam (i)).
-    """
-    outcome = _run_outcome(item, state_root)
-    return {
-        "run_id": item.run_id,
-        "workflow": item.workflow,
-        "outcome": outcome.outcome,
-        "reason": outcome.reason,
-        "branch": item.git.get("branch") or None,
-    }
-
-
-def _recovered_stage(
-    run_directory: Path, stage: state_mod.StageRecord
-) -> state_mod.StageRecord:
-    """``stage`` with ``tool_seconds``/``tool_breakdown`` recovered from its Pi log (AC-5).
-
-    A record written before these fields existed still has Pi's per-call ``durationMs`` in
-    its stage log, so the split is recovered rather than hidden. Display-only: the returned
-    record lives in memory and ``state.json`` is left untouched by a read command (AC-5).
-    ``show``'s text loop and its ``--json`` stages both render *this* result, which is what
-    makes the two forms agree on a pre-recovery record (Z109(8)) — and the log is parsed once
-    per stage, for the total and the per-tool split together.
-    """
-    if (stage.tool_seconds is None or not stage.tool_breakdown) and stage.log:
-        recovered = pi_mod.tool_breakdown_from_log(run_directory / stage.log)
-        if recovered:
-            if stage.tool_seconds is None:
-                stage = dataclasses.replace(
-                    stage, tool_seconds=round(sum(recovered.values()), 3)
-                )
-            if not stage.tool_breakdown:
-                stage = dataclasses.replace(stage, tool_breakdown=recovered)
-    return stage
 
 
 @_command()
@@ -2141,69 +2095,25 @@ def runs(
             typer.echo(f"unknown run: {run_id}", err=True)
             raise typer.Exit(EXIT_USAGE)
         run_directory = state_mod.run_dir(runs_root, loaded.run_id)
-        # A run recorded before the tool-timing fields existed still has Pi's per-call
-        # ``durationMs`` in its stage log, so the split is recovered rather than hidden —
-        # once, for both forms, so `--json` carries exactly the values the text shows
-        # (Z109(8), AC-5).
-        stages = [_recovered_stage(run_directory, stage) for stage in loaded.stages]
+        # One renderer for both forms, owned by `aidw/report.py` (Z112(e)): the Pi-log
+        # recovery runs inside it, once for the text and once for `--json`, so the two
+        # cannot disagree on a record written before `tool_seconds` existed (Z109(8),
+        # AC-5, AC-10). The dashboard's detail panel calls the same two functions.
         if json_output:
             typer.echo(
                 json.dumps(
-                    {
-                        **_run_row(loaded, workspace.state_root),
-                        "stages": [dataclasses.asdict(stage) for stage in stages],
-                        "gates": [
-                            {
-                                "name": gate.name,
-                                "decision": gate.decision,
-                                "mechanism": gate.mechanism,
-                            }
-                            for gate in loaded.gates
-                        ],
-                        # `gate list --json`'s own `dataclasses.asdict` (Z109 sub-seam
-                        # (ii)): one recorded outcome cannot be described two ways, and
-                        # `exit_code` is carried even though the text omits it.
-                        "gate_outcomes": [
-                            dataclasses.asdict(record)
-                            for record in loaded.gate_outcomes
-                        ],
-                    }
+                    report.show_dict(
+                        loaded,
+                        run_directory=run_directory,
+                        state_root=workspace.state_root,
+                    )
                 )
             )
             return
-        typer.echo(f"run:      {loaded.run_id}")
-        typer.echo(f"workflow: {loaded.workflow}")
-        typer.echo(f"status:   {outcome_line(_run_outcome(loaded, workspace.state_root))}")
-        typer.echo(f"branch:   {loaded.git.get('branch') or '-'}")
-        for stage in stages:
-            detail = f"{stage.status} ({stage.agent}, {stage.model})"
-            if stage.duration_seconds is not None:
-                detail += f", {stage.duration_seconds:g}s"
-            if stage.cost_usd:
-                detail += f", ${stage.cost_usd:.4f}"
-            speed = throughput(stage)
-            if speed:
-                detail += f", {speed}"
-            typer.echo(f"  stage {stage.name}: {detail}")
-            measured = usage_line(stage.usage)
-            if measured:
-                typer.echo(f"          usage: {measured}")
-            timing = timing_line(stage)
-            if timing:
-                typer.echo(f"          timing: {timing}")
-            breakdown = tool_breakdown_line(stage.tool_breakdown)
-            if breakdown:
-                typer.echo(f"          tools:  {breakdown}")
-            out = stage.artifacts.get("out")
-            if out:
-                typer.echo(f"          out:   {rel_to(Path(loaded.repo_root), out)}")
-            if stage.error:
-                typer.echo(f"          error: {stage.error}")
-        for gate in loaded.gates:
-            typer.echo(f"  gate {gate.name}: {gate.decision} ({gate.mechanism})")
-        for outcome in loaded.gate_outcomes:
-            for line in verification.describe(outcome):
-                typer.echo(line)
+        for line in report.show_lines(
+            loaded, run_directory=run_directory, state_root=workspace.state_root
+        ):
+            typer.echo(line)
         return
 
     if action == "resume":
@@ -2430,16 +2340,99 @@ def _print_sync(base: Path, *, full: bool) -> None:
     except observability.IndexUnavailable as error:
         _exit_unreadable(error)
     if result.unreadable:
-        typer.echo(
-            f"note: {result.unreadable} run(s) could not be read and are left out of the "
-            "index",
-            err=True,
-        )
+        typer.echo(report.index_unreadable_note(result.unreadable), err=True)
     typer.echo(
         f"synced={result.synced} skipped={result.skipped} "
         f"unreadable={result.unreadable} removed_runs={result.removed_runs} "
         f"removed_repos={result.removed_repos}"
     )
+
+def _unknown_dashboard_action(action: str) -> str:
+    """The exit-2 refusal for an action this build does not implement (§6.3, Z112(g)).
+
+    With :data:`DASHBOARD_ACTIONS` empty the message names **no** expected token and states
+    the one valid form — the bare command — because naming a token this build does not
+    implement (OB5.1's `serve`, say) would be a lie an operator could act on. When OB5.1
+    adds `serve`, the first branch takes over and the set is named as written.
+    """
+    if DASHBOARD_ACTIONS:
+        return f"unknown action: {action} (expected {' | '.join(DASHBOARD_ACTIONS)})"
+    return (
+        f"unknown action: {action} "
+        "(expected no action — the bare `aidw dashboard` is the only valid form)"
+    )
+
+
+def _dashboard_module() -> Any:
+    """Import the TUI module, lazily (§6.1, §9, Z112(c)/(d)).
+
+    ``aidw/dashboard.py`` imports ``textual`` at module scope — it *is* the TUI — so this is
+    the one import site the missing-extra refusal guards, and the reason the core CLI never
+    needs the extra. A named function on purpose: the missing-extra test monkeypatches this
+    guard instead of uninstalling an extra the dev group carries (§12, Z112(c)).
+    """
+    from aidw import dashboard
+
+    return dashboard
+
+
+def _is_missing_textual(error: ImportError) -> bool:
+    """Whether ``error`` is the absent ``tui`` extra, not a defect in this codebase.
+
+    Only the absent optional dependency is translated into §9's exit-1 refusal — the
+    ``ModuleNotFoundError`` whose missing name is ``textual`` itself — and any other import
+    failure keeps its traceback (Z94's fail-loud rule): an ``ImportError`` raised *from*
+    a present ``textual`` (a bad name of ours in ``aidw/dashboard.py``, a missing symbol in a
+    present package) is a bug in code, not an environment to install around, so the message
+    text is never consulted — the old ``"textual" in str(error)`` fallback would eat those
+    tracebacks behind the exit-1 refusal (PR #305 #309).
+    """
+    name = getattr(error, "name", None) or ""
+    return isinstance(error, ModuleNotFoundError) and name.split(".")[0] == "textual"
+
+
+@_command()
+def dashboard(
+    action: Optional[str] = typer.Argument(
+        None, help="No action: opens the interactive TUI (`tui` extra required)."
+    ),
+) -> None:
+    """Open the interactive run dashboard (docs/specs/run-observability.md §6.3).
+
+    The flat command of §6.3/§17 Z112(g): the optional action positional defaults to the
+    TUI, so bare ``aidw dashboard`` is the whole surface this task ships and an unknown
+    action — `serve` included, until OB5.1 adds it — is the exit-2 usage error naming the
+    (empty) expected set.
+
+    ``textual`` is imported only here (§9's missing-extra bullet): the core CLI, every other
+    command and ``doctor``/``prompts check``/``agents validate`` stay dependency-free, and a
+    missing ``tui`` extra is one stderr line naming it and its install command at exit 1
+    (:data:`MISSING_TUI_MESSAGE`), never the exit 2 reserved for argv misuse. The index is
+    read once before the screen is drawn, so an unusable cache is §9's exit 1 with a message
+    rather than a traceback behind an alternate screen.
+    """
+    if action is not None and action not in DASHBOARD_ACTIONS:
+        typer.echo(_unknown_dashboard_action(action), err=True)
+        raise typer.Exit(EXIT_USAGE)
+
+    _repo, _aidt, workspace = _roots()
+    try:
+        module = _dashboard_module()
+    except ImportError as error:
+        if not _is_missing_textual(error):
+            raise
+        typer.echo(MISSING_TUI_MESSAGE, err=True)
+        raise typer.Exit(EXIT_STAGE_FAILURE)
+
+    # The whole-root base: `observability.db` and the `<repo-slug>/` children live here,
+    # while `workspace.state_root` is the *current* repo's slugged root (Z92(b)). The table
+    # spans every repo, so the app is handed the base, not the slugged root.
+    base = workspace.state_root.parent
+    try:
+        data = module.fetch_views(base)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
+    module.DashboardApp(base, data=data).run()
 
 
 @_command(
