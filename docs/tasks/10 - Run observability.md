@@ -305,16 +305,22 @@ Two citation traps, worth stating once:
 ## Epic OB4: TUI
 
 - [ ] **OB4.1. Ship the `aidw dashboard` TUI as an opt-in extra** (docs/specs/07-quality.md §16)
-  - Done when: `pyproject.toml` gains a `tui = ["textual"]` optional group; `aidw dashboard`
-    opens an interactive view (summary header, filterable run table, cost-by-model and
-    cost-by-day panels, a key to open a run's details) over the OB2.2 query functions; the
-    command degrades with a clear message when `textual` is not installed; and the component
-    tests are green.
+  - Done when: `pyproject.toml` gains a `tui = ["textual"]` optional group, mirrored into the
+    dev group so the frozen gate runs the TUI tests; `aidw dashboard` opens an interactive view
+    (summary header, filterable run table, cost-by-model and cost-by-day panels, `enter` to
+    open a run's details) over the §7.1 query functions — the OB2.2 four plus the new `runs`
+    view; the command exits 1 with one message naming the `tui` extra and its install command
+    when `textual` is not installed; and the component tests are green.
   - Tests: `tests/test_dashboard.py` — the query/rendering layer (no terminal automation
-    required for v1) and the missing-`textual` message.
-  - Deliverable: `aidw/dashboard.py` (or `aidw/dashboard_tui.py`) plus the `tui` extra.
-  - Notes: the TUI reads the index through the same functions as the CLI, so there is one
-    rendering of the data.
+    required for v1, executed because `textual` is in the dev group), the missing-`textual`
+    exit 1 and its install line, and the `runs show` rendering re-baselined on the renderer the
+    detail panel now shares.
+  - Deliverable: `aidw/dashboard.py` plus the `tui` extra and its `textual` mirror in the dev
+    group; `aidw/report.py`'s shared `runs show` renderer and the `aidw/cli.py` extraction it
+    comes from.
+  - Notes: the TUI reads the index through the same functions as the CLI — the OB2.2 four and
+    the `runs` view this task adds — and filters them in memory over one fetched set, so there
+    is one rendering of the data.
 
 ## Epic OB5: HTTP view
 

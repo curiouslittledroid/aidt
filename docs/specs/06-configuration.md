@@ -254,6 +254,10 @@ aidw runs      summary
                exit-2 usage error naming the global placement; `--reason` takes one taxonomy
                reason and is that same exit-2 usage error otherwise, and `sync` is text-only
                (docs/specs/run-observability.md §6.2, §17 Z109)
+aidw dashboard [serve [--host 127.0.0.1|0.0.0.0] [--port 8000]]
+               no action opens the TUI and requires the `tui` extra; `serve` is the HTTP
+               view, and any other action is the exit-2 usage error naming the expected set
+               (docs/specs/run-observability.md §6.3, §6.4)
 aidw prompts   list | check
 aidw gate      run <key> -- <command> [args...] | list
                run a whole-repo verification gate once per tree; a later stage of the
@@ -306,7 +310,10 @@ workflow wrote while the gate command was executing survives it, and the workflo
 is unchanged.
 
 Exit codes: `0` success/approved, `1` stage or gate failure, `2` usage/config error,
-`3` workflow blocked (needs human), `4` preflight/safety refusal.
+`3` workflow blocked (needs human), `4` preflight/safety refusal. A missing **opt-in extra** is
+exit `1` as well — `aidw dashboard` without `tui` prints one stderr line naming the extra and
+its install command — because the argv was valid and an unusable environment is not a usage
+error (docs/specs/run-observability.md §9, §17 Z112(d)).
 
 ---
 
