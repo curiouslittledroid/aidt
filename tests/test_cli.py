@@ -4,11 +4,13 @@ The `runs` sections are the run-observability surfaces: 10-OB3.1's `summary`/`st
 views, `--json` shape, per-action option validity and §4.1/§9 lazy sync
 (docs/specs/run-observability.md §6.2, §7, §7.1, §9, §11 AC-1/AC-2/AC-5, §17 Z107), then
 10-OB3.2's `failures`/`sync` plus the `list`/`show` `--json` surfaces (§6.2, §7.1, §9, AC-3,
-AC-9, AC-10, §17 Z109).
+AC-9, AC-10, §17 Z109), and 10-OB4.1's `dashboard` command: the flat action surface, the
+empty expected action set, and the guarded `tui` extra (§6.3, §9, AC-11, §17 Z112(d)/(g)).
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import fcntl
 import json
@@ -18,6 +20,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -3125,6 +3128,7 @@ SUBCOMMANDS = (
     "agents",
     "exec",
     "runs",
+    "dashboard",
     "gate",
     "prompts",
     "config",
@@ -4674,6 +4678,142 @@ def test_runs_help_and_unknown_action_name_the_observability_actions(
         "unknown action: nonsense "
         "(expected list | show | resume | summary | stats | failures | sync)\n"
     )
+
+
+# --------------------------------------------------------------------------- #
+# `aidw dashboard` — the flat action surface and the guarded extra
+# (10-OB4.1, docs/specs/run-observability.md §6.3, §9, §11 AC-11, §17 Z112(d)/(g))
+# --------------------------------------------------------------------------- #
+
+
+def _missing_textual() -> object:
+    """The guard's own failure, constructed the way ``import textual`` raises it."""
+    raise ModuleNotFoundError("No module named 'textual'", name="textual")
+
+
+def test_dashboard_is_a_flat_command_whose_default_is_the_tui() -> None:
+    """§6.3/Z112(g): one flat command, an optional action defaulting to the TUI.
+
+    The flat shape is what keeps `GlobalOptionsGroup`'s top-level-only option map and
+    :data:`SUBCOMMANDS`' footnote pin valid — a Typer sub-app would be a second command
+    shape neither covers — and the bare form is the whole shipped surface, so its action
+    set is empty until OB5.1 adds `serve`.
+    """
+    from aidw import cli as cli_module
+
+    help_text = _plain_help(["dashboard"])
+
+    assert "[action]" in help_text
+    assert "--repo" in help_text  # the global footnote still rides every subcommand
+    assert cli_module.DASHBOARD_ACTIONS == ()
+
+
+@pytest.mark.parametrize("action", ["serve", "tui", "http", "open", "nonsense"])
+def test_an_unknown_dashboard_action_is_the_exit_two_usage_error(
+    tmp_path: Path, action: str
+) -> None:
+    """Requirements 3: any action this build does not implement is argv misuse, exit 2.
+
+    The expected set is **empty** in this task, so the message names no token at all — not
+    `serve` (OB5.1's, and naming it would promise an unimplemented action) and not any
+    self-invented synonym. The assertions below are over the whole string, so a message that
+    merely added the right words beside a stray token would still fail.
+    """
+    _init_repo(tmp_path)
+
+    result = runner.invoke(app, ["--repo", str(tmp_path), "dashboard", action])
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert result.stdout == ""
+    message = result.stderr.strip()
+    assert message.startswith(f"unknown action: {action}")
+    # The *expected set* is the part after the echo of what the operator typed: with no
+    # action implemented it may name no token at all, only the bare command's form.
+    expected_part = message.split("(expected", 1)[1]
+    for token in ("serve", "tui", "http", "open", "list", "summary"):
+        assert token not in expected_part.lower(), (token, message)
+    assert "no action" in expected_part
+    assert "`aidw dashboard`" in expected_part
+    assert "Traceback" not in result.stderr
+
+
+def test_the_core_cli_runs_with_the_tui_import_guarded(
+    tmp_path: Path, monkeypatch, fake_external_clis: None
+) -> None:  # noqa: ARG001
+    """§9/Z112(d): only the dashboard action needs `textual`; the core CLI imports without it.
+
+    The guard is monkeypatched rather than the extra uninstalled (Z112(c), §12): the dev group
+    always carries `textual`. With the guard failing, every other command still runs — the
+    proof that the import is inside the action and not at module scope — while `dashboard`
+    itself is the one stderr line plus exit 1 an unusable environment owes.
+    """
+    from aidw import cli as cli_module
+
+    _init_repo(tmp_path)
+    monkeypatch.setattr(cli_module, "_dashboard_module", _missing_textual)
+
+    version = runner.invoke(app, ["version"])
+    assert version.exit_code == 0, version.output
+    doctor = runner.invoke(app, ["--repo", str(tmp_path), "runs", "list"])
+    assert doctor.exit_code == 0, doctor.output
+
+    guarded = runner.invoke(app, ["--repo", str(tmp_path), "dashboard"])
+    assert guarded.exit_code == EXIT_STAGE_FAILURE, guarded.output
+    assert guarded.stdout == ""
+    lines = [line for line in guarded.stderr.splitlines() if line.strip()]
+    # One line names the extra and its install command (a state-root *warning* `_roots()`
+    # raises for this single-checkout fixture may precede it, which is unrelated output).
+    assert lines[-1] == cli_module.MISSING_TUI_MESSAGE
+    assert sum(1 for line in lines if "tui" in line) == 1
+    assert "pip install" in lines[-1]
+    assert "aidt[tui]" in lines[-1]
+    assert "Traceback" not in guarded.stderr
+
+
+def _module_scope_textual_imports() -> set[str]:
+    """Every module under ``aidw/`` that imports ``textual`` at module scope.
+
+    Scanned on the AST rather than by grep so ``import textual.x`` and ``from textual import
+    x`` are the same finding, and module scope only: the CLI's guarded import lives inside a
+    function, where it costs the core install nothing.
+    """
+    offenders: set[str] = set()
+    for path in sorted(toolkit_root().joinpath("aidw").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            if any(name.split(".")[0] == "textual" for name in names):
+                offenders.add(path.name)
+    return offenders
+
+
+def test_only_the_tui_module_imports_textual_at_module_scope() -> None:
+    """AC-8/§9: the optional extra is imported in exactly one module — the TUI's."""
+    assert _module_scope_textual_imports() == {"dashboard.py"}
+
+
+def test_a_plain_cli_import_never_loads_the_tui_module() -> None:
+    """§9: ``import aidw.cli`` does not drag ``aidw.dashboard`` (nor, therefore, `textual`).
+
+    Checked in a fresh interpreter because this suite imports the TUI itself: the question is
+    what a plain ``aidw`` invocation loads.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, aidw.cli; print('aidw.dashboard' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.strip() == "False"
 
 
 def test_stats_repo_slug_filter_does_not_change_global_target_resolution(

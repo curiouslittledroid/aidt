@@ -304,7 +304,7 @@ Two citation traps, worth stating once:
 
 ## Epic OB4: TUI
 
-- [ ] **OB4.1. Ship the `aidw dashboard` TUI as an opt-in extra** (docs/specs/07-quality.md §16)
+- [x] **OB4.1. Ship the `aidw dashboard` TUI as an opt-in extra** (docs/specs/07-quality.md §16)
   - Done when: `pyproject.toml` gains a `tui = ["textual"]` optional group, mirrored into the
     dev group so the frozen gate runs the TUI tests; `aidw dashboard` opens an interactive view
     (summary header, filterable run table, cost-by-model and cost-by-day panels, `enter` to

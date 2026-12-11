@@ -1,10 +1,10 @@
 # Run observability — a presentation and history layer for `aidw` runs
 
-**Status.** **Partially implemented.** The taxonomy (§3), the derived index (§4–§5, §8–§9) and
-the CLI surfaces (§6.2) shipped in Phase 10 OB1–OB3; the TUI/HTTP views are pending. It is the
-design of record for the run-observability presentation layer, written before the code so the
-vocabulary, the storage rule and the surface split are settled once rather than
-negotiated per task. Implementation is Phase 10, tracked in
+**Status.** **Partially implemented.** The taxonomy (§3), the derived index (§4–§5, §8–§9),
+the CLI surfaces (§6.2) and the `aidw dashboard` TUI (§6.3) shipped in Phase 10 OB1–OB4; the
+HTTP view (§6.4) is pending. It is the design of record for the run-observability presentation
+layer, written before the code so the vocabulary, the storage rule and the surface split are
+settled once rather than negotiated per task. Implementation is Phase 10, tracked in
 `docs/tasks/10 - Run observability.md`. The decision row that records this document is
 §17 **Z84**; where this document and a task's implementation disagree, the implementation
 wins and this document is the bug.

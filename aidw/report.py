@@ -16,13 +16,24 @@ they render the query functions' frozen containers and own the whole text form �
 selection, labels and number formatting — so a CLI, a TUI and an HTTP view print the same
 thing from the same structure (Z105(b), Z107(c), Z108(g), Z109(2)). Rounding here is
 *presentation only*: the stored aggregates are never re-rounded into each other (Z105(iii)).
+
+``aidw runs show``'s rendering is here for one further reason (10-OB4.1,
+docs/specs/run-observability.md §6.3, Z112(e)): the dashboard's detail panel is that same
+rendering, from the run's own ``state.json``, so the two surfaces cannot disagree about a
+run — including the Pi-log recovery (:func:`recovered_stage`) a record written before
+``tool_seconds`` existed needs. :func:`show_lines` and :func:`show_dict` are the two forms
+of it, and both render the *recovered* stages, which is what keeps the text and ``--json``
+agreeing on such a record (AC-10).
 """
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
+from aidw import lock as lock_mod
+from aidw import pi as pi_mod
 from aidw.cost import is_unpriced, total_tokens
 from aidw.observability import FailuresView, StatGroup, StatsView, SummaryView
 from aidw.outcome import Outcome, classify_run
@@ -32,6 +43,7 @@ from aidw.state import (
     SKIP_REASON_KEY,
     SKIPPED,
     SUCCEEDED,
+    GateOutcome,
     RunState,
     StageRecord,
 )
@@ -50,6 +62,21 @@ STATS_METRICS: tuple[str, ...] = ("cost", "tokens", "duration")
 
 #: The value of `--metric` that means "every column" (§6.2's default).
 STATS_METRIC_ALL = "all"
+
+# §9's notes are constants here, not inline strings at their two call sites, because the CLI
+# view prints them on stderr and the dashboard shows them in its in-app status area (§6.3,
+# Z107(f), Z112(f)): one condition must not be worded two ways.
+def index_unreadable_note(count: int) -> str:
+    """``note: N run(s) could not be read …`` — §9's skipped-damaged-run note."""
+    return f"note: {count} run(s) could not be read and are left out of the index"
+
+
+#: §9's note for a sync lock a peer held past the timeout: the view reads the existing DB
+#: and says so. Same one-wording rule as :func:`index_unreadable_note` (Z107(e), Z112(f)).
+INDEX_LAGGING_NOTE = (
+    "note: another sync holds the index lock; showing the last synced numbers, "
+    "which may lag it"
+)
 
 #: Field order for the one-line usage summary.
 _USAGE_FIELDS = (
@@ -382,3 +409,172 @@ def summary_lines(view: SummaryView) -> list[str]:
         for failure in view.recent_failures
     )
     return lines
+
+
+# --------------------------------------------------------------------------- #
+# The `aidw runs show` rendering, shared with the dashboard's detail panel
+# (10-OB4.1, docs/specs/run-observability.md §6.3, §11 AC-10/AC-11, Z112(e))
+# --------------------------------------------------------------------------- #
+
+
+def run_outcome(record: RunState, state_root: Path) -> Outcome:
+    """The record's §3.3 outcome, with ``lock_held`` read from the read-only probe.
+
+    Only a ``running`` record needs the lock fact — it is what separates §3.1's `running`
+    from `interrupted` — so only a ``running`` record is probed; every other record
+    classifies with ``lock_held=False``, which no reason predicate reads (Z88(b)). The probe
+    itself never takes the lock (``aidw.lock.is_held``), so ``runs list``/``show`` and the
+    dashboard's detail panel stay read-only surfaces (§2, §6.5).
+
+    Extracted from ``aidw/cli.py``'s old ``_run_outcome`` (Z112(e)) so the dashboard's
+    detail panel classifies the run its row names exactly as ``aidw runs show`` does.
+    """
+    lock_held = record.status == RUNNING and lock_mod.is_held(
+        state_root, Path(record.repo_root)
+    )
+    return classify_run(record, lock_held=lock_held)
+
+
+def recovered_stage(run_directory: Path, stage: StageRecord) -> StageRecord:
+    """``stage`` with ``tool_seconds``/``tool_breakdown`` recovered from its Pi log (AC-5).
+
+    A record written before these fields existed still has Pi's per-call ``durationMs`` in
+    its stage log, so the split is recovered rather than hidden. Display-only: the returned
+    record lives in memory and ``state.json`` is left untouched by a read command (AC-5).
+    ``show``'s text loop and its ``--json`` stages both render *this* result, which is what
+    makes the two forms agree on a pre-recovery record (Z109(8)) — and the log is parsed
+    once per stage, for the total and the per-tool split together.
+
+    Extracted from ``aidw/cli.py``'s old ``_recovered_stage`` (Z112(e)); it stays *before*
+    the rendering, because a renderer fed unrecovered stages silently diverges text from
+    JSON.
+    """
+    if (stage.tool_seconds is None or not stage.tool_breakdown) and stage.log:
+        recovered = pi_mod.tool_breakdown_from_log(run_directory / stage.log)
+        if recovered:
+            if stage.tool_seconds is None:
+                stage = dataclasses.replace(
+                    stage, tool_seconds=round(sum(recovered.values()), 3)
+                )
+            if not stage.tool_breakdown:
+                stage = dataclasses.replace(stage, tool_breakdown=recovered)
+    return stage
+
+
+def run_row(record: RunState, state_root: Path) -> dict[str, Any]:
+    """One ``--json`` run row — ``runs list``'s objects and ``show``'s top level (Z109(7)).
+
+    Exactly §6.2's five fields. The two null rules are the text form's own, so a script and
+    a reader see one answer: ``reason`` is ``null`` exactly when the text row is a bare
+    outcome (§3.3 — ``succeeded``/``running`` carry no reason), and ``branch`` is ``null``
+    where the text prints ``-``, because an absent branch must stay distinguishable from one
+    literally named ``-`` (Z109's sub-seam (i)).
+    """
+    outcome = run_outcome(record, state_root)
+    return {
+        "run_id": record.run_id,
+        "workflow": record.workflow,
+        "outcome": outcome.outcome,
+        "reason": outcome.reason,
+        "branch": record.git.get("branch") or None,
+    }
+
+
+def _show_stages(record: RunState, run_directory: Path) -> list[StageRecord]:
+    """``record``'s stages with the Pi-log recovery applied — once, for both forms."""
+    return [recovered_stage(run_directory, stage) for stage in record.stages]
+
+
+def show_lines(
+    record: RunState, *, run_directory: Path, state_root: Path
+) -> list[str]:
+    """``aidw runs show``'s text: the §3.3 status word and every recorded stage/gate.
+
+    ``run_directory`` is the run's own directory (its Pi logs live beside ``state.json``) and
+    ``state_root`` is the *slugged* state root the read-only lock probe takes. Both are
+    explicit because the dashboard's selected row may belong to a **different repo** than
+    the one ``aidw runs show`` would resolve from the cwd (§6.3's
+    ``<state-root-base>/<repo_slug>/runs/<run-id>/state.json`` rule).
+
+    Pure in the sense that matters to AC-5: it prints nothing, writes nothing and returns
+    the lines ``aidw runs show`` echoes in order, so a caller renders the run without owning
+    the format.
+    """
+    stages = _show_stages(record, run_directory)
+    lines = [
+        f"run:      {record.run_id}",
+        f"workflow: {record.workflow}",
+        f"status:   {outcome_line(run_outcome(record, state_root))}",
+        f"branch:   {record.git.get('branch') or '-'}",
+    ]
+    for stage in stages:
+        detail = f"{stage.status} ({stage.agent}, {stage.model})"
+        if stage.duration_seconds is not None:
+            detail += f", {stage.duration_seconds:g}s"
+        if stage.cost_usd:
+            detail += f", ${stage.cost_usd:.4f}"
+        speed = throughput(stage)
+        if speed:
+            detail += f", {speed}"
+        lines.append(f"  stage {stage.name}: {detail}")
+        measured = usage_line(stage.usage)
+        if measured:
+            lines.append(f"          usage: {measured}")
+        timing = timing_line(stage)
+        if timing:
+            lines.append(f"          timing: {timing}")
+        breakdown = tool_breakdown_line(stage.tool_breakdown)
+        if breakdown:
+            lines.append(f"          tools:  {breakdown}")
+        out = stage.artifacts.get("out")
+        if out:
+            lines.append(f"          out:   {rel_to(Path(record.repo_root), out)}")
+        if stage.error:
+            lines.append(f"          error: {stage.error}")
+    for gate in record.gates:
+        lines.append(f"  gate {gate.name}: {gate.decision} ({gate.mechanism})")
+    for outcome in record.gate_outcomes:
+        lines.extend(_gate_outcome_lines(outcome))
+    return lines
+
+
+def _gate_outcome_lines(outcome: GateOutcome) -> list[str]:
+    """``verification.describe``'s rendered lines for one recorded gate outcome.
+
+    Imported here rather than at module scope: ``aidw/verification.py`` is the gate module
+    and a presentation module importing it at import time would drag the whole gate path into
+    every `report` reader for one rendering function.
+    """
+    from aidw import verification
+
+    return verification.describe(outcome)
+
+
+def show_dict(
+    record: RunState, *, run_directory: Path, state_root: Path
+) -> dict[str, Any]:
+    """``aidw runs show --json``: the structured mirror of :func:`show_lines` (AC-10).
+
+    Same five top-level fields as :func:`run_row`, then ``stages`` (the **post-recovery**
+    :class:`aidw.state.StageRecord` fields, so JSON and text agree on a record written
+    before ``tool_seconds`` existed), ``gates`` as the ``name``/``decision``/``mechanism``
+    trio, and ``gate_outcomes`` as :class:`aidw.state.GateOutcome`'s own structured fields —
+    never ``verification.describe``'s rendered lines, which are presentation (Z109(8)).
+    """
+    stages = _show_stages(record, run_directory)
+    return {
+        **run_row(record, state_root),
+        "stages": [dataclasses.asdict(stage) for stage in stages],
+        "gates": [
+            {
+                "name": gate.name,
+                "decision": gate.decision,
+                "mechanism": gate.mechanism,
+            }
+            for gate in record.gates
+        ],
+        # `gate list --json`'s own `dataclasses.asdict` (Z109 sub-seam (ii)): one recorded
+        # outcome cannot be described two ways, and `exit_code` is carried even though the
+        # text omits it.
+        "gate_outcomes": [dataclasses.asdict(outcome) for outcome in record.gate_outcomes],
+    }
