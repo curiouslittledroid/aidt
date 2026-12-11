@@ -1126,6 +1126,139 @@ def test_readonly_open_rejects_any_missing_index_table(
         obs.open_db_readonly(base)
 
 
+def _rename_runs_column(base: Path) -> None:
+    """Drift the old probes could not see: the tables and the version stay current."""
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _column_names_of(base: Path, table: str) -> list[str]:
+    """The stored column order of one index table, read without the code under test."""
+    conn = _connect(base)
+    try:
+        return [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
+    finally:
+        conn.close()
+
+
+def _declared_columns(table: str) -> list[str]:
+    return [name for name, _ in obs._COLUMNS[table]]
+
+
+def test_a_cache_with_a_renamed_column_is_rebuilt_whole(tmp_path: Path) -> None:
+    """§9's third trigger (Z111): a column the DDL names and the file lost is drift.
+
+    The state Z110(g) could only contain: tables present, ``meta.schema_version`` current,
+    one column renamed by a hand edit. ``CREATE TABLE IF NOT EXISTS`` is a no-op for it, so
+    before Z111 every sync died on ``table runs has no column named cost_usd`` and the only
+    recovery was deleting the file by hand. The column set is now part of what opening
+    validates, which makes the delete-safe whole-file replacement apply — proven by
+    ``scratch``, the table an in-place repair would keep.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("CREATE TABLE scratch (a TEXT)")
+        conn.commit()
+    finally:
+        conn.close()
+    _rename_runs_column(base)
+
+    result = obs.sync(base, full=True)
+
+    assert (result.synced, result.unreadable) == (1, 0)
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+    assert _one(base, "runs")["cost_usd"] == _record().totals()["cost_usd"]
+    assert "scratch" not in _table_names(base)  # replaced whole, never repaired in place
+
+
+def test_a_cache_with_an_unexpected_column_is_drift_too(tmp_path: Path) -> None:
+    """A column the file added is not the declared schema either: the file is foreign."""
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("ALTER TABLE stages ADD COLUMN hand_edit TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = obs.sync(base, full=True)
+
+    assert result.synced == 1
+    assert _column_names_of(base, "stages") == _declared_columns("stages")
+
+
+def test_a_missing_table_is_not_column_drift(tmp_path: Path) -> None:
+    """Only *present* tables are compared, so #296's fresh-stamp refusal still stands.
+
+    A missing table is the one shape ``CREATE TABLE IF NOT EXISTS`` does heal, and it has an
+    owner on each path already; calling it drift would route the read side through a rebuild
+    it must not attempt and would replace review follow-up #296's ``missing table(s)``
+    refusal with a whole-file rebuild.
+    """
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("DROP TABLE stages")
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = _connect(base)
+    try:
+        assert obs._column_drift(conn) is None
+    finally:
+        conn.close()
+    with pytest.raises(obs.IndexUnavailable, match="missing table\\(s\\): stages"):
+        obs.open_db_readonly(base)
+
+
+def test_readonly_open_rejects_a_renamed_column(tmp_path: Path) -> None:
+    """Z111: the read contract includes the columns, so a drifted file is refused unread."""
+    base = _base(tmp_path)
+    _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+    _rename_runs_column(base)
+
+    with pytest.raises(obs.IndexUnavailable, match="missing column\\(s\\): cost_usd"):
+        obs.open_db_readonly(base)
+
+
+def test_is_stale_notices_a_renamed_column(tmp_path: Path) -> None:
+    """Z111, read side: drift is rebuild-due even when the mtime rule calls the file fresh.
+
+    The same trap ``test_is_stale_fails_open_toward_rebuild_on_a_version_mismatch`` covers
+    one level up: ``state.json`` older than the stamp, so the mtime rule answers "not
+    stale" — yet every query against the file raises. Staleness here means "cannot answer",
+    and the answer is the lazy sync's whole-file replacement (Z108(a)'s fail-open rule).
+    """
+    base = _base(tmp_path)
+    run_directory = _write_run(base, BASE_SLUG, RUN_ID, _record())
+    obs.sync(base)
+    past = datetime.now(timezone.utc).timestamp() - 3600
+    os.utime(_state_json(run_directory), (past, past))
+    _rename_runs_column(base)
+
+    assert obs.is_stale(base) is True
+
+    # The stale answer is the healing one: the next sync replaces the file whole, so the
+    # rows are re-read into the declared columns (a rebuilt file carries no stamp, which is
+    # why every run is due again rather than skipped).
+    assert obs.sync(base).synced == 1
+    assert _column_names_of(base, "runs") == _declared_columns("runs")
+    assert [row["run_id"] for row in _read(base, "runs")] == [RUN_ID]
+
+
 def test_read_guard_translates_driver_errors_but_not_a_code_defect(tmp_path: Path) -> None:
     """§9/Z108(b): a damaged index is the refusal; a wrong statement keeps its traceback.
 

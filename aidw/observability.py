@@ -376,6 +376,53 @@ def _index_tables_exist(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
+def _column_drift(conn: sqlite3.Connection) -> str | None:
+    """The first §5 table whose stored **column names** differ from the declared ones.
+
+    §9's third replacement trigger (Z111). The schema check that already existed compares
+    ``meta.schema_version`` and table *presence*; this one compares the columns, because
+    ``CREATE TABLE IF NOT EXISTS`` restores a missing table and never a renamed, dropped or
+    added column — so a hand-edited cache would answer every existing probe and then raise
+    ``OperationalError: table runs has no column named cost_usd`` from the INSERT it is
+    synced with, a state nothing could heal short of ``rm observability.db``.
+
+    Compared against :data:`_COLUMNS`, the **one** source :func:`_ddl` and
+    :func:`_insert_sql` both derive from: a mismatch therefore cannot come from a code
+    defect of ours (the DDL and the INSERT cannot disagree with themselves), only from a
+    file altered outside the toolkit, which is exactly the damage the delete-safe rule
+    (Z92(f)) exists for. Names, not declared types: SQLite is dynamically typed, so a
+    retyped column changes no behaviour this code relies on, and an identity change is
+    what ``INDEX_SCHEMA_VERSION`` is for.
+
+    An **absent** table is not drift: its presence already has an owner on each path
+    (:func:`_index_tables_exist` on the write side, the ``missing table(s)`` probe on the
+    read side) and it is the one shape ``CREATE TABLE IF NOT EXISTS`` does heal, so calling
+    it column drift would route a partial index through a needless whole-file rebuild and
+    change nothing (review follow-up #296 keeps that refusal).
+    """
+    present = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for table in TABLES:
+        if table not in present:
+            continue
+        stored = tuple(
+            str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
+        )
+        declared = tuple(name for name, _ in _COLUMNS[table])
+        missing = [name for name in declared if name not in stored]
+        extra = [name for name in stored if name not in declared]
+        if missing or extra:
+            parts: list[str] = []
+            if missing:
+                parts.append(f"missing column(s): {', '.join(missing)}")
+            if extra:
+                parts.append(f"unexpected column(s): {', '.join(extra)}")
+            return f"index table {table!r} {'; '.join(parts)}"
+    return None
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     with conn:
         for statement in SCHEMA_STATEMENTS:
@@ -387,11 +434,14 @@ def _connect(path: Path) -> sqlite3.Connection:
 
     Raises :class:`sqlite3.DatabaseError` for the two conditions §4 calls corruption — an
     error while opening the file (sqlite's own "file is not a database") and a failing
-    ``PRAGMA quick_check`` — and also for the two cache states §9 says rebuild whole, because
-    from the cache's point of view they are the same situation: unusable and rebuildable — a
-    DB written by an incompatible *index* schema version, and a DB whose tables exist but
-    whose ``meta`` table carries no ``schema_version`` row at all (Z106(d)), which is what a
-    failed first sync leaves when its ``meta`` rows roll back after the DDL committed.
+    ``PRAGMA quick_check`` — and also for the three cache states §9 says rebuild whole,
+    because from the cache's point of view they are the same situation: unusable and
+    rebuildable — a DB written by an incompatible *index* schema version, a DB whose tables
+    exist but whose ``meta`` table carries no ``schema_version`` row at all (Z106(d)), which
+    is what a failed first sync leaves when its ``meta`` rows roll back after the DDL
+    committed, and a DB one of whose §5 tables has lost, gained or renamed a column the
+    declared schema names (Z111), which ``CREATE TABLE IF NOT EXISTS`` cannot heal and no
+    INSERT against it accepts.
     :func:`open_db` answers all of them by replacing the file whole; there is no migration
     path (§4, Z92(f)).
     """
@@ -418,6 +468,11 @@ def _connect(path: Path) -> sqlite3.Connection:
                 f"expected {INDEX_SCHEMA_VERSION!r}"
             )
         _create_schema(conn)
+        # Checked *after* the DDL: a fresh DB and a missing table are healed by it, while a
+        # table that already exists keeps whatever columns the file gave it (Z111).
+        drift = _column_drift(conn)
+        if drift is not None:
+            raise sqlite3.DatabaseError(f"{path.name} {drift}")
     except BaseException:
         conn.close()
         raise
@@ -461,8 +516,9 @@ def open_db_readonly(state_root: Path) -> sqlite3.Connection:
     cache answers it and then dies on ``no such column: g.ordinal``, a file missing
     ``stages`` answers it and then dies on ``no such table``. The lock-timeout reader path
     (§9, Z107(e)) is the one that lands here with whatever the peer left, so the probe
-    checks exactly what the renderers need: every §5 table present and the current index
-    schema version (reviews #295/#296 — there is no migration, only rebuild or refuse).
+    checks exactly what the renderers need: every §5 table present, its declared columns
+    the ones the file carries (Z111), and the current index schema version (reviews
+    #295/#296 — there is no migration, only rebuild or refuse).
     """
     path = db_path(state_root)
     try:
@@ -484,6 +540,9 @@ def open_db_readonly(state_root: Path) -> sqlite3.Connection:
             raise sqlite3.DatabaseError(
                 f"index schema {stored!r}, expected {INDEX_SCHEMA_VERSION!r}"
             )
+        drift = _column_drift(conn)
+        if drift is not None:
+            raise sqlite3.DatabaseError(drift)
     except sqlite3.Error as error:
         conn.close()
         raise IndexUnavailable(f"cannot read {path}: {error}") from error
@@ -552,7 +611,9 @@ def is_stale(state_root: Path) -> bool:
     ``meta.schema_version`` is not the current one (an index an older toolkit wrote must
     rebuild through :func:`open_db`'s whole-file replacement, §9 — there is no migration),
     or its stored ``meta.last_sync_at`` is **older than the newest ``state.json`` mtime** —
-    the literal §4.1 rule the lazy sync implements. ``state_root`` is the whole-root base
+    the literal §4.1 rule the lazy sync implements — or one of its §5 tables has drifted
+    from the declared columns (Z111), which the mtime rule alone would call fresh and every
+    query would then fail on. ``state_root`` is the whole-root base
     (``WorkspacePaths.state_root.parent``), the same argument :func:`sync` takes, so a
     view is never silently scoped to one repo (Z92(b)).
 
@@ -576,6 +637,8 @@ def is_stale(state_root: Path) -> bool:
         # — not the reader — must route it through `open_db`'s whole-file replacement (§9).
         if _stored_schema_version(conn) != INDEX_SCHEMA_VERSION:
             return True
+        if _column_drift(conn) is not None:
+            return True
         stored = _meta(conn, META_LAST_SYNC_AT)
     except sqlite3.Error:
         return True
@@ -595,10 +658,11 @@ def open_db(state_root: Path) -> sqlite3.Connection:
     file is deleted whole and recreated rather than repaired (Z92(f)): one of the two
     corruption triggers §4 names is a :class:`sqlite3.DatabaseError` (which covers sqlite's
     "file is not a database" on open), the other a failing ``PRAGMA quick_check``, and §9
-    adds the two cache states that rebuild whole for the same delete-safe reason — an
-    incompatible stored ``meta.schema_version`` and the meta-less table set an interrupted
-    first sync leaves (Z106(d)). The retry is a single one — a replacement that still fails
-    raises, because a DB that cannot be created is a real error, not corruption.
+    adds the three cache states that rebuild whole for the same delete-safe reason — an
+    incompatible stored ``meta.schema_version``, the meta-less table set an interrupted
+    first sync leaves (Z106(d)), and a table whose columns drifted from the declared ones
+    (Z111). The retry is a single one — a replacement that still fails raises, because a DB
+    that cannot be created is a real error, not corruption.
     """
     path = db_path(state_root)
     path.parent.mkdir(parents=True, exist_ok=True)

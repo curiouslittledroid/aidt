@@ -1,8 +1,8 @@
 # Run observability — a presentation and history layer for `aidw` runs
 
-**Status.** **Partially implemented.** The taxonomy (§3) and the derived index (§4–§5,
-§8–§9) shipped in Phase 10 OB1–OB2; the surfaces (§6) are pending. It is the design of
-record for the run-observability presentation layer, written before the code so the
+**Status.** **Partially implemented.** The taxonomy (§3), the derived index (§4–§5, §8–§9) and
+the CLI surfaces (§6.2) shipped in Phase 10 OB1–OB3; the TUI/HTTP views are pending. It is the
+design of record for the run-observability presentation layer, written before the code so the
 vocabulary, the storage rule and the surface split are settled once rather than
 negotiated per task. Implementation is Phase 10, tracked in
 `docs/tasks/10 - Run observability.md`. The decision row that records this document is
@@ -83,6 +83,16 @@ be opened at all (Z107(e)); a lazy sync that skipped damaged runs names the coun
 `summary` is text-only, `--json` being `stats`'s (Z107(h)). §6.2, §7.1, §9, §11 and §12 are
 the places they are written down. The decision row is §17 **Z107**; the implementation task is
 OB3.1 in `docs/tasks/10 - Run observability.md`.
+
+**Amended (10-OB3.2 follow-up).** §9 gains the check that closes the state Z110(g) could only
+contain. A cache whose tables and `meta.schema_version` are current but one of whose columns
+was renamed, dropped or added — by a hand edit, never by this toolkit — is now a **third**
+whole-file replacement trigger rather than a permanent exit-1 refusal, because the columns are
+compared on open against the one `_COLUMNS` source the DDL and every `INSERT` derive from: a
+mismatch can only come from a foreign file, never from a code defect. So `aidw runs sync` is
+the recovery it is documented to be, a query command heals the cache itself, and the read
+side keeps its refusal for the case it alone faces — a peer holding the sync lock, so the
+repair cannot run. The decision row is §17 **Z111**.
 
 **Amended (10-OB3.2 preflight).** The `failures`/`sync` surface and the two new `--json` shapes
 are fixed here rather than left to the task that ships them: `failures` renders the shipped
@@ -680,6 +690,21 @@ with the index about whether a lock is live.
   roll back after the DDL committed (Z106(d)). The check runs on open, so an old cache rebuilds
   itself with no migration and no manual delete, while a genuinely fresh DB (no tables yet)
   passes untouched.
+- **A cache whose tables are current but whose columns are not:** `CREATE TABLE IF NOT
+  EXISTS` restores a missing table and never a renamed, dropped or added column, so a hand
+  edit that changes one leaves a file that answers every earlier probe — the version row,
+  the table set — while the next `INSERT` dies on `table runs has no column named
+  cost_usd`. The column set is therefore checked on open, per table, against §5's **one**
+  source: the same `_COLUMNS` the DDL and every `INSERT` derive from, so a mismatch can
+  only come from a file altered outside the toolkit, never from a disagreement between our
+  own DDL and our own statements. It answers the same whole-file replacement a corrupt file
+  gets (Z92(f)): `open_db` unlinks and rebuilds, so an explicit `aidw runs sync` is the
+  recovery it is documented to be, and `is_stale` counts the drift as rebuild-due even when
+  the mtime rule would call the file fresh, so a query command heals the cache instead of
+  exiting 1 until someone deletes a file. A **read-only** open keeps the refusal, because it
+  holds no sync lock and may not replace the file under a syncing peer: one line naming
+  `observability.db` and its drifted column, exit 1, never a traceback — the same form §9
+  gives every other unusable cache (Z107(e), Z111).
 - **A run's `state.json` unreadable or a schema mismatch:** `list_runs` already skips
   unreadable records (`aidw/state.py`); `sync` does the same, so one damaged run directory
   never blocks the index, matching the existing `list_runs`/`list_chains` contract. "Unreadable"

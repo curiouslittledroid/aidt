@@ -284,7 +284,7 @@ Two citation traps, worth stating once:
     read with its stderr note, the skipped-run note, the literal `no runs` and `summary`'s
     text-only surface. Implement them; do not re-decide one locally.
 
-- [ ] **OB3.2. Ship `aidw runs failures` and `sync`, and add `--json` to `list`/`show`** (docs/specs/06-configuration.md §14)
+- [x] **OB3.2. Ship `aidw runs failures` and `sync`, and add `--json` to `list`/`show`** (docs/specs/06-configuration.md §14)
   - Done when: `aidw runs failures [--reason <r>] [--since/--until] [--json]` groups
     the reason-carrying runs — `failed`/`blocked`/`aborted`/`interrupted`, never `running` —
     by taxonomy reason and names the failing stage or gate, printing `no failures` when
