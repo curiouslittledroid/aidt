@@ -5117,6 +5117,39 @@ def test_runs_sync_exits_one_when_a_peer_holds_the_lock(
     assert not obs.db_path(base).exists()  # nothing was rebuilt behind the peer's lock
 
 
+def test_runs_sync_refuses_a_cache_the_rebuild_cannot_repair(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """§9/Z108(b): the explicit rebuild refuses a cache it cannot heal — never a traceback.
+
+    The `sync` counterpart of
+    :func:`test_an_index_backed_view_refuses_a_cache_the_lazy_sync_cannot_repair`:
+    `runs sync` is the recovery path an operator runs precisely when the cache is
+    suspect, so a renamed-column cache (current tables and version, one column lost —
+    beyond ``open_db``'s whole-file replacement) must reach the operator as the same
+    exit-1 refusal naming ``observability.db``, with and without ``--full``.
+    """
+    base, alpha, _, _ = _seed_view_tree(tmp_path, monkeypatch)
+    assert _invoke(alpha, "summary").exit_code == 0
+
+    conn = sqlite3.connect(obs.db_path(base))
+    try:
+        conn.execute("ALTER TABLE runs RENAME COLUMN cost_usd TO cost_usd_moved")
+        conn.commit()
+    finally:
+        conn.close()
+    for path in base.glob("*/runs/*/state.json"):
+        os.utime(path, (time.time(), time.time()))
+    assert obs.is_stale(base) is True  # the rebuild is due and cannot repair the cache
+
+    for argv in (("sync",), ("sync", "--full")):
+        result = _invoke(alpha, *argv)
+        assert result.exit_code == EXIT_STAGE_FAILURE, (argv, result.output)
+        assert result.stdout == "", argv
+        assert str(obs.db_path(base)) in result.stderr, argv
+        assert "Traceback" not in result.stderr, argv
+
+
 def test_runs_list_json_is_the_pinned_row_shape(tmp_path: Path, monkeypatch) -> None:
     """AC-10/Z109(7)+(i): one ``{"runs": [...]}`` object of five-field rows.
 

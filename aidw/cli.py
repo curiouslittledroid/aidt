@@ -2409,14 +2409,24 @@ def _print_sync(base: Path, *, full: bool) -> None:
     view falls back to the numbers it already has (§9, Z107(e)); an explicit sync may not,
     because publishing the rebuild is its whole job — a stale read here would report work
     that was never done (Z109(5)).
+
+    The explicit sync runs under the same :func:`aidw.observability.read_guard` the lazy
+    syncs use (Z108(b)): ``open_db``'s whole-file replacement cannot heal a cache whose
+    tables and version are current but which lost a column — the guard turns that residue
+    into the §9 exit-1 refusal naming the file, never a traceback. :class:`SyncLockTimeout`
+    is a ``RuntimeError``, not a :class:`sqlite3.Error`, so the guard leaves it for the
+    handler below.
     """
     try:
-        result = observability.sync(
-            base, full=full, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
-        )
+        with observability.read_guard(base):
+            result = observability.sync(
+                base, full=full, lock_timeout=observability.SYNC_LOCK_TIMEOUT_SECONDS
+            )
     except observability.SyncLockTimeout as error:
         typer.echo(f"`runs sync` could not take the index lock: {error}", err=True)
         raise typer.Exit(EXIT_STAGE_FAILURE)
+    except observability.IndexUnavailable as error:
+        _exit_unreadable(error)
     if result.unreadable:
         typer.echo(
             f"note: {result.unreadable} run(s) could not be read and are left out of the "
