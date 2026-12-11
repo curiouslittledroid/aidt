@@ -57,6 +57,7 @@
 | `docs/specs/target-repo-config.md` | The `<target>/aidw/config.yaml` contract, field by field | Writing a target repo's config |
 | `docs/specs/aidw-config.schema.json` | The machine-readable form of that contract | Validating an editor setup |
 | `docs/specs/roadmap-format.md` | The roadmap format AIDT owns, with the canonical example | Writing or parsing a roadmap |
+| `docs/specs/run-observability.md` | The outcome/reason taxonomy, the derived `observability.db` index, the `runs` query + CLI views and the dashboard | Asking where a run count, cost or failure reason comes from, or changing a view |
 | `docs/releasing.md` | Tag-based release process and the two install forms | Shipping a version |
 | `docs/prompt-to-fix-stage-gating.md` | **Historical** (pre-07-C7.1b): what each stage of the retired hardcoded `prompt → … → fix` chain checked; `docs/specs/chain-contract.md` is the live contract | Understanding a run from before the chain layer |
 | `docs/onboarding-overview.md` | Generated architecture tour (knowledge graph) | First week on the repo |
@@ -106,6 +107,10 @@ Full story, including the order of the appends and the `append_agents_md` marker
 | `mcp_config:` set but the stage died with `Unknown option: --mcp-config` | That flag belongs to a Pi extension (e.g. `pi-mcp-adapter`), not stock Pi — see the MCP deep dive |
 | A stage ran that had nothing to do | Check the stage's `when=`/`when_paths` in `docs/specs/workflow-stages.md` |
 | A dry run created no run directory | By design — `--dry-run` creates no run state at all (docs/specs/08-decisions.md §17 Z14) |
+| `aidw runs summary`/`stats`/`failures` report nothing while `runs list` shows runs | The three views read the **derived index**, not `state.json`. `aidw runs sync` rebuilds it; `runs list`/`show` need no index at all |
+| I deleted `<state root>/observability.db` — did I lose run history? | No. It is a cache (`state.json` is the source of truth), it is always safe to delete, and `aidw runs sync` recreates it whole (docs/specs/run-observability.md §4) |
+| `runs stats --repo <path>` is a usage error | `stats`'s `--repo` is a **repo slug**, not a path, and only `stats` takes it; the global `--repo <path>` goes before the subcommand |
+| `aidw dashboard` exits 1 with one line naming the `tui` extra | The TUI is opt-in: `pip install "aidt[tui]"` (or install the `aidt[tui] @ git+…` tool form in `README.md` §Install) |
 
 ---
 
@@ -174,6 +179,7 @@ uv run aidw --version                 # works anywhere, no target repo
 uv run aidw agents list               # agent ids, models, tool allowlists
 uv run aidw agents show implementer   # one agent's resolved config, incl. agents_md path
 uv run aidw implement <task> --dry-run   # full stage plan, zero writes, no Pi model call
+uv run aidw runs summary              # today's outcomes, cost and recent failures, all repos
 pi mcp list                           # which MCP servers Pi would connect, and their tools
 ```
 

@@ -43,6 +43,22 @@ commit SHA instead; `@main` also works but is unpinned and therefore not reprodu
 The `uvx` form needs `--from <git-url>`: a bare `uvx aidw` resolves a package named `aidw` from
 PyPI, which is not this repository.
 
+The `aidw dashboard` TUI is an **opt-in extra** (`tui`, which brings `textual`): the core
+toolkit and every other command, `aidw doctor` included, stay dependency-free. Add the extra to
+the primary form, or to an environment that already has `aidt`:
+
+```bash
+uv tool install "aidt[tui] @ git+https://github.com/curiouslittledroid/aidt@v3.1.0"
+pip install "aidt[tui]"        # an environment that already has aidt
+```
+
+In a checkout of this repository the extra is already selected — `textual` is in the `dev`
+dependency group, so the Development commands below install it ([Development](#development)).
+
+Without it, `aidw dashboard` exits `1` with one stderr line naming the extra and the command to
+run — valid argv, unusable environment, so it is not the exit-2 usage error. See
+[`aidw dashboard`](#aidw-dashboard--the-run-view-opt-in).
+
 Smoke-check the install from the control worktree of a bootstrapped workspace (see
 [Workspace layout and bootstrap](#workspace-layout-and-bootstrap)):
 
@@ -171,6 +187,12 @@ approval decisions can be applied on their own.
 | 6 | `aidw fix` + review/fix loop | ✅ |
 | 7 | Hardening, tests, README | ✅ |
 | — | `aidw approve-followups` (standalone approval step) | ✅ |
+
+Phase 10 (**run observability**, [`docs/tasks/10 - Run observability.md`](./docs/tasks/10%20-%20Run%20observability.md))
+has shipped OB1–OB4: the outcome/reason taxonomy, the derived `observability.db` index, the
+`aidw runs summary`/`stats`/`failures`/`sync` views with `--json` on `list`/`show`, and the
+opt-in `aidw dashboard` TUI ([`docs/specs/run-observability.md`](./docs/specs/run-observability.md)).
+The HTTP view (`dashboard serve`) and the interactive command actions are still open.
 
 ## Prerequisites
 
@@ -701,10 +723,77 @@ events Pi streams:
 `+` = a tool call. It appears only when stderr is a terminal, so CI logs and piped output stay
 clean; `--progress` forces it on and `--no-progress` turns it off.
 
+### `aidw runs` — inspecting what happened
+
+`runs list` and `runs show` read `<state root>/<repo-slug>/runs/<run-id>/state.json` directly,
+so they work with no index at all; `--json` emits one object carrying the same content as the
+text form (`{"runs": [...]}` for `list`, a structured mirror of `show` with its stages, gates
+and recorded gate outcomes).
+
 ```bash
-aidw runs list
-aidw runs show <run-id>
+aidw runs list                      # every run: id, workflow, outcome (reason), branch
+aidw runs show <run-id>             # stages, gates, recorded gate outcomes
+aidw runs show <run-id> --json      # the same, for a script
+
+aidw runs summary                   # today: outcome counts, active runs, recent failures, cost
+aidw runs stats --by model          # also --by day, --by workflow
+aidw runs stats --by workflow --metric cost --since 2026-12-01 --until 2026-12-11
+aidw runs stats --by model --repo <repo-slug> --json
+
+aidw runs failures                   # the reason-carrying runs, grouped by reason
+aidw runs failures --reason gate-red --since 2026-12-01
+aidw runs sync                       # rebuild the index and report what it did
 ```
+
+`summary`, `stats`, `failures` and `sync` read a **derived index** — `<state root>/observability.db`,
+one SQLite cache over every repo's `state.json` (docs/specs/run-observability.md §4). It is a
+cache and never a second write path: the JSON stays the source of truth, no workflow reads or
+writes the DB, and deleting the file is always safe because `aidw runs sync` rebuilds it whole.
+The three views sync it lazily first when it is missing or stale, so you never have to call
+`sync` yourself; `sync` is there when you want the rebuild to report itself —
+`synced=… skipped=… unreadable=… removed_runs=… removed_repos=…`, exit `0` even when a damaged
+run had to be skipped (the count also goes to stderr as a `note:`), and exit `1` only when
+another process holds the sync lock. `--full` rescans everything instead of only the runs
+changed since the last sync.
+
+`failures` groups the `failed`/`blocked`/`aborted`/`interrupted` runs by reason and names the
+stage or gate carrying each one; `--reason` takes one value from the closed taxonomy and refuses
+anything else (exit 2). The two empty states are worded apart on purpose: `no runs` when the
+state root has recorded nothing, `no failures` when the runs it holds carry no matching failure.
+`stats`'s `--repo` is a **repo slug, not a path** (the global `--repo <path>` still goes before
+the subcommand, and `list`/`show`/`failures`/`sync` refuse a slug outright), and `sync` is
+text-only. The run's own `state.json` stays the record; nothing here writes one.
+
+### `aidw dashboard` — the run view (opt-in)
+
+`aidw dashboard` opens the same data as an interactive terminal screen: a header of today's
+summary, a run table you filter live by repo/workflow/outcome/model/day, cost-by-model and
+cost-by-day panels, and the selected run's details. The details panel is *the* `runs show`
+rendering — one rendering of a run, not a second one — and the table and both panels come from
+the same query functions the CLI uses (docs/specs/run-observability.md §6.3). The views are fetched once at
+open, so a filter or sort change re-renders in memory instead of re-querying.
+
+```bash
+aidw dashboard
+```
+
+| Key | Does |
+|---|---|
+| `tab` | move between the run table (focus on open) and the filter input |
+| `enter` | open the selected run's details |
+| `r` | re-sync and re-fetch |
+| `s` / `o` | cycle the sort column / its direction |
+| `escape` | clear the filters |
+| `q` | quit |
+
+Filters are one `key=value` line — `repo=`, `workflow=`, `outcome=`, `model=`, `day=`, `sort=`,
+`order=` — several separated by spaces; an unknown key or value is reported in the app's status
+area instead of silently matching nothing. That status area carries §9's two notes (a skipped
+damaged run, a cache a peer is mid-sync on) in the same wording `aidw runs` uses on stderr, and
+an unreadable run is reported there rather than crashing the screen. The empty table says
+`no runs` when nothing is recorded and `no runs match these filters` when the filters exclude
+everything. The command is flat: `aidw dashboard` is the TUI, and any other action — `serve`
+included, until the HTTP view ships — is the exit-2 usage error.
 
 ### Agents
 
@@ -764,7 +853,13 @@ aidw run       --list [--json]
                | <chain> [--set k=v ...] [--resume] [--from <step-id>] [--dry-run]
 aidw tasks     [--todo] [--phase NN] [--epic X] [--next]
 aidw agents    list | show <id> | validate
-aidw runs      list | show <id> | resume <id>
+aidw runs      list [--json] | show <run-id> [--json] | resume <run-id>
+               | summary
+               | stats --by model|day|workflow [--metric cost|tokens|duration|all]
+                 [--since <date>] [--until <date>] [--repo <slug>] [--json]
+               | failures [--reason <r>] [--since <date>] [--until <date>] [--json]
+               | sync [--full]
+aidw dashboard  (the TUI; requires the `tui` extra)
 aidw prompts   list | check
 aidw exec      --agent <id> --prompt <name|path> [--label <name>] [--dry-run]
 aidw gate      run <key> -- <command> [args...] [--run <id>] [--stage <name>]
@@ -803,8 +898,9 @@ terminal, not an auto-approval for a script, so `--yes` remains the way through 
 
 ## Exit codes
 
-`0` success/approved · `1` stage failure · `2` usage/config · `3` blocked (needs a human) ·
-`4` preflight/safety refusal.
+`0` success/approved · `1` failure — a stage or gate, or an environment that cannot be used
+(a missing opt-in extra such as `tui`, an index that cannot be read) · `2` usage/config ·
+`3` blocked (needs a human) · `4` preflight/safety refusal.
 
 ## Cost control and retries
 
