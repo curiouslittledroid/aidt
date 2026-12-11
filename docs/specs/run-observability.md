@@ -108,6 +108,22 @@ are the places they are written down, and `docs/specs/06-configuration.md` §14'
 synopsis now lists `failures`/`sync` and the `--json` on `list`/`show`. The decision row is
 §17 **Z109**; the implementation task is OB3.2 in `docs/tasks/10 - Run observability.md`.
 
+**Amended (10-OB4.1 preflight).** §6.3's TUI surface is fixed here rather than left to the task
+that ships it: the run table is fed by a **fifth** pure query function `runs` — the only reading
+that satisfies both the table and §7.1's one-query-path rule, since the OB2.2 four cannot list a
+succeeded run older than seven days — whose `model` filter is a `stages` join (§7.1,
+Z112(a)); filtering and sorting happen in memory over views fetched once at open (Z112(b)); the
+`textual` dependency is mirrored into the `[dependency-groups]` dev list so the unchanged frozen
+gate executes the component tests (Z112(c)); a missing `textual` is one stderr line naming the
+`tui` extra and its install command at exit 1 (§9, Z112(d)); `enter` opens the `runs show`
+rendering of the row's own `state.json` through a renderer shared from `aidw/report.py`
+(Z112(e)); the lifecycle is sync-on-open plus a manual refresh, with §9's notes in an in-app
+status area (Z112(f)); and the command is a flat action surface whose default action is the TUI
+(Z112(g)), in `aidw/dashboard.py` (Z112(h)). §6.3, §7.1, §9, §11 (AC-11) and §12 are the places
+they are written down, and `docs/specs/06-configuration.md` §14 gains the `aidw dashboard`
+synopsis and exit 1's unusable-environment meaning. The decision row is §17 **Z112**; the
+implementation task is OB4.1 in `docs/tasks/10 - Run observability.md`.
+
 ---
 
 ## 1. Purpose and scope
@@ -574,8 +590,35 @@ consumers (Z107(h)). On an empty state root `summary` prints the same literal `n
 
 `aidw dashboard` opens an interactive terminal view: a header of today's summary, a run
 table filtered live by repo/workflow/outcome/model/day, a cost-by-model and cost-by-day
-panel, and a keyboard shortcut that opens a selected run's details. It reads the index
-through the same query functions as the CLI, so there is one rendering of the data.
+panel, and `enter` on a selected row opens that run's details. It reads the index through
+the same query functions as the CLI, so there is one rendering of the data.
+
+The command is **flat** — one `dashboard` action command whose optional action positional
+defaults to the TUI and whose unknown action is the exit-2 usage error naming the expected
+set, the `runs`/`gate` precedent — so OB5's `serve` (§6.4) is one more action and never a
+second command shape (Z112(g)).
+
+**The table and both panels are rendered from views fetched once, and filtering is in
+memory.** The table is one unfiltered, all-time `runs` view (§7.1's fifth query function);
+the panels are `summary`/`stats` with `since`/`until` unset. A filter or sort change
+re-renders without re-querying — Z105(g)'s "a presentation layer re-sorts without
+re-querying" applied to the whole surface — which §10's few-hundred-KB-to-low-MB bound
+makes a non-question (Z112(b)).
+
+**The details panel is the `runs show` rendering.** `enter` resolves the selected row's own
+`<state-root-base>/<repo_slug>/runs/<run-id>/state.json` and renders it through the renderer
+`aidw/report.py` shares with `aidw runs show`, Pi-log recovery included, so a record written
+before `tool_seconds` existed reads the same in both surfaces: one rendering of a run
+(§6.3's own rule, AC-6's one vocabulary), and never an index-only panel, which would lack
+the recovered tool-timing fields the show path displays (Z112(e)).
+
+**The lifecycle is sync-on-open plus a manual refresh.** The app mirrors
+`aidw/cli.py:_view_connection` at open — a lazy sync when the index is stale, a sync lock
+held past the timeout reading the existing DB, a read-only connection — and shows §9's two
+notes (a skipped damaged run, a lagging peer's sync) in an in-app status area with the same
+wording, because Textual's alternate screen wipes whatever the command printed to stderr
+before the app started. A refresh key re-runs that open path; v1 has no background timer
+(Z112(f)).
 
 ### 6.4 HTTP view (stdlib, zero new deps)
 
@@ -610,10 +653,10 @@ which to print.
 
 ### 7.1 The query functions
 
-The four views are four pure read functions in `aidw/observability.py`, and they are the only
-query path: the CLI (§6.2), the TUI (§6.3) and the HTTP view (§6.4) each render one of these
-structures, so no surface queries the tables itself and "one rendering of the data" (§6.3) is
-the returned shape rather than a convention.
+The five views are five pure read functions in `aidw/observability.py`, and they are the
+only query path: the CLI (§6.2), the TUI (§6.3) and the HTTP view (§6.4) each render one of
+these structures, so no surface queries the tables itself and "one rendering of the data"
+(§6.3) is the returned shape rather than a convention.
 
 | Function | Answers | Filters |
 |---|---|---|
@@ -621,7 +664,15 @@ the returned shape rather than a convention.
 | `stats` | the By model / By day / By workflow aggregations over cost, tokens and duration | `since`, `until`, `repo` |
 | `failures` | the Failures bullet above, grouped by reason with each group naming its failing stage/gate | `reason`, `since`, `until`, `repo` |
 | `active` | the Active runs bullet above | — |
+| `runs` | one row per run in the state root — the row set §6.3's table renders | `repo`, `workflow`, `outcome`, `model`, `since`, `until` |
 
+- **`runs` is the fifth view, added by OB4.1's preflight (Z112(a)).** It answers §6.3's
+  filterable table, which the other four cannot: `active` returns only `is_active` rows,
+  `failures` only reason-carrying runs, and `summary`/`stats` only aggregates, so a succeeded
+  run older than `summary`'s seven-day window is unreachable through them. It returns a frozen
+  `RunsView`, and its filters select rows rather than reshape the answer. `model` is the one
+  filter with no `runs` column — model lives on `stages` (§5) — so that filter is a `stages`
+  join, matching a run when any of its stages recorded that model.
 - **Purity is literal.** Every function takes a caller-owned `sqlite3.Connection` and only
   SELECTs: no `open_db`, no mkdir, no schema creation and no write. `open_db` is a write path
   (§4's whole-file corrupt-DB replacement), so a read never calls it; §9's "query commands
@@ -644,10 +695,10 @@ the returned shape rather than a convention.
   (`since <= day <= until`), date strings, either optional, so `--until 2026-12-08` includes
   that day (Z105(f)).
 - **Ordering is deterministic**: stat groups ascend by group key (model name, ISO day or
-  workflow), and the failure lists (`summary`'s recent failures and `failures`' groups) and
-  `active`'s rows are newest-first by `created_at` with `(repo_slug, run_id)` breaking ties, so
-  equal inputs return byte-equal structures and a presentation layer re-sorts without
-  re-querying (Z105(g)).
+  workflow), and the failure lists (`summary`'s recent failures and `failures`' groups),
+  `active`'s rows and `runs`' rows are newest-first by `created_at` with `(repo_slug, run_id)`
+  breaking ties, so equal inputs return byte-equal structures and a presentation layer re-sorts
+  without re-querying (Z105(g)).
 
 ## 8. Active runs and interruptions
 
@@ -775,6 +826,12 @@ with the index about whether a lock is live.
 - **State root inside a working tree (single-checkout):** the DB sits beside `state.json`
   in the already-machine-local, already-ignored state root; it adds no new
   write-outside-the-repo surface beyond the state root `aidw` already owns.
+- **A missing opt-in extra:** `textual` is imported only inside the `dashboard` action, so the
+  core CLI never needs it; when the import fails the command prints one stderr line naming the
+  `tui` extra and its install command and exits **1**. That extends exit 1's §14 meaning
+  ("stage or gate failure") to an unusable environment, the `config show` fail-closed
+  precedent, while exit 2 stays reserved for argv misuse — a valid `aidw dashboard` told that
+  an extra is missing must not read as a typo'd flag to a script (Z112(d)).
 
 ## 10. Security, privacy, and operations
 
@@ -804,6 +861,7 @@ with the index about whether a lock is live.
 - `AC-8`: no new hard dependency is added to the core package; `textual` is the only new optional dependency.
 - `AC-9`: `aidw runs sync` prints one line of `SyncResult` counts and exits 0, naming an `unreadable` count on stderr; a peer holding the sync lock past the timeout is exit 1 naming that lock, never a stale read, and `--json` is refused at exit 2.
 - `AC-10`: `aidw runs list --json` emits one `{"runs": [...]}` object of `run_id`/`workflow`/`outcome`/`reason`/`branch` rows in `list_runs` order — `reason` and `branch` `null` where the text form is a bare outcome or `-`, `{"runs": []}` on an empty root — and `aidw runs show --json` emits one object of `run_id`/`workflow`/`outcome`/`reason`/`branch`/`stages`/`gates`/`gate_outcomes` whose stage fields are the ones the text form displays (Pi-log recovery included) and whose `gate_outcomes` are `state.GateOutcome`'s structured fields, never `verification.describe`'s rendered lines.
+- `AC-11`: `aidw dashboard` opens the §6.3 view over the §7.1 query functions — the summary header, the `runs` table filtered in memory by repo/workflow/outcome/model/day, and the cost-by-model and cost-by-day panels — and `enter` on a selected row prints for that run the same rendering `aidw runs show` prints, read from its own `state.json`; §9's notes appear in the app's status area, and a missing `textual` is one stderr line naming the `tui` extra and its install command at exit 1.
 
 ## 12. Test approach
 
@@ -828,13 +886,15 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   every row with its 0-based `ordinal`; a forced collision counts one `unreadable` while the
   other runs' rows survive; the failures detail breaks the tie on `ordinal ASC`), and
   one-damaged-run-does-not-block. `tests/test_observability.py`.
-- The query functions: over a seeded index, the four views' aggregation correctness, the
-  seven-UTC-day recent window at both edges, `running` absent from `failures` while
-  `failed`/`blocked`/`aborted`/`interrupted` are grouped with their failing stage/gate named,
-  the inclusive `since`/`until` day bounds and the `reason`/`repo` filters, each structure's
-  deterministic order, and that every function is pure over a caller-owned connection — a call
-  creates no file, no schema and no row, and changes neither the index nor a `state.json`.
-  `tests/test_observability.py`.
+- The query functions: over a seeded index, the five views' aggregation and row-selection
+  correctness, the seven-UTC-day recent window at both edges, `running` absent from `failures`
+  while `failed`/`blocked`/`aborted`/`interrupted` are grouped with their failing stage/gate
+  named, the inclusive `since`/`until` day bounds and the `reason`/`repo` filters, `runs`'
+  unfiltered all-time row set with each of its filters narrowing it and `model` matching
+  through `stages` (a succeeded run older than seven days is reachable there and not through
+  `summary`), each structure's deterministic order, and that every function is pure over a
+  caller-owned connection — a call creates no file, no schema and no row, and changes neither
+  the index nor a `state.json`. `tests/test_observability.py`.
 - The CLI: the existing fake-run/fake-stage seam (`tests/test_cli.py`) extended to pin
   `summary`/`stats`/`failures`/`sync` text and `--json` shapes (the literal `no runs` empty
   root, `stats`'s `--repo` slug filter beside the non-`stats` exit-2 refusal, `summary`'s
@@ -856,7 +916,11 @@ function over `RunState`, and `sync` is a pure function over a fixture state tre
   endpoints are read-only and that non-loopback binding is refused without the flag.
   `tests/test_dashboard.py`.
 - The TUI: component-level tests over its query functions and rendering (no terminal
-  automation required for v1).
+  automation required for v1), executed by the unchanged frozen gate because `textual` is
+  mirrored into the `[dependency-groups]` dev list rather than installed by a CI-only extra —
+  the missing-`textual` path is the import guard monkeypatched, never an environment without
+  the extra — plus the `runs show` rendering re-baselined on the renderer the detail panel now
+  shares. `tests/test_dashboard.py`.
 - Doc drift: once agreed, the decision row and the `index.md`/`07-quality.md` citations
   are pinned by the existing `tests/test_design_doc.py` / `tests/test_specs_layout.py`
   conventions, exactly as Phase 08/09 do.
