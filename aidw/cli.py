@@ -2379,11 +2379,16 @@ def _dashboard_module() -> Any:
 def _is_missing_textual(error: ImportError) -> bool:
     """Whether ``error`` is the absent ``tui`` extra, not a defect in this codebase.
 
-    Only the optional dependency is translated into §9's exit-1 refusal; any other import
-    failure is a bug in our own module and keeps its traceback (Z94's fail-loud rule).
+    Only the absent optional dependency is translated into §9's exit-1 refusal — the
+    ``ModuleNotFoundError`` whose missing name is ``textual`` itself — and any other import
+    failure keeps its traceback (Z94's fail-loud rule): an ``ImportError`` raised *from*
+    a present ``textual`` (a bad name of ours in ``aidw/dashboard.py``, a missing symbol in a
+    present package) is a bug in code, not an environment to install around, so the message
+    text is never consulted — the old ``"textual" in str(error)`` fallback would eat those
+    tracebacks behind the exit-1 refusal (PR #305 #309).
     """
     name = getattr(error, "name", None) or ""
-    return name.split(".")[0] == "textual" or "textual" in str(error)
+    return isinstance(error, ModuleNotFoundError) and name.split(".")[0] == "textual"
 
 
 @_command()

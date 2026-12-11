@@ -49,7 +49,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, Input, Static
 from typer.testing import CliRunner
 
 import aidw
@@ -455,9 +455,155 @@ def test_a_filter_typo_lands_in_the_status_area(
         state.set_filters_text("nonsense=1")
     assert len(state.rows) == 4
 
-    state.note("unknown filter: nonsense (expected repo | workflow)")
+    # The parse failure itself surfaces: the state's one filter-error slot carries it
+    # (PR #305 F1) — the app no longer appends a note per keystroke.
     assert "unknown filter" in state.status_text()
     assert len(state.rows) == 4  # the last good selection still renders
+
+
+def test_input_changed_replaces_the_visible_filter_error_without_recording_notes(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #305 F1: the user-visible handler keeps one current parse error.
+
+    ``Input.Changed`` is the seam that previously appended every intermediate typo to the
+    open-path notes.  Mounting the real app and driving that handler proves the status widget
+    shows only the latest error, while a valid edit clears it; making ``note`` fail also proves
+    filter errors do not enter the persistent open-path note stream.
+    """
+    base, _, _, _ = state_tree
+    application = dashboard.DashboardApp(base, data=dashboard.fetch_views(base))
+
+    def filter_errors_must_not_be_open_path_notes(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("filter parse errors must use the single filter-error slot")
+
+    monkeypatch.setattr(application.state, "note", filter_errors_must_not_be_open_path_notes)
+
+    async def exercise() -> None:
+        async with application.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            for text in ("r", "re", "repo", "nonsense=1"):
+                application.on_input_changed(SimpleNamespace(value=text))
+
+            status = application.query_one("#status", Static)
+            expected = "unknown filter: nonsense (expected " + " | ".join(
+                dashboard.FILTER_KEYS
+            ) + ")"
+            assert status.content == expected
+            assert "\n" not in str(status.content)
+
+            application.on_input_changed(
+                SimpleNamespace(value=f"repo={_workspace(state_tree[2]).repo_slug}")
+            )
+            assert status.content == ""
+
+    asyncio.run(exercise())
+
+
+def test_filter_errors_never_accumulate_and_a_valid_filter_clears_them(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+) -> None:
+    """PR #305 F1: one error slot, not one line per keystroke — and a parse clears it.
+
+    Typing a term fires ``Input.Changed`` per keystroke, so the intermediate texts are parsed
+    too: every one of them fails, and only the latest error may survive. A later valid text
+    (the empty string among them) must clear the slot entirely.
+    """
+    base, _, _, runs = state_tree
+    state = dashboard.DashboardState(base, data=dashboard.fetch_views(base))
+
+    # The keystroke sequence of typing `repo=x`: every bare prefix of the key name fails
+    # to parse, and each failure replaces the last one in the single slot.
+    for text in ("r", "re", "repo"):
+        with pytest.raises(ValueError, match="filter term"):
+            state.set_filters_text(text)
+    with pytest.raises(ValueError, match="unknown filter"):
+        state.set_filters_text("nonsense=1")
+
+    # One slot: the latest error only, never the stacked history.
+    assert state.status_text().count("\n") == 0
+    assert state.status_text() == "unknown filter: nonsense (expected " + " | ".join(
+        dashboard.FILTER_KEYS
+    ) + ")"
+
+    # Correcting the text clears the status area: no stale error survives a valid filter.
+    state.set_filters_text(f"repo={_workspace(state_tree[2]).repo_slug}")
+    assert state.status_text() == ""
+    assert len(state.rows) == 2
+
+
+def test_escape_clears_the_filters_the_input_and_the_stale_typo_together(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+) -> None:
+    """PR #305 #308: the clear path drops the typo slot the abandoned text left behind.
+
+    Reproduced headlessly through the real app: typing ``nonsense=1`` puts ``unknown filter…``
+    in the status area, and the pre-F2 escape cleared the filters while that stale error
+    survived them. The cycled sort is the state a clear must keep — and the cleared
+    ``#filters`` input is the widget agreement ``prevent(Input.Changed)`` buys, because its
+    ``""`` parse would build a default filter set and undo the sort.
+    """
+    base, _, _, _ = state_tree
+    application = dashboard.DashboardApp(base, data=dashboard.fetch_views(base))
+
+    async def exercise() -> None:
+        async with application.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            application.action_cycle_sort()
+            assert application.state.filters.sort == dashboard.SORT_COST
+            status = application.query_one("#status", Static)
+            filters_input = application.query_one("#filters", Input)
+            filters_input.focus()
+            await pilot.press(*"nonsense=1")
+            await pilot.pause()
+            assert filters_input.value == "nonsense=1"
+            assert "unknown filter" in str(status.content)
+
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # The widget, the filter state and the status agree: text, filters and slot all
+            # cleared — and the sort the clear is documented to keep is still the cycled one.
+            assert filters_input.value == ""
+            assert str(status.content) == ""
+            assert application.state.status_text() == ""
+            assert application.state.filters == dashboard.DashboardFilters(
+                sort=dashboard.SORT_COST
+            )
+            assert len(application.state.rows) == 4
+
+    asyncio.run(exercise())
+
+
+def test_the_sort_path_keeps_the_typo_slot_only_the_clear_path_drops_it(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+) -> None:
+    """PR #305 #308: ``set_filters`` never clears the slot — only the clear path does.
+
+    ``action_cycle_sort``/``action_toggle_order`` go through :meth:`set_filters`, and the
+    input's typo is still on screen while they run: clearing the slot there would hide a
+    live error, so the clear is reserved to ``action_clear_filters``/``clear_filter_error``.
+    """
+    base, _, _, _ = state_tree
+    state = dashboard.DashboardState(base, data=dashboard.fetch_views(base))
+    with pytest.raises(ValueError, match="unknown filter"):
+        state.set_filters_text("nonsense=1")
+
+    # A sort change re-renders from memory; the typed text is unchanged, so its error stays.
+    state.set_filters(state.filters.replace(sort=dashboard.SORT_COST))
+    assert "unknown filter" in state.status_text()
+
+    state.clear_filter_error()
+    assert state.status_text() == ""
+
+    # §9's open-path notes and the filter error compose without touching each other.
+    state.note(report.INDEX_LAGGING_NOTE)
+    with pytest.raises(ValueError, match="unknown filter"):
+        state.set_filters_text("nonsense=1")
+    assert state.status_text() == "\n".join(
+        (report.INDEX_LAGGING_NOTE, state._filter_error)
+    )
 
 
 # --------------------------------------------------------------------------- #

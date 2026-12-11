@@ -352,6 +352,10 @@ class DashboardState:
         self.base = Path(base)
         self.data = data
         self.filters = DashboardFilters()
+        #: One filter-error slot, replaced per parse (review follow-up PR #305 F1): the input
+        #: fires ``Input.Changed`` per keystroke, so appending a note per failure would stack
+        #: every intermediate typo. ``None`` means the current text parses.
+        self._filter_error: str | None = None
 
     def refresh(self) -> None:
         """Re-run the open path — the refresh key's whole behaviour (§6.3, Z112(f)).
@@ -366,11 +370,35 @@ class DashboardState:
         self.filters = filters
 
     def set_filters_text(self, text: str) -> None:
-        """Apply the filter input's text; :class:`ValueError` is the caller's to surface."""
-        self.filters = parse_filters(text)
+        """Apply the filter input's text; :class:`ValueError` is the caller's to surface.
+
+        A parse failure lands in this state's single filter-error slot — the *latest* error,
+        replacing the previous one — and a success clears the slot (PR #305 F1), so the
+        status area never shows a stale or stacked typo note after the text parses again.
+        """
+        try:
+            self.filters = parse_filters(text)
+        except ValueError as error:
+            self._filter_error = str(error)
+            raise
+        self._filter_error = None
+
+    def clear_filter_error(self) -> None:
+        """Drop the current filter error — the programmatic clear path (PR #305 #308).
+
+        The escape key's clear abandons the input text wholesale, so a typo it produced is no
+        longer applied anywhere and must not outlive it in the status area. Only this path:
+        :meth:`set_filters` must keep the slot, or a sort-key change would hide an on-screen
+        typo that still parses against the input's own text.
+        """
+        self._filter_error = None
 
     def note(self, text: str) -> None:
-        """Append a line to the status area's notes (a filter typo, a failed refresh)."""
+        """Append a line to the status area's notes (a failed refresh).
+
+        Open-path notes only — a filter typo goes to the single filter-error slot
+        :meth:`set_filters_text` keeps, never here (PR #305 F1).
+        """
         if self.data is None:
             return
         self.data = dataclasses.replace(self.data, notes=(*self.data.notes, text))
@@ -387,8 +415,9 @@ class DashboardState:
         return filter_rows(self.data.runs, self.filters)
 
     def status_text(self) -> str:
-        """The status area's text: §9's notes, one per line, or the empty string."""
-        return "\n".join(self.notes)
+        """The status area's text: §9's notes then the filter error, one per line."""
+        lines = (*self.notes, *((self._filter_error,) if self._filter_error else ()))
+        return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- #
@@ -487,8 +516,9 @@ class DashboardApp(App[None]):
     def on_input_changed(self, event: Input.Changed) -> None:
         try:
             self.state.set_filters_text(event.value)
-        except ValueError as error:
-            self.state.note(str(error))
+        except ValueError:
+            # The parse failure is already in the state's single filter-error slot (PR #305
+            # F1) — no note per keystroke, and a successful parse clears the slot itself.
             if self._widgets_ready:
                 self.query_one("#status", Static).update(self.state.status_text())
             return
@@ -527,4 +557,12 @@ class DashboardApp(App[None]):
     def action_clear_filters(self) -> None:
         """Clear every filter dimension; the sort is untouched."""
         self.state.set_filters(self.state.filters.cleared())
+        # The abandoned text is no longer applied, so its typo must not survive the clear in
+        # the status area (PR #305 #308) — and the widget must agree with the state, so its
+        # text goes too. `prevent` keeps the assignment from re-firing `Input.Changed`: its
+        # `""` parse would build a default filter set and undo the sort this clear keeps.
+        self.state.clear_filter_error()
+        if self._widgets_ready:
+            with self.prevent(Input.Changed):
+                self.query_one("#filters", Input).value = ""
         self.reflect()

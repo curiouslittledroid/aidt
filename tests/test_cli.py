@@ -4770,6 +4770,73 @@ def test_the_core_cli_runs_with_the_tui_import_guarded(
     assert "Traceback" not in guarded.stderr
 
 
+def test_the_tui_guard_matches_only_an_absent_textual_not_a_defect_inside_it() -> None:
+    """PR #305 #309: the absent-extra test, exactly — never the error message text.
+
+    The pre-fix guard also accepted ``"textual" in str(error)``, so an ``ImportError``
+    *raised from a present* ``textual`` (``from textual.widgets import BadName`` —
+    ``ImportError("cannot import name 'Foo' from 'textual.widgets'")``) was reported
+    as the missing extra at exit 1 instead of keeping its traceback (Z94). Only the
+    ``ModuleNotFoundError`` whose missing name is ``textual`` itself is the environment;
+    everything else is a bug in code.
+    """
+    from aidw import cli as cli_module
+
+    # The absent extra, first-party and deep: both are the environment.
+    assert cli_module._is_missing_textual(
+        ModuleNotFoundError("No module named 'textual'", name="textual")
+    )
+    assert cli_module._is_missing_textual(
+        ModuleNotFoundError("No module named 'textual.widgets'", name="textual.widgets")
+    )
+
+    # A defect inside the present package is not the extra: no translation, keep the
+    # traceback. The old `"textual" in str(error)` fallback ate exactly these.
+    assert not cli_module._is_missing_textual(
+        ImportError(
+            "cannot import name 'NoSuchWidget' from 'textual.widgets'",
+            name="textual.widgets",
+        )
+    )
+    assert not cli_module._is_missing_textual(
+        ImportError("textual blew up", name="textual.widgets")
+    )
+    assert not cli_module._is_missing_textual(
+        ModuleNotFoundError("No module named 'aidw.reports'", name="aidw.reports")
+    )
+
+
+def test_a_defect_inside_textual_keeps_its_traceback_behind_the_dashboard(
+    tmp_path: Path, monkeypatch, fake_external_clis: None
+) -> None:  # noqa: ARG001
+    """PR #305 #309: an internal textual ``ImportError`` raises, never the exit-1 refusal.
+
+    The monkeypatched guard raises the failure ``from textual.widgets import NoSuchWidget``
+    produces (Z112(c), §12): the dev group always carries ``textual``, so the real path
+    cannot be produced by uninstalling. Pre-fix, ``dashboard`` swallowed it behind
+    :data:`MISSING_TUI_MESSAGE` and exit 1 — the exact defect the narrow guard repairs.
+    """
+    from aidw import cli as cli_module
+
+    _init_repo(tmp_path)
+
+    def _broken_textual() -> object:
+        """The guard's own failure, constructed the way a present ``textual`` raises it."""
+        raise ImportError(
+            "cannot import name 'NoSuchWidget' from 'textual.widgets'",
+            name="textual.widgets",
+        )
+
+    monkeypatch.setattr(cli_module, "_dashboard_module", _broken_textual)
+
+    guarded = runner.invoke(app, ["--repo", str(tmp_path), "dashboard"])
+
+    assert isinstance(guarded.exception, ImportError), guarded.output
+    assert "cannot import name" in str(guarded.exception)
+    assert "NoSuchWidget" in str(guarded.exception)
+    assert cli_module.MISSING_TUI_MESSAGE not in guarded.stderr
+
+
 def _module_scope_textual_imports() -> set[str]:
     """Every module under ``aidw/`` that imports ``textual`` at module scope.
 
