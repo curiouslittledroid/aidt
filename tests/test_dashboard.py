@@ -712,6 +712,85 @@ def test_the_app_mounts_and_paints_the_fetched_views(
     asyncio.run(exercise())
 
 
+def test_the_table_holds_focus_at_mount_so_the_bindings_reach_the_app(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+) -> None:
+    """§17 Z114: the app's single-letter bindings must work before the operator tabs.
+
+    Textual routes printable keys to the focused widget, so an input-first default made
+    ``r``/``s``/``o``/``q`` type themselves into the filter box — the 10-OB4.1 integration pass
+    saw ``q`` produce ``filter term 'q' is not key=value …`` instead of a quit, and the footer
+    show only ``esc Clear filters``. The table holds focus instead; one ``tab`` still reaches
+    the filter, which is why the inverse (a focused input swallowing ``s``) is asserted too.
+    """
+    base, _, _, _ = state_tree
+    application = dashboard.DashboardApp(base, data=dashboard.fetch_views(base))
+
+    async def exercise() -> None:
+        async with application.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            table = application.query_one("#runs", DataTable)
+            filters_input = application.query_one("#filters", Input)
+            assert application.focused is table
+
+            # `s`/`o` reach their actions: the sort cycles and flips, the input stays empty.
+            await pilot.press("s")
+            await pilot.pause()
+            assert application.state.filters.sort == dashboard.SORT_COST
+            await pilot.press("o")
+            await pilot.pause()
+            assert application.state.filters.descending is False
+            assert filters_input.value == ""
+
+            # …and `tab` moves focus into the filter, where the same key is input text.
+            await pilot.press("tab")
+            await pilot.pause()
+            assert application.focused is filters_input
+            await pilot.press("s")
+            await pilot.pause()
+            assert filters_input.value == "s"
+
+    asyncio.run(exercise())
+
+
+def test_the_two_empty_states_are_worded_apart(
+    state_tree: tuple[Path, Path, Path, dict[str, state_mod.RunState]],
+    tmp_path: Path,
+) -> None:
+    """§6.3/§17 Z114: ``no runs`` and ``no runs match these filters`` are not interchangeable.
+
+    A filter that matches none of the fetched runs is not an empty index, and an empty state
+    root has nothing to filter. The integration pass found ``reflect`` answering each case with
+    the other's sentence, and no test pinned either string — so both directions are asserted
+    against the mounted screen here.
+    """
+    base, _, _, _ = state_tree
+    application = dashboard.DashboardApp(base, data=dashboard.fetch_views(base))
+    # A base that has never recorded a run: the open path builds an empty index from it.
+    empty_base = tmp_path / "empty-state"
+    empty = dashboard.DashboardApp(empty_base, data=dashboard.fetch_views(empty_base))
+
+    async def exercise() -> None:
+        async with application.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            application.state.set_filters_text("model=no-such-model")
+            application.reflect()
+            await pilot.pause()
+            assert application.query_one("#runs", DataTable).row_count == 0
+            assert str(application.query_one("#detail", Static).content) == (
+                "no runs match these filters"
+            )
+
+        async with empty.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            assert empty.state.data is not None
+            assert empty.state.data.runs.runs == ()
+            assert empty.query_one("#runs", DataTable).row_count == 0
+            assert str(empty.query_one("#detail", Static).content) == "no runs"
+
+    asyncio.run(exercise())
+
+
 # --------------------------------------------------------------------------- #
 # The details panel — the `runs show` rendering (Z112(e), AC-10/AC-11)
 # --------------------------------------------------------------------------- #

@@ -31,6 +31,12 @@ status area's wording but not its placement, so the notes render in a full-width
 the filter input and the table. Filtering is expressed as one ``key=value`` input
 (``repo``/``workflow``/``outcome``/``model``/``day``) because that is the one control that
 carries all five §6.3 dimensions without inventing a modal per dimension.
+
+Two defaults are pinned by the hand-run integration pass of 10-OB4.1 (§17 Z114) rather than by
+§6.3, which names neither: the **table holds focus at mount**, because a focused ``Input``
+swallows printable keys and the single-letter bindings were unreachable until the operator
+tabbed away; and the two empty states are worded apart — ``no runs`` for an index with no
+runs at all, ``no runs match these filters`` when the fetched runs are all filtered out.
 """
 
 from __future__ import annotations
@@ -480,6 +486,13 @@ class DashboardApp(App[None]):
         table.add_columns(*TABLE_COLUMNS)
         self._widgets_ready = True
         self.reflect()
+        # The table takes focus, not the filter input (§17 Z114). Textual routes printable keys
+        # to a focused `Input`, so an input-first default made `r`/`s`/`o`/`q` type themselves
+        # into the filter box — `q` became `filter term 'q' is not key=value …` instead of a
+        # quit — until the operator tabbed out. Focus first on the table keeps every binding a
+        # single letter (no `r`/`s`/`o`/`q` can be input text there) and one `tab` still
+        # reaches the filter.
+        table.focus()
 
     # -- rendering ---------------------------------------------------------- #
 
@@ -503,8 +516,11 @@ class DashboardApp(App[None]):
         for cells in table_rows(data.runs, self.state.filters):
             table.add_row(*cells)
         if not self._displayed:
+            # Two different empty states (§17 Z114): a state root with no runs at all cannot be
+            # "filtered to nothing", and a filter that matches none of the fetched runs is not
+            # an empty index. The integration pass found these branches swapped.
             self.query_one("#detail", Static).update(
-                "no runs" if data.runs.runs else "no runs match these filters"
+                "no runs match these filters" if data.runs.runs else "no runs"
             )
         else:
             self.query_one("#detail", Static).update(

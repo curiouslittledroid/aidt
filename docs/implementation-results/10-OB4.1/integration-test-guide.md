@@ -10,6 +10,14 @@ explicit non-goals). This guide is written from those two documents and from the
 **nothing in it has been executed by the toolkit**. Every outcome below is either quoted from
 the changed files or cited from a build-results row — no run was performed to produce it.
 
+> **Revision (10-OB4.1, hand-run pass, `docs/specs/08-decisions.md` §17 Z114).** The guide was
+> then executed on this worktree with a real terminal. Two of its expectations were wrong about
+> the code, and the code was wrong twice over: the run table now holds focus at mount so the
+> single-letter bindings work before `tab`, `escape` clears the filter input's text as well as
+> the filter set, and the two empty states are worded apart (the `reflect()` branches were
+> swapped). S3, S4, S10 and S11 below state the corrected behaviour, Z114 records the decision,
+> and the gate counts are the ones re-measured after the fix (`3766 passed`, gate `suite`).
+
 ## 1. What this guide covers
 
 This procedure exercises the change of task 10-OB4.1 on branch `10-OB4.1`: the new pure query
@@ -72,7 +80,8 @@ uv build --out-dir "$(mktemp -d)"
 
 **Expected observable result.** `uv sync --frozen` exits 0 and reports a `Checked … packages`
 line (the build results record `Checked 24 packages`). `pytest` exits 0; the build results
-record `3758 passed` on tree `36d3924004e3`, cited from gate `suite`. `aidw doctor` exits 0 and
+record `3758 passed` on tree `36d3924004e3`, cited from gate `suite` — the hand-run revision's
+re-measurement after the Z114 fix is `3766 passed` (the two new tests are why). `aidw doctor` exits 0 and
 reports `26 checks: 0 failed, 2 warning(s)` — the two warnings are a dirty working tree and a
 missing `.mcp.json`, so a clean tree tonight may show fewer. `aidw agents validate --strict`
 reports `12 agent config(s): 0 error(s), 0 warning(s)`. `aidw prompts check` reports
@@ -350,14 +359,18 @@ columns `created`, `repo`, `run`, `workflow`, `outcome`, `cost`, `models`, the t
 (`by model` with `model-a  cost=$0.3334` and `model-b  cost=$0.0500`; `by day` with the two
 seeded days), the detail pane reading "select a run and press enter for its details", and a
 footer with the bindings `r Refresh`, `s Sort`, `o Order`, `escape Clear filters`, `q Quit`.
+The table holds focus from the moment the screen paints (Z114), so those bindings and the
+arrow keys work immediately and one `tab` moves into the filter input.
 The table holds **4** rows, newest first; the old alpha run is last; the failed row's outcome
 cell reads `failed (stage-error)` (§3.2's precedence: a failed run with a failed stage) and the
 `models` cells read `model-a` / `model-b`. Press `q`: the app exits `0`.
 
 **How to tell pass from fail.** Fail if the app exits non-zero, if any of the five regions is
-absent, if the table has other than 4 rows or other than the seven declared columns, if the
-cost cells are not the seed's costs (a panel rendering something else is not reading `stats`),
-or if the summary's `cost:` line is not the three today-costs. A traceback instead of a screen
+absent, if the footer shows only `esc Clear filters` or typing `q` puts `filter term 'q' is not
+key=value …` in the status area instead of quitting (that is the pre-Z114 input-first default),
+if the table has other than 4 rows or other than the seven declared columns, if the cost cells
+are not the seed's costs (a panel rendering something else is not reading `stats`), or if the
+summary's `cost:` line is not the three today-costs. A traceback instead of a screen
 is a fail: the open path maps an unusable index to §9's exit-1 message, never to a traceback
 behind the alternate screen.
 
@@ -370,8 +383,9 @@ this repository's own default state base would likewise rewrite only the derived
 
 **Prerequisites.** S3's app open (or reopen it), S0's seed, the printed `old_day`.
 
-**Command(s) or steps.** Type each filter into the filter input (press `tab` once if keystrokes
-do not land in the input), then clear it, in this order:
+**Command(s) or steps.** Press `tab` once to move focus off the run table into the filter
+input (the table holds focus at mount, Z114), then type each filter, clearing it between
+terms, in this order:
 
 ```
 repo=beta
@@ -400,8 +414,9 @@ the table keeps its previous rows. `xyz` → the status pane shows
 order)`. With an empty filter, `s` cycles the sort key `created_at` → `cost` and `o` flips the
 direction — the row order changes while the summary header and both cost panels stay
 byte-identical. After typing `repo=beta` and pressing `escape`, the table shows all four rows
-again while the input still displays the typed text (the binding clears the filter set, not the
-input).
+again and the input is cleared back to its `filter: …` placeholder: the binding drops the
+filter set **and** the text that produced it, while keeping the sort (Z114; the
+`prevent(Input.Changed)` comment in `aidw/dashboard.py:action_clear_filters` is why).
 
 **How to tell pass from fail.** Fail if any filter leaves a non-matching row, if a filter
 *reshapes* the view (the summary header or either panel changes when a filter is typed — they
@@ -594,7 +609,10 @@ AIDW_STATE_DIR=/tmp/ob41-it/state uv run --frozen aidw --repo /tmp/ob41-it/alpha
 **Expected observable result.** Part A: the status pane — the full-width area between the filter
 input and the table — shows exactly
 `note: 1 run(s) could not be read and are left out of the index`, the four valid rows are still
-listed, and nothing about the damaged run reaches stderr (the alternate screen would wipe it).
+listed, and nothing about the damaged run is printed as a diagnostic before the screen (the
+alternate screen would wipe it). Note that Textual's Linux driver writes the screen to fd 2, so
+redirecting stderr captures the whole UI — grep it for the note rather than expecting an empty
+file.
 Part B: the app takes roughly 30 s to open (the lock timeout is `SYNC_LOCK_TIMEOUT_SECONDS =
 30.0`), then the status pane shows exactly `note: another sync holds the index lock; showing the
 last synced numbers, which may lag it` and the table renders from the existing index.
@@ -632,15 +650,14 @@ Two ways to check, in order of honesty:
    AIDW_STATE_DIR=/tmp/ob41-it/state /tmp/ob41-it/no-tui/bin/aidw --repo /tmp/ob41-it/alpha dashboard; echo "exit=$?"
    ```
 
-   **Unconfirmed:** the exact step-2 install-without-extra procedure is not recorded in the
-   build results and no document in the tree fixes it; the wheel name comes from the recorded
-   Build row and `aidw` from `[project.scripts]` in `pyproject.toml`, but only the *expected*
-   message and exit code below are confirmable against `aidw/cli.py`. If the wheel build or the
-   absolute-path console script differs in your environment, treat step 2 as unconfirmed and
-   rely on step 1.
+   **Confirmed** by the hand-run pass (previously marked unconfirmed): `uv build` writes
+   `aidt-3.0.2-py3-none-any.whl`, `python -m venv` + `pip install <wheel>` resolves without
+   `textual`, and `/tmp/ob41-it/no-tui/bin/aidw … dashboard` prints the one stderr line below at
+   exit 1 with no traceback and no screen. `textual`'s absence is worth asserting first
+   (`/tmp/ob41-it/no-tui/bin/python -c "import textual"` must raise).
 
-**Expected observable result.** Step 1: one passing test, exit 0. Step 2: exactly one stderr
-line and nothing on stdout —
+**Expected observable result.** Step 1: one passing test, exit 0 (measured on the hand-run pass).
+Step 2: exactly one stderr line and nothing on stdout —
 
 ```
 the dashboard needs the `tui` extra: install it with `pip install "aidt[tui]"` (or `uv sync --extra tui`)
@@ -670,13 +687,15 @@ AIDW_STATE_DIR=/tmp/ob41-it/empty uv run --frozen aidw --repo /tmp/ob41-it/alpha
 
 **Expected observable result.** The app opens on an empty picture: a header whose counts are
 `none` and cost `$0.0000`, no table rows, both cost panels reading `by model` / `  none` and
-`by day` / `  none`, and the detail pane reading `no runs` (the "no runs match these filters"
-text is reserved for a filtered non-empty view). `q` exits `0`. The open path creates the
+`by day` / `  none`, and the detail pane reading `no runs` — the "no runs match these filters"
+text is reserved for a filtered non-empty view, and the two branches were swapped before Z114.
+`q` exits `0` (the table holds focus at mount, so no `tab` is needed); the open path creates the
 derived index under the empty base.
 
 **How to tell pass from fail.** Fail if the open exits `1` (an absent index must be rebuilt, not
 refused — §9's missing-DB bullet), if the detail pane says "no runs match these filters", or if
-a traceback appears.
+a traceback appears. The inverse is the S4 check: an index with runs and a filter matching none
+must read "no runs match these filters", never "no runs".
 
 **Cost, permission or destructive warning.** Creates `/tmp/ob41-it/empty/observability.db` and
 its lock file; delete them in §3.
@@ -738,12 +757,13 @@ normal developer environment, with the environment that would cover it.
    (`AGENTS.md`, `docs/specs/07-quality.md` §15), so no lint command was invented". This guide
    carries that row as unverified and names no lint command. Covering it would mean first
    choosing and configuring a linter, which is out of scope for this task.
-2. **The missing-`tui`-extra path, end to end.** The dev dependency group mirrors `textual`, so
-   the import guard never fails in the gate environment; the recorded proof is a monkeypatched
-   import (`test_a_missing_textual_extra_is_one_stderr_line_and_exit_one`), and S10's step 2 is
-   marked **unconfirmed** because the exact install-without-extra recipe is recorded nowhere in
-   the tree or the build results. A clean virtualenv built from the wheel without the extra — or
-   an end-user `uv tool install` of the package without `[tui]` — would exercise it.
+2. **The missing-`tui`-extra path inside the gate environment.** The dev dependency group
+   mirrors `textual`, so the import guard never fails in the locked environment; there the proof
+   stays the monkeypatched import
+   (`test_a_missing_textual_extra_is_one_stderr_line_and_exit_one`). The path itself is exercisable
+   end to end — S10 step 2 was marked **unconfirmed** in the first revision and the hand-run pass
+   confirmed it in a clean virtualenv built from the wheel, one stderr line at exit 1 — but that
+   is a second environment, not the gate's.
 3. **The pre-recovery Pi-log detail path (`tool_seconds`/`tool_breakdown` recovery before
    rendering).** Reproducing it needs a `state.json` written before those fields existed *and*
    its real Pi stage log carrying per-call `durationMs`; a hand seed cannot fabricate a Pi log
@@ -757,8 +777,10 @@ normal developer environment, with the environment that would cover it.
    implementation.
 5. **`textual` version compatibility beyond the locked one.** The `tui` extra carries no
    version bound — that is the recorded decision (Z112(c)), not an oversight — and the lock
-   resolved `textual` 8.2.8. Every recorded TUI test ran against that one version. Whether the
-   pinned widgets behave the same on other `textual` releases needs a version-matrix
+   resolved `textual` 8.2.8. Every recorded TUI test ran against that one version, and the
+   hand-run pass measured the same version's key routing (a focused `Input` swallowing
+   `r`/`s`/`o`/`q`, which Z114 answers by focusing the table). Whether the pinned widgets and
+   those routing rules behave the same on other `textual` releases needs a version-matrix
    environment, which this repo does not configure and which the build results therefore do not
    claim.
 6. **CI.** The build results record local gate runs on tree `36d3924004e3`; no CI run is

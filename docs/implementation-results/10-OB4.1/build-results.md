@@ -45,7 +45,7 @@ interactive actions, a background timer, a sixth query function, any index schem
 | File | Action | Description |
 |------|--------|-------------|
 | `aidw/dashboard.py` | Created | The `DashboardApp` screen (header, filter input, in-app status area, run `DataTable`, cost-by-model and cost-by-day panels, detail panel) plus `DashboardFilters`/`parse_filters`/`matches`/`filter_rows`/`sort_rows`/`table_rows`/`summary_header`/`cost_by_model`/`cost_by_day`/`detail_lines`, `DashboardData`/`fetch_views` (the mirrored open path) and `DashboardState` (fetch-once state and refresh). |
-| `tests/test_dashboard.py` | Created | 24 component tests: the extra, the filter layer (one fetched view, no second query, model via the row's `models`), the header/table/panels, the headless mount, the byte-identical `runs show` detail panel (with recovery, cross-repo resolution, unreadable record), the open path (stale sync, lock-timeout read, damaged-run note, refresh key, no timer), the missing-`textual` path, an unknown action, and the two seeded property runs. |
+| `tests/test_dashboard.py` | Created | 30 component tests (24 at review time, plus the two Z114 pairs): the extra, the filter layer (one fetched view, no second query, model via the row's `models`), the header/table/panels, the headless mount, the byte-identical `runs show` detail panel (with recovery, cross-repo resolution, unreadable record), the open path (stale sync, lock-timeout read, damaged-run note, refresh key, no timer), the missing-`textual` path, an unknown action, and the two seeded property runs. |
 | `docs/implementation-results/10-OB4.1/10-OB4.1-prompt.md` | Created | The task prompt this implementation was produced from (committed by the prompt stage, not by the implementation). |
 | `aidw/observability.py` | Modified | Adds `runs(conn, *, repo=, workflow=, outcome=, model=, since=, until=)` returning the frozen `RunsView`, with `RunRow`, `_runs_where` and `_run_models`: SELECT-only over the caller's connection, inclusive UTC day bounds, newest-first with `(repo_slug, run_id)` tie-break, models from a `stages` join. |
 | `aidw/report.py` | Modified | Gains the shared `runs show` rendering (`run_outcome`, `recovered_stage`, `run_row`, `show_lines`, `show_dict`) and §9's two notes as `index_unreadable_note`/`INDEX_LAGGING_NOTE`, extracted from `aidw/cli.py`. |
@@ -89,7 +89,9 @@ Both rows are single invocations against tree `36d3924004e3`; no suite was re-ru
 
 `tests/test_dashboard.py` collects 24 cases on this tree (`uv run --frozen pytest --collect-only -q
 tests/test_dashboard.py` → `24`); none is skipped, since `textual` is present in the dev environment
-via the mirror. The collection count is a count, not a second execution.
+via the mirror. The collection count is a count, not a second execution. *After the integration
+pass below, the same file collects 30 (24 + the two Z114 corrections, one of them a pair of mounted
+screens).*
 
 ### Task-specific verification gates
 
@@ -124,6 +126,41 @@ for a row.
 | `dashboard` is a flat command whose default is the TUI (`SUBCOMMANDS` footnote test stays green) | ✅ `test_dashboard_is_a_flat_command_whose_default_is_the_tui` |
 | The core CLI imports and runs with the TUI import guarded; `textual` is module-scope only in `aidw/dashboard.py` | ✅ `test_the_core_cli_runs_with_the_tui_import_guarded`, `test_only_the_tui_module_imports_textual_at_module_scope`, `test_a_plain_cli_import_never_loads_the_tui_module` |
 | Seeded property runs for the filter layer and the show renderer (seeds `20261214`, `20261215`) | ✅ `test_filter_layer_property`, `test_show_renderer_property` |
+
+---
+
+## Integration-pass corrections (after the review rounds)
+
+The hand-run procedure in `integration-test-guide.md` was executed on this worktree with a real
+terminal, against the scratch state tree it seeds. It found two defects that the component suite
+structurally could not see (it mounts the tree headlessly and never presses a letter key against a
+focused `Input`, and no test pinned either empty-table string), and both are fixed here:
+
+| Defect | Found by | Fix |
+|--------|----------|-----|
+| On mount the filter `Input` held focus, so `r`/`s`/`o`/`q` were typed into it (`q` produced `filter term 'q' is not key=value …` instead of quitting) and the footer showed only `esc Clear filters` until one `tab` | S3, S4 | `DashboardApp.on_mount` focuses the run table; `tab` still reaches the filter |
+| `reflect()`'s empty-table message had its branches swapped: a filtered-to-nothing view read `no runs`, an empty state root read `no runs match these filters` | S4 (`model=model-zz`), S11 | `no runs match these filters` when the fetched view is non-empty, `no runs` when it is empty |
+
+Both are pinned by new component tests — `test_the_table_holds_focus_at_mount_so_the_bindings_reach_the_app`
+and `test_the_two_empty_states_are_worded_apart` — each confirmed to fail against the pre-fix tree.
+The decision is recorded as §17 **Z114**, §6.3 of `docs/specs/run-observability.md` now states both
+readings, and the guide's S3/S4/S10/S11 expectations were corrected (its S10 "unconfirmed" wheel
+recipe was confirmed).
+
+Re-measured gates after the fix (`3766 passed`; the run below is the last measurement, and the
+documentation sentences added after it — this section, §17 Z114, §6.3 and the guide — shift the
+gate's tree id without moving a test outcome):
+
+| Step | Command | Result |
+|------|---------|--------|
+| Test | `aidw gate run suite -- uv run --frozen pytest` | ✅ Pass (`3766 passed in 60.56s`), gate `suite`, tree `911fbfd17cc4`, stage `cli`, `2026-12-11T09:00:10Z` (an earlier identical run on the code-only tree `4c00a7024e45` gave `3766 passed in 70.66s` at `2026-12-11T08:56:47Z`) |
+| Doctor | `uv run --frozen aidw doctor` | ✅ Pass (`26 checks: 0 failed, 2 warning(s)` — dirty tree, missing `.mcp.json`) |
+| Prompts check | `uv run --frozen aidw prompts check` | ✅ Pass (`resolved repo prompts: 0 error(s), 0 warning(s)`) |
+| Agents validate | `uv run --frozen aidw agents validate --strict` | ✅ Pass (`12 agent config(s): 0 error(s), 0 warning(s)`) |
+| Whitespace | `git diff --check` | ✅ Pass (exit 0, no output) |
+
+The rows above are this section's own measurements; the review-time rows earlier in this document
+remain the record of tree `36d3924004e3` and were not rewritten.
 
 ---
 
