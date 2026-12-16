@@ -256,7 +256,7 @@ indicative, not purchased.
 |---|---|---|
 | Preflight | *(human's choice)* | a frontier reasoning model, a mid-tier, a small/cheap model |
 | Task-prompt authoring | `task-author` → deepseek/deepseek-v4-pro | frontier A, frontier B, mid-tier |
-| Coding | `implementer` → openrouter/deepseek/deepseek-v4.1-flash | frontier A, frontier B, a strong code-specialist, mid-tier |
+| Coding | `implementer` → openrouter/deepseek/deepseek-flash-latest | frontier A, frontier B, a strong code-specialist, mid-tier |
 | Code review | `code-reviewer` → openrouter/meta/muse-spark-1.3-contributor | frontier A, a code-specialist, mid-tier |
 | Prompt review | `task-reviewer` → openrouter/meta/muse-spark-1.3-contributor | frontier A, frontier B, mid-tier |
 | Code review fix | `fixer` → openrouter/z-ai/glm-5.3 | frontier A, frontier B, mid-tier |

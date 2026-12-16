@@ -433,10 +433,10 @@ UNPRICED_USAGE = {
 
 
 def test_cost_note_flags_tokens_with_no_cost() -> None:
-    note = cost_note("openrouter/deepseek/deepseek-v4.1-flash", UNPRICED_USAGE)
+    note = cost_note("openrouter/deepseek/deepseek-flash-latest", UNPRICED_USAGE)
     assert note is not None
     assert note.startswith("936.0k tokens with $0.0000 cost")
-    assert "deepseek/deepseek-v4.1-flash has no pricing" in note
+    assert "deepseek/deepseek-flash-latest has no pricing" in note
     assert "modelOverrides" in note
 
 

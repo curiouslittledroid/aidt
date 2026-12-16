@@ -1,7 +1,7 @@
 id: recorder
 description: Runs the full verification gate and records real outcomes in build-results.md.
 provider: openrouter
-model: openrouter/deepseek/deepseek-v4.1-flash
+model: openrouter/deepseek/deepseek-flash-latest
 thinking: low
 agents_md: agents/recorder/AGENTS.md
 tools:

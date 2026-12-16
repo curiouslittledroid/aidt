@@ -28,7 +28,7 @@ an instruction it could choose to ignore:
 
 | Guard | Where | Why it blocks always-pass tests |
 |---|---|---|
-| **A different model authors the tests** | `agent-configs/implementer.yaml` (`deepseek-v4.1-flash`) vs `agent-configs/tester.yaml` (`gpt-5.6-luna`); `tester.model != implementer.model` is the §5.4 invariant | The tester's `AGENTS.md` states it: *"a different model authored the code, so your tests do not share its blind spots."* |
+| **A different model authors the tests** | `agent-configs/implementer.yaml` (`deepseek-flash-latest`) vs `agent-configs/tester.yaml` (`gpt-5.6-luna`); `tester.model != implementer.model` is the §5.4 invariant | The tester's `AGENTS.md` states it: *"a different model authored the code, so your tests do not share its blind spots."* |
 | **Read-only w.r.t. implementation code** | `prompts/test.md` "Not owned" | A real defect is reported `Fail`, never silently fixed — fixing the code would make the proof test its own fix. |
 | **Assertions must fail when behaviour breaks** | `prompts/test.md` Boundaries | "Do not weaken assertions to make a change pass"; never weaken/skip/delete an existing assertion. |
 | **Criteria are anchored, not rewritten** | `prompts/test.md` Process step 1 | Criteria come from the task prompt's `Done when`/`Tests`/`AC-n`/`INV-n` IDs, wording preserved — never rewritten to match the code. |

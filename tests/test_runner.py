@@ -477,9 +477,9 @@ def _dry_run(tmp_path: Path, spec: StageSpec):
 MODEL_OVERRIDE_VECTORS = [
     pytest.param("muse-spark-2.0", "muse-spark-2.0", "openrouter/muse-spark-2.0", id="bare"),
     pytest.param(
-        "deepseek/deepseek-v4.1-flash",
-        "deepseek/deepseek-v4.1-flash",
-        "openrouter/deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-flash-latest",
+        "deepseek/deepseek-flash-latest",
+        "openrouter/deepseek/deepseek-flash-latest",
         id="vendor-namespace",
     ),
     pytest.param(

@@ -16,7 +16,7 @@ UNPRICED = {
 
 
 def test_provider_of_takes_the_first_segment() -> None:
-    assert provider_of("openrouter/deepseek/deepseek-v4.1-flash") == "openrouter"
+    assert provider_of("openrouter/deepseek/deepseek-flash-latest") == "openrouter"
     assert provider_of("ollama") == "ollama"
     assert provider_of("OpenRouter/x") == "openrouter"
     assert provider_of("") == ""
@@ -37,12 +37,12 @@ def test_total_tokens_is_zero_without_usage() -> None:
 
 
 def test_unpriced_when_tokens_have_no_cost() -> None:
-    assert is_unpriced("openrouter/deepseek/deepseek-v4.1-flash", UNPRICED) is True
+    assert is_unpriced("openrouter/deepseek/deepseek-flash-latest", UNPRICED) is True
 
 
 def test_priced_usage_is_not_flagged() -> None:
     usage = dict(UNPRICED, cost_usd=0.0286)
-    assert is_unpriced("openrouter/deepseek/deepseek-v4.1-flash", usage) is False
+    assert is_unpriced("openrouter/deepseek/deepseek-flash-latest", usage) is False
 
 
 def test_local_provider_is_not_flagged() -> None:
@@ -50,6 +50,6 @@ def test_local_provider_is_not_flagged() -> None:
 
 
 def test_usage_without_tokens_is_not_flagged() -> None:
-    assert is_unpriced("openrouter/deepseek/deepseek-v4.1-flash", {"cost_usd": 0.0}) is False
-    assert is_unpriced("openrouter/deepseek/deepseek-v4.1-flash", None) is False
-    assert is_unpriced("openrouter/deepseek/deepseek-v4.1-flash", {}) is False
+    assert is_unpriced("openrouter/deepseek/deepseek-flash-latest", {"cost_usd": 0.0}) is False
+    assert is_unpriced("openrouter/deepseek/deepseek-flash-latest", None) is False
+    assert is_unpriced("openrouter/deepseek/deepseek-flash-latest", {}) is False

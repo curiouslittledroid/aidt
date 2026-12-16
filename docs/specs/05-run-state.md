@@ -262,9 +262,9 @@ An unpriced stage (tokens recorded, cost `$0.0000`) adds a `note:` line so the g
 next to the zero that hides it:
 
 ```text
-stage:  I2 impliment-task [succeeded] model=openrouter/deepseek/deepseek-v4.1-flash 248.9s
+stage:  I2 impliment-task [succeeded] model=openrouter/deepseek/deepseek-flash-latest 248.9s
         usage: total=936.0k in=42.7k out=19.2k cache_read=874.0k cache_write=0 reasoning=12.2k cost=$0.0000
-        note:  936.0k tokens with $0.0000 cost — openrouter/deepseek/deepseek-v4.1-flash has no pricing; check models.json (a "models" entry replaces catalog pricing, a "modelOverrides" entry merges)
+        note:  936.0k tokens with $0.0000 cost — openrouter/deepseek/deepseek-flash-latest has no pricing; check models.json (a "models" entry replaces catalog pricing, a "modelOverrides" entry merges)
         out:   <state root>/<repo-slug>/runs/<run-id>/stages/impliment-task.out.txt
 ```
 

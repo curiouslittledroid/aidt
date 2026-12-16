@@ -940,7 +940,7 @@ def test_a_repo_added_stage_honours_the_metadata_overrides(tmp_path: Path) -> No
                             "id": "X9",
                             "agent": "implementer",
                             "prompt": REPO_ADDED_PROMPT,
-                            "model": "deepseek/deepseek-v4.1-flash",
+                            "model": "deepseek/deepseek-flash-latest",
                             "thinking": "xhigh",
                             "timeout_seconds": 120,
                         },
@@ -959,7 +959,7 @@ def test_a_repo_added_stage_honours_the_metadata_overrides(tmp_path: Path) -> No
     added = specs[1]
     assert added.id == "X9"
     assert (added.model, added.thinking, added.timeout_seconds) == (
-        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-flash-latest",
         "xhigh",
         120,
     )

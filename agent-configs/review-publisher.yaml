@@ -1,7 +1,7 @@
 id: review-publisher
 description: Publishes completed review findings as a GitHub follow-up issue hierarchy via the bundled scripts.
 provider: openrouter
-model: openrouter/deepseek/deepseek-v4.1-flash
+model: openrouter/deepseek/deepseek-flash-latest
 thinking: low
 agents_md: agents/review-publisher/AGENTS.md
 tools:

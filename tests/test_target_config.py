@@ -520,7 +520,7 @@ def test_unknown_key_is_an_error_naming_the_offending_path(
 
 
 STAGE_OVERRIDE_VECTORS = [
-    pytest.param("model", "openrouter/deepseek/deepseek-v4.1-flash", id="model"),
+    pytest.param("model", "openrouter/deepseek/deepseek-flash-latest", id="model"),
     pytest.param("thinking", "xhigh", id="thinking"),
     pytest.param("timeout_seconds", 1800, id="timeout-seconds"),
 ]
