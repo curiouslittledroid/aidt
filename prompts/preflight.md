@@ -44,6 +44,9 @@ from memory.
   command you actually ran. "The tests pass" is not evidence; the command and its output are.
 - **Record what held, not only what broke.** The premises you checked and found correct are half
   the deliverable — they are what lets the next reader trust the verdict.
+- **Write to be read, not just to be checked.** The report's reader answers the decisions without
+  re-opening the specs. Lead every finding and every decision with what it means in ordinary
+  words, and put the identifiers, `path:line` evidence and quotes after it.
 - **Never amend the roadmap here.** The roadmap belongs to the `/update-roadmap` stage, whose
   postcondition is a byte-exact single checkbox flip. A roadmap correction is a proposal in the
   report, never an edit.
@@ -124,6 +127,15 @@ false / undecidable, with `path:line`. Then answer two cross-cutting questions:
   not choose one in this run unless the evidence already implies it; recommend, and let the
   verdict say whether only the owner can settle it.
 
+**Write each finding in two parts, in this order.** First the plain statement — what is wrong,
+and what it would cost the implementer, the player or a later task; then the evidence that
+proves it: `path:line`, a quoted line, a command, a decision id. Never open with an identifier,
+an acronym or a path: *the entry's executable contract is still marked proposed, and one of its
+error codes can never fire* is a finding; `D7 unresolved; q1 §3 L79-80` is a note to yourself.
+Expand every identifier the reader would have to look up the first time it appears — name the
+document by the role it plays, and say what the decision id or marker actually *is* — and keep
+one defect to a bullet.
+
 ## 3. Enumerate the seams as numbered decisions
 
 Enumerate **every seam** the entry's `Done when` implies while the cited spec leaves it
@@ -143,6 +155,15 @@ four fields:
 
 The `Pin:` must carry one backticked `path:Symbol` span: the checker refuses a decision without
 one. Keep the heading numbers contiguous from `1.`; the coverage section refers to them.
+
+**Open each decision with the question it answers.** Immediately above the four fields, put one
+or two plain sentences as a `*The question:*` paragraph: what the implementer would otherwise
+have to guess, and what turns on the answer. Write each option as the consequence it produces
+("A — the lookup scans the content shards on every call; B — a lookup table is written once at
+creation"), not as a bare symbol or a field name, and let `Costs:` say what breaks or is lost
+under each. A reader who has not opened the spec should be able to pick an option from the
+decision alone. The question line is free prose, so keep it unindented, above the first field
+and after a blank line: an **indented** line is folded into the field above it by the checker.
 
 ## 4. Write the coverage section
 
@@ -222,7 +243,15 @@ Verdict: <READY | NEEDS A DECISION FIRST | BLOCKED>
 
 ## Findings
 
-- <a defect, a wrong citation, a stale claim, or "none">
+<Three to six sentences of orientation, before any bullet: what this entry's one piece of work
+is, in ordinary words, and what the terms the findings and decisions use actually name — the
+entities, the store, the mechanism, the thing the entry's `Done when` asserts. Facts from the
+entry and its cited specs only, no new claims. This is the context the reader needs to judge the
+decisions; it is not a summary of the findings.>
+
+- **<the defect in one plain sentence.>** <what it would cost the implementer, the player or a
+  later task, then the evidence: `path:line`, a quote, the decision id it drives.> — or the one
+  line `- none` when the entry holds no defect
 
 ## Premises verified
 
@@ -235,6 +264,8 @@ Verdict: <READY | NEEDS A DECISION FIRST | BLOCKED>
 ## Decisions
 
 ### 1. <the seam, in one line>
+
+*The question:* <what the implementer would otherwise guess, and what turns on the answer.>
 
 - Options: <option A> | <option B>
 - Recommended default: <option A, and the one-clause reason>
@@ -253,7 +284,10 @@ Verdict: <READY | NEEDS A DECISION FIRST | BLOCKED>
 ```
 
 An entry with no seam has an empty `## Decisions` and an empty `## Decision` section, and its
-coverage tags every fragment `cited` or `entry` — say so in `## Findings` in one line.
+coverage tags every fragment `cited` or `entry` — say so in `## Findings` in one line. Every
+report still opens `## Findings` with the orientation paragraph: its reader is the owner,
+answering the decisions without re-reading the specs, and the facts the decisions presuppose
+are exactly what that paragraph is for.
 
 ## Rules the checker enforces
 
@@ -271,6 +305,11 @@ A report that breaks any of these is refused, so keep the shape exact:
   entry's `Done when` block;
 - the `## Decision` answers carry one well-formed line per decision.
 
+The prose *around* those pieces — the orientation paragraph, each finding's wording, a
+decision's `*The question:*` line — is free text: the checker reads the four fields, the
+`## Decision` answers and `## Coverage`, never the sentences between them. Readable and
+checkable are not in tension, so write both.
+
 ## Recurring failure modes
 
 1. An entry citing a document, module, flag or key scheduled **after** it.
@@ -285,6 +324,8 @@ A report that breaks any of these is refused, so keep the shape exact:
 7. "Asserted per <thing>" where the thing is never enumerated.
 8. A citation that cannot resolve: a basename that is not unique, or the document the task
    itself creates.
+9. A report only its author can follow: a finding led by an identifier, a decision with no
+   question, options written as symbols instead of consequences.
 
 ## Non-goals
 
